@@ -1,0 +1,359 @@
+use crate::error::AppError;
+use crate::fs;
+use crate::fs::size::SizeEngine;
+use crate::fs::watch::DirWatcher;
+use crate::model::{
+    AppSession, AppSettings, CancelToken, ContextMenuLabels, ContextMenuResult, DirBatch,
+    DirSizeBatch, DriveInfo, FileOpKind, PreviewData, QuickAccessItem, ShellMenuResponse,
+};
+use crate::settings;
+use crate::shell;
+use crate::shell::icon::IconCache;
+use crate::shell::shell_menu::ShellMenuManager;
+use crate::shell::sta::StaRunner;
+use crate::shell::thumb::ThumbEngine;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use tauri::ipc::Channel;
+use tauri::{Emitter, Manager, State};
+
+type TokenMap = Mutex<HashMap<u64, (u64, CancelToken)>>;
+
+/// Shared application state tracking active requests, COM STA workers, icon cache, size engine, and watcher.
+pub struct AppState {
+    next_gen: AtomicU64,
+    active_lists: TokenMap,
+    active_sizes: TokenMap,
+    sta: StaRunner,
+    shell_menu: ShellMenuManager,
+    thumbs: ThumbEngine,
+    icon_cache: Mutex<IconCache>,
+    size_engine: SizeEngine,
+    watcher: DirWatcher,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            next_gen: AtomicU64::new(0),
+            active_lists: Mutex::new(HashMap::new()),
+            active_sizes: Mutex::new(HashMap::new()),
+            sta: StaRunner::spawn(),
+            shell_menu: ShellMenuManager::spawn(),
+            thumbs: ThumbEngine::default(),
+            icon_cache: Mutex::new(IconCache::new(2000)),
+            size_engine: SizeEngine::default(),
+            watcher: DirWatcher::default(),
+        }
+    }
+}
+
+fn register_token(map: &TokenMap, next_gen: &AtomicU64, request_id: u64) -> (u64, CancelToken) {
+    let token = CancelToken::new();
+    let gen = next_gen.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut guard = map.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for (_, existing) in guard.values() {
+        existing.cancel();
+    }
+    guard.insert(gen, (request_id, token.clone()));
+    (gen, token)
+}
+
+fn cancel_token(map: &TokenMap, request_id: u64) {
+    let guard = map.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for (req_id, token) in guard.values() {
+        if *req_id == request_id {
+            token.cancel();
+        }
+    }
+}
+
+fn remove_token(map: &TokenMap, gen: u64) {
+    let _ = map.lock().unwrap_or_else(|p| p.into_inner()).remove(&gen);
+}
+
+struct ActiveTokenGuard<'a> {
+    map: &'a TokenMap,
+    gen: u64,
+}
+
+impl Drop for ActiveTokenGuard<'_> {
+    fn drop(&mut self) {
+        remove_token(self.map, self.gen);
+    }
+}
+
+/// Streams directory entries for `path` in batches over `channel`.
+#[tauri::command]
+pub async fn list_dir(
+    path: String,
+    request_id: u64,
+    channel: Channel<DirBatch>,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    let (gen, token) = register_token(&state.active_lists, &state.next_gen, request_id);
+    let _guard = ActiveTokenGuard {
+        map: &state.active_lists,
+        gen,
+    };
+    fs::list::list_dir(path, request_id, channel, token).await
+}
+
+/// Cancels an in-flight `list_dir` request by `request_id`.
+#[tauri::command]
+pub fn cancel_list(request_id: u64, state: State<'_, AppState>) -> Result<(), AppError> {
+    cancel_token(&state.active_lists, request_id);
+    Ok(())
+}
+
+/// Streams TreeSize recursive folder sizes for `path` in batches over `channel`.
+#[tauri::command]
+pub async fn dir_size(
+    path: String,
+    request_id: u64,
+    channel: Channel<DirSizeBatch>,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    let (gen, token) = register_token(&state.active_sizes, &state.next_gen, request_id);
+    let _guard = ActiveTokenGuard {
+        map: &state.active_sizes,
+        gen,
+    };
+    fs::size::dir_size(path, request_id, channel, token, &state.size_engine).await
+}
+
+/// Cancels an in-flight `dir_size` request by `request_id`.
+#[tauri::command]
+pub fn cancel_dir_size(request_id: u64, state: State<'_, AppState>) -> Result<(), AppError> {
+    cancel_token(&state.active_sizes, request_id);
+    Ok(())
+}
+
+/// Returns all mounted Windows logical drives and their volume details.
+#[tauri::command]
+pub async fn list_drives() -> Result<Vec<DriveInfo>, AppError> {
+    fs::drives::list_drives().await
+}
+
+/// Returns standard Windows Known Folders for the Quick Access sidebar.
+#[tauri::command]
+pub async fn list_quick_access() -> Result<Vec<QuickAccessItem>, AppError> {
+    fs::quick_access::list_quick_access().await
+}
+
+/// Fetches small Shell icons as PNG data URLs for the requested keys.
+#[tauri::command]
+pub async fn get_icons(
+    keys: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<HashMap<String, String>, AppError> {
+    shell::icon::get_icons(keys, &state.sta, &state.icon_cache).await
+}
+
+/// Opens a file or folder via Windows `ShellExecuteExW`.
+#[tauri::command]
+pub async fn open_path(path: String, state: State<'_, AppState>) -> Result<(), AppError> {
+    shell::open::open_path(path, &state.sta).await
+}
+
+/// Runs a filesystem operation (`copy`, `move`, `delete`, `recycle`, `rename`, `mkdir`, `newFile`) via `IFileOperation`.
+#[tauri::command]
+pub async fn file_op(
+    kind: FileOpKind,
+    sources: Vec<String>,
+    dest: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    let inv_sources = sources.clone();
+    let inv_dest = dest.clone();
+    fs::ops::run_file_op(kind, sources, dest, &state.sta).await?;
+    state
+        .size_engine
+        .invalidate_paths(&inv_sources, inv_dest.as_deref());
+    Ok(())
+}
+
+/// Copies or cuts `paths` onto the native Windows clipboard (`CF_HDROP`).
+#[tauri::command]
+pub async fn clipboard_copy(paths: Vec<String>, cut: bool) -> Result<(), AppError> {
+    shell::clipboard::clipboard_copy(paths, cut).await
+}
+
+/// Pastes Windows clipboard files (`CF_HDROP`) into `dest` using `IFileOperation`.
+#[tauri::command]
+pub async fn clipboard_paste(dest: String, state: State<'_, AppState>) -> Result<(), AppError> {
+    let pasted = shell::clipboard::clipboard_paste(dest.clone(), &state.sta).await?;
+    if !pasted.is_empty() {
+        state.size_engine.invalidate_paths(&pasted, Some(&dest));
+    }
+    Ok(())
+}
+
+/// Watches `path` for changes and emits debounced `"dir-changed"` diff events.
+#[tauri::command]
+pub async fn watch_dir(
+    path: String,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    state.watcher.watch_with_callback(path, move |ev| {
+        let mut changed_paths =
+            Vec::with_capacity(ev.added.len() + ev.modified.len() + ev.removed.len() + 1);
+        let dir = ev.path.trim_end_matches('\\');
+        changed_paths.push(ev.path.clone());
+        for entry in ev.added.iter().chain(ev.modified.iter()) {
+            changed_paths.push(format!("{dir}\\{}", entry.name));
+        }
+        for name in &ev.removed {
+            changed_paths.push(format!("{dir}\\{name}"));
+        }
+        if let Some(app_state) = app.try_state::<AppState>() {
+            app_state.size_engine.invalidate_paths(&changed_paths, None);
+        }
+        let _ = app.emit("dir-changed", &ev);
+    })
+}
+
+/// Stops watching `path` (or any active watch when `None`).
+#[tauri::command]
+pub fn unwatch_dir(path: Option<String>, state: State<'_, AppState>) -> Result<(), AppError> {
+    state.watcher.unwatch(path.as_deref());
+    Ok(())
+}
+
+/// Copies plain UTF-16 text (`CF_UNICODETEXT`) onto the Windows clipboard synchronously.
+#[tauri::command]
+pub fn copy_text(text: String) -> Result<(), AppError> {
+    shell::clipboard::write_clipboard_text_sync(&text)
+}
+
+/// Opens Windows Terminal (or PowerShell fallback) in `dir`.
+#[tauri::command]
+pub fn open_terminal(dir: String) -> Result<(), AppError> {
+    shell::open::open_terminal_in_dir(&dir)
+}
+
+/// Opens the native Windows Properties dialog for `path`.
+#[tauri::command]
+pub async fn open_properties(path: String, window: tauri::WebviewWindow) -> Result<(), AppError> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window
+        .run_on_main_thread(move || {
+            let _ = tx.send(shell::open::open_properties_sync(&path));
+        })
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    rx.await
+        .map_err(|_| AppError::Internal("Properties dispatch dropped".into()))?
+}
+
+/// Queries Windows Shell context menu extensions asynchronously for our custom context menu.
+#[tauri::command]
+pub async fn query_shell_menu(
+    dir: String,
+    names: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<ShellMenuResponse, AppError> {
+    state.shell_menu.query(dir, names).await
+}
+
+/// Invokes a shell extension command returned by `query_shell_menu`.
+#[tauri::command]
+pub async fn invoke_shell_menu_item(
+    session_id: u64,
+    cmd_id: u32,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    let dir = state.shell_menu.invoke(session_id, cmd_id).await?;
+    state.size_engine.invalidate_paths(&[dir], None);
+    Ok(())
+}
+
+/// Closes an active shell extension query session without invoking any item.
+#[tauri::command]
+pub fn close_shell_menu(session_id: u64, state: State<'_, AppState>) {
+    state.shell_menu.close(session_id);
+}
+
+/// Extracts or retrieves a cached PNG thumbnail for `path` using up to 4 STA COM workers.
+#[tauri::command]
+pub async fn get_thumbnail(
+    path: String,
+    size: u32,
+    modified: i64,
+    file_size: u64,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, AppError> {
+    state
+        .thumbs
+        .get_thumbnail(path, size, modified, file_size)
+        .await
+}
+
+/// Reads structured file preview metadata or up to 5000 text lines for the preview pane.
+#[tauri::command]
+pub async fn read_preview(path: String) -> Result<PreviewData, AppError> {
+    fs::preview::read_preview(path).await
+}
+
+/// Loads persisted user settings from `%APPDATA%\luna\settings.json`.
+#[tauri::command]
+pub fn get_settings() -> AppSettings {
+    settings::load_settings()
+}
+
+/// Persists user settings atomically to `%APPDATA%\luna\settings.json`.
+#[tauri::command]
+pub fn set_settings(settings: AppSettings) -> Result<(), AppError> {
+    settings::save_settings(&settings)
+}
+
+/// Loads persisted tab session from `%APPDATA%\luna\session.json`.
+#[tauri::command]
+pub fn get_session() -> AppSession {
+    settings::load_session()
+}
+
+/// Persists tab session atomically to `%APPDATA%\luna\session.json`.
+#[tauri::command]
+pub fn set_session(session: AppSession) -> Result<(), AppError> {
+    settings::save_session(&session)
+}
+
+/// Displays the native Windows Shell context menu anchored at `(x, y)` on a dedicated STA thread.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn show_context_menu(
+    dir: String,
+    names: Vec<String>,
+    x: i32,
+    y: i32,
+    is_pinned: bool,
+    labels: ContextMenuLabels,
+    state: State<'_, AppState>,
+) -> Result<ContextMenuResult, AppError> {
+    let res =
+        shell::context_menu::show_context_menu(dir.clone(), names, x, y, is_pinned, labels).await?;
+    if res.invoked_native {
+        state.size_engine.invalidate_paths(&[dir], None);
+    }
+    Ok(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_guard_drop_does_not_remove_reused_request_id_token() {
+        let (map, next_gen) = (Mutex::new(HashMap::new()), AtomicU64::new(0));
+        let (g1, t1) = register_token(&map, &next_gen, 1);
+        let guard1 = ActiveTokenGuard { map: &map, gen: g1 };
+        let (g2, t2) = register_token(&map, &next_gen, 1);
+        let _guard2 = ActiveTokenGuard { map: &map, gen: g2 };
+        assert!(t1.is_cancelled() && !t2.is_cancelled());
+        drop(guard1);
+        cancel_token(&map, 1);
+        assert!(t2.is_cancelled());
+    }
+}
