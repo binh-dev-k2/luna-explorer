@@ -1,6 +1,7 @@
 use crate::error::AppError;
 use crate::fs::ops;
-use crate::model::FileOpKind;
+use crate::fs::ops_progress::{FileOpProgressReporter, ProgressEmitFn};
+use crate::model::{CancelToken, FileOpKind};
 use crate::shell::sta::StaRunner;
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -219,6 +220,15 @@ pub async fn clipboard_copy(paths: Vec<String>, cut: bool) -> Result<(), AppErro
 
 /// Pastes clipboard files (`CF_HDROP`) into `dest` via `IFileOperation` and returns pasted source paths.
 pub async fn clipboard_paste(dest: String, sta: &StaRunner) -> Result<Vec<String>, AppError> {
+    clipboard_paste_with_progress(dest, sta, None).await
+}
+
+/// Pastes clipboard files with optional COM progress sink updates and cooperative cancellation.
+pub async fn clipboard_paste_with_progress(
+    dest: String,
+    sta: &StaRunner,
+    progress_cfg: Option<(u64, CancelToken, ProgressEmitFn)>,
+) -> Result<Vec<String>, AppError> {
     let (paths, is_cut) = tokio::task::spawn_blocking(read_clipboard_files_sync)
         .await
         .map_err(|e| AppError::Internal(e.to_string()))??;
@@ -230,8 +240,19 @@ pub async fn clipboard_paste(dest: String, sta: &StaRunner) -> Result<Vec<String
     } else {
         FileOpKind::Copy
     };
+    let reporter = progress_cfg.map(|(op_id, cancel, emit)| {
+        FileOpProgressReporter::new(op_id, kind, paths.len(), cancel, emit)
+    });
     let result_paths = paths.clone();
-    ops::run_file_op(kind, paths, Some(dest), sta).await?;
+    let res = ops::run_file_op_with_progress(kind, paths, Some(dest), sta, reporter.clone()).await;
+    if let Some(ref p) = reporter {
+        if let Err(ref err) = res {
+            p.emit_terminal(matches!(err, AppError::Cancelled));
+        } else {
+            p.emit_terminal(false);
+        }
+    }
+    res?;
     if is_cut {
         let _ = tokio::task::spawn_blocking(clear_clipboard_sync).await;
     }

@@ -1,4 +1,7 @@
-use crate::commands_tokens::{cancel_token, register_token, ActiveTokenGuard, TokenMap};
+use crate::commands_tokens::{
+    cancel_token, register_op_reporter, register_paste_progress, register_token, ActiveTokenGuard,
+    TokenMap,
+};
 use crate::error::AppError;
 use crate::fs;
 use crate::fs::size::SizeEngine;
@@ -26,6 +29,7 @@ pub struct AppState {
     active_lists: TokenMap,
     active_sizes: TokenMap,
     active_searches: TokenMap,
+    active_ops: TokenMap,
     sta: StaRunner,
     shell_menu: ShellMenuManager,
     thumbs: ThumbEngine,
@@ -45,6 +49,7 @@ impl Default for AppState {
             active_lists: Mutex::new(HashMap::new()),
             active_sizes: Mutex::new(HashMap::new()),
             active_searches: Mutex::new(HashMap::new()),
+            active_ops: Mutex::new(HashMap::new()),
             sta: StaRunner::spawn(),
             shell_menu: ShellMenuManager::spawn(),
             thumbs: ThumbEngine::default(),
@@ -153,14 +158,32 @@ pub async fn file_op(
     kind: FileOpKind,
     sources: Vec<String>,
     dest: Option<String>,
+    op_id: Option<u64>,
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     let inv_sources = sources.clone();
     let inv_dest = dest.clone();
-    fs::ops::run_file_op(kind, sources, dest, &state.sta).await?;
-    state
-        .size_engine
-        .invalidate_paths(&inv_sources, inv_dest.as_deref());
+    let total = sources.len();
+    let (_guard, reporter) =
+        register_op_reporter(&state.active_ops, &state.next_gen, kind, total, op_id, app);
+    let res =
+        fs::ops::run_file_op_with_progress(kind, sources, dest, &state.sta, reporter.clone()).await;
+    if res.is_ok() || matches!(res, Err(AppError::Cancelled)) {
+        state
+            .size_engine
+            .invalidate_paths(&inv_sources, inv_dest.as_deref());
+    }
+    if let Some(ref rep) = reporter {
+        rep.emit_terminal(matches!(res, Err(AppError::Cancelled)));
+    }
+    res
+}
+
+/// Cancels an in-flight `file_op` or `clipboard_paste` operation by `op_id`.
+#[tauri::command]
+pub fn cancel_file_op(op_id: u64, state: State<'_, AppState>) -> Result<(), AppError> {
+    cancel_token(&state.active_ops, op_id);
     Ok(())
 }
 
@@ -170,14 +193,28 @@ pub async fn clipboard_copy(paths: Vec<String>, cut: bool) -> Result<(), AppErro
     shell::clipboard::clipboard_copy(paths, cut).await
 }
 
-/// Pastes Windows clipboard files (`CF_HDROP`) into `dest` using `IFileOperation`.
+/// Pastes Windows clipboard files (`CF_HDROP`) into `dest` using `IFileOperation`, returning item count.
 #[tauri::command]
-pub async fn clipboard_paste(dest: String, state: State<'_, AppState>) -> Result<(), AppError> {
-    let pasted = shell::clipboard::clipboard_paste(dest.clone(), &state.sta).await?;
+pub async fn clipboard_paste(
+    dest: String,
+    op_id: Option<u64>,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<usize, AppError> {
+    let (_guard, progress_cfg) =
+        register_paste_progress(&state.active_ops, &state.next_gen, op_id, app);
+    let pasted =
+        shell::clipboard::clipboard_paste_with_progress(dest.clone(), &state.sta, progress_cfg)
+            .await
+            .inspect_err(|e| {
+                if matches!(e, AppError::Cancelled) {
+                    state.size_engine.invalidate_paths(&[], Some(&dest));
+                }
+            })?;
     if !pasted.is_empty() {
         state.size_engine.invalidate_paths(&pasted, Some(&dest));
     }
-    Ok(())
+    Ok(pasted.len())
 }
 
 /// Watches `path` for changes and emits debounced `"dir-changed"` diff events.
@@ -188,16 +225,7 @@ pub async fn watch_dir(
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     state.watcher.watch_with_callback(path, move |ev| {
-        let mut changed_paths =
-            Vec::with_capacity(ev.added.len() + ev.modified.len() + ev.removed.len() + 1);
-        let dir = ev.path.trim_end_matches('\\');
-        changed_paths.push(ev.path.clone());
-        for entry in ev.added.iter().chain(ev.modified.iter()) {
-            changed_paths.push(format!("{dir}\\{}", entry.name));
-        }
-        for name in &ev.removed {
-            changed_paths.push(format!("{dir}\\{name}"));
-        }
+        let changed_paths = fs::watch::collect_changed_paths(&ev);
         if let Some(app_state) = app.try_state::<AppState>() {
             app_state.size_engine.invalidate_paths(&changed_paths, None);
         }
@@ -352,4 +380,21 @@ pub fn take_initial_open_path(state: State<'_, AppState>) -> Option<String> {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .take()
+}
+
+/// Applies matching window/webview background color and reveals the main window after first UI paint.
+#[tauri::command]
+pub fn show_main_window(
+    window: tauri::WebviewWindow,
+    theme: Option<String>,
+) -> Result<(), AppError> {
+    let bg = if theme.as_deref() == Some("light") {
+        tauri::window::Color(255, 255, 255, 255)
+    } else {
+        tauri::window::Color(10, 10, 10, 255)
+    };
+    let _ = window.set_background_color(Some(bg));
+    let _ = window.show();
+    let _ = window.set_focus();
+    Ok(())
 }

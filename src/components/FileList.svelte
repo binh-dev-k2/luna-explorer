@@ -21,7 +21,7 @@
     path: string; entries: readonly FileEntry[]; status: ViewStatus; error: string | null;
     sortKey: SortKey; sortDir: SortDirection; columns: ColumnsStore; icons: IconStore; selection: SelectionStore;
     sizes: SizeStore; i18n: I18nStore; renamingIndex: number | null; showExtensions?: boolean;
-    revealRequest?: RevealRequest | null; cutPaths?: ReadonlySet<string>; draggingOver?: boolean;
+    revealRequest?: RevealRequest | null; cutPaths?: ReadonlySet<string>; pendingPaths?: ReadonlySet<string>; draggingOver?: boolean;
     onSort: (key: SortKey) => void; onOpenEntry: (entry: FileEntry) => void;
     onStartRename: (index: number) => void; onCommitRename: (entry: FileEntry, newName: string) => void;
     onCancelRename: () => void; onDeleteRequest: (permanent: boolean) => void; onRetry: () => void;
@@ -31,7 +31,7 @@
 
   let {
     path, entries, status, error, sortKey, sortDir, columns, icons, selection, sizes, i18n, renamingIndex,
-    showExtensions = true, revealRequest = null, cutPaths, draggingOver = false, onSort, onOpenEntry, onStartRename, onCommitRename,
+    showExtensions = true, revealRequest = null, cutPaths, pendingPaths, draggingOver = false, onSort, onOpenEntry, onStartRename, onCommitRename,
     onCancelRename, onDeleteRequest, onRetry, onCopy, onCut, onPaste, onNewFolder, onOpenColumnPicker, onContextMenu,
   }: Props = $props();
 
@@ -128,11 +128,12 @@
         <div class="window" style="transform: translateY({win.offsetY}px)">
           {#each visibleRows as entry, idx (win.startIndex + idx)}
             {@const rowIndex = win.startIndex + idx}
+            {@const fullLower = joinPath(path, entry.name).toLowerCase()}
             <FileRow
               {entry} index={rowIndex} iconUrl={icons.getIcon(iconKeyForEntry(path, entry))} {showExtensions}
               sizeInfo={sizes.get(entry.name)} percent={sizes.percentOf(entry.name, entry.size, entry.isDir)} visibleCols={layout.visibleSet} {i18n}
               selected={selection.isSelected(rowIndex)} focused={selection.focusedIndex === rowIndex}
-              renaming={renamingIndex === rowIndex} cut={Boolean(cutPaths?.has(joinPath(path, entry.name).toLowerCase()))}
+              renaming={renamingIndex === rowIndex} cut={Boolean(cutPaths?.has(fullLower))} pending={Boolean(pendingPaths?.has(fullLower))}
               onPointerDownRow={(i, ev) => ev.button === 0 && renamingIndex === null && selection.click(i, { ctrl: ev.ctrlKey || ev.metaKey, shift: ev.shiftKey }, entries.length)}
               onDblClickRow={onOpenEntry} onContextMenuRow={handleRowContextMenu} {onCommitRename} {onCancelRename}
             />

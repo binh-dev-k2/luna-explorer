@@ -60,7 +60,7 @@
       <input id="create-item-input" bind:this={inputEl} bind:value={name} type="text" class="dialog-input" {placeholder} />
       {#if mode === 'file'}
         <label class="visually-hidden" for="create-item-ext">{i18n.t('fileFormatLabel')}</label>
-        <select id="create-item-ext" class="ext-select" bind:value={selectedExt}>
+        <select id="create-item-ext" name="fileExt" class="ext-select" bind:value={selectedExt}>
           {#each FILE_FORMAT_PRESETS as preset (preset.ext)}
             <option value={preset.ext}>{preset.label || i18n.t('fileExtCustom')}</option>
           {/each}
@@ -102,12 +102,7 @@
     border: 1px solid var(--border-strong); border-radius: 8px;
     background: var(--bg-app); color: var(--text-primary); font-size: 13px;
   }
-  .ext-select {
-    flex-shrink: 0; max-width: 158px; height: 34px; padding: 0 8px;
-    border: 1px solid var(--border-strong); border-radius: 8px;
-    background: var(--bg-app); color: var(--text-primary); font-size: 12px; cursor: pointer;
-  }
-  .dialog-input:focus, .ext-select:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--accent); }
+  .dialog-input:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--accent); }
   .ext-chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .ext-chip {
     padding: 3px 9px; border: 1px solid var(--border-subtle); border-radius: 999px;

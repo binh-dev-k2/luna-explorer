@@ -25,8 +25,17 @@ function persistThemePref(mode: ThemeMode): void {
 }
 
 function applyThemeToDocument(mode: ThemeMode): void {
-  if (typeof document !== 'undefined' && document.documentElement) {
-    document.documentElement.dataset.theme = mode;
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  if (root) {
+    root.dataset.theme = mode;
+    if (root.style) {
+      root.style.backgroundColor = mode === 'light' ? '#ffffff' : '#0a0a0a';
+    }
+  }
+  if (typeof document.querySelector === 'function') {
+    const meta = document.querySelector('meta[name="color-scheme"]');
+    if (meta) meta.setAttribute('content', mode);
   }
 }
 

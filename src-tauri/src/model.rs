@@ -86,6 +86,29 @@ pub enum FileOpKind {
     NewFile,
 }
 
+/// Lifecycle phase of a background file operation streamed to the UI.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum FileOpPhase {
+    Preparing,
+    Running,
+    Done,
+    Cancelled,
+}
+
+/// Real-time progress update emitted while Win32 `IFileOperation` processes bulk items.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileOpProgressEvent {
+    pub op_id: u64,
+    pub kind: FileOpKind,
+    pub phase: FileOpPhase,
+    pub processed_items: usize,
+    pub total_items: usize,
+    pub percent: u8,
+    pub current_item: Option<String>,
+}
+
 /// TreeSize metrics for a single immediate entry inside a scanned directory.
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

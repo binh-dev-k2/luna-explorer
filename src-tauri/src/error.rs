@@ -42,6 +42,9 @@ pub enum AppError {
     #[error("Mục này đã tồn tại: {0}")]
     AlreadyExists(String),
 
+    #[error("Đã hủy thao tác")]
+    Cancelled,
+
     #[error("Lỗi hệ thống nội bộ: {0}")]
     Internal(String),
 }
@@ -61,6 +64,7 @@ impl AppError {
             Self::Unsupported(_) => "UNSUPPORTED",
             Self::InvalidName(_) => "INVALID_NAME",
             Self::AlreadyExists(_) => "ALREADY_EXISTS",
+            Self::Cancelled => "CANCELLED",
             Self::Internal(_) => "INTERNAL_ERROR",
         }
     }

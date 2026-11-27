@@ -1,8 +1,10 @@
 use crate::error::AppError;
 use crate::fs::list::{normalize_extended_path, to_wide_z};
 use crate::fs::size_cache::canonical_cache_key;
+pub use crate::fs::watch_resync::{
+    collect_changed_paths, diff_dir_snapshots, should_full_resync, snapshot_dir_entries,
+};
 use crate::fs::watch_resync::{collect_records, flush_pending, resync_directory, PendingKind};
-pub use crate::fs::watch_resync::{diff_dir_snapshots, should_full_resync, snapshot_dir_entries};
 use crate::model::DirChangeEvent;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -25,6 +27,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 const DEBOUNCE_MS: u32 = 100;
+const MAX_DEBOUNCE_MS: u64 = 250;
 const MAX_PENDING_BEFORE_FLUSH: usize = 512;
 
 struct OwnedHandle(HANDLE);
@@ -254,12 +257,16 @@ fn run_watch_loop<F>(
 
     let handles = [stop_event, io_event_raw];
     let mut pending: HashMap<String, PendingKind> = HashMap::new();
+    let mut first_pending_at: Option<std::time::Instant> = None;
 
     loop {
         let timeout_ms = if pending.is_empty() {
+            first_pending_at = None;
             INFINITE
         } else {
-            DEBOUNCE_MS
+            let since = first_pending_at.get_or_insert_with(std::time::Instant::now);
+            let rem = MAX_DEBOUNCE_MS.saturating_sub(since.elapsed().as_millis() as u64);
+            (DEBOUNCE_MS as u64).min(rem.max(1)) as u32
         };
         // SAFETY: Both handles remain valid for the duration of the loop.
         let wait = unsafe { WaitForMultipleObjects(&handles, false, timeout_ms) };
@@ -289,11 +296,15 @@ fn run_watch_loop<F>(
                 // returning 0 bytes transferred or failing with ERROR_NOTIFY_ENUM_DIR (1022).
                 // Re-enumerate the directory via FindFirstFileExW to emit an exact diff and keep watching.
                 pending.clear();
+                first_pending_at = None;
                 resync_directory(&extended_dir, &display_path, &mut known, &on_change);
             } else if res.is_err() {
                 break;
             } else {
                 collect_records(&buf, bytes as usize, &mut pending);
+                if !pending.is_empty() {
+                    first_pending_at.get_or_insert_with(std::time::Instant::now);
+                }
             }
             ov = OVERLAPPED {
                 hEvent: io_event_raw,
@@ -302,6 +313,7 @@ fn run_watch_loop<F>(
             if let Err(code) = issue_read(dir, &mut buf, &mut ov) {
                 if code == ERROR_NOTIFY_ENUM_DIR.0 {
                     pending.clear();
+                    first_pending_at = None;
                     resync_directory(&extended_dir, &display_path, &mut known, &on_change);
                     ov = OVERLAPPED {
                         hEvent: io_event_raw,
@@ -321,7 +333,9 @@ fn run_watch_loop<F>(
                     break;
                 }
             }
-            if pending.len() >= MAX_PENDING_BEFORE_FLUSH {
+            let max_window_elapsed = first_pending_at
+                .is_some_and(|t| t.elapsed() >= std::time::Duration::from_millis(MAX_DEBOUNCE_MS));
+            if pending.len() >= MAX_PENDING_BEFORE_FLUSH || max_window_elapsed {
                 flush_pending(
                     &mut pending,
                     &mut known,
@@ -329,6 +343,7 @@ fn run_watch_loop<F>(
                     &display_path,
                     &on_change,
                 );
+                first_pending_at = None;
             }
         } else if wait == WAIT_TIMEOUT {
             flush_pending(
@@ -338,6 +353,7 @@ fn run_watch_loop<F>(
                 &display_path,
                 &on_change,
             );
+            first_pending_at = None;
         } else {
             break;
         }

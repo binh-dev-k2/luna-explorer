@@ -180,8 +180,9 @@ export async function fileOp(
   kind: FileOpKind,
   sources: string[],
   dest?: string,
+  opId?: number,
 ): Promise<void> {
-  await invoke<void>('file_op', { kind, sources, dest: dest ?? null });
+  await invoke<void>('file_op', { kind, sources, dest: dest ?? null, opId: opId ?? null });
 }
 
 export async function dirSize(
@@ -206,8 +207,8 @@ export async function clipboardCopy(paths: string[], cut: boolean): Promise<void
   await invoke<void>('clipboard_copy', { paths, cut });
 }
 
-export async function clipboardPaste(dest: string): Promise<void> {
-  await invoke<void>('clipboard_paste', { dest });
+export async function clipboardPaste(dest: string, opId?: number): Promise<number> {
+  return invoke<number>('clipboard_paste', { dest, opId: opId ?? null });
 }
 
 export async function watchDir(path: string): Promise<void> {

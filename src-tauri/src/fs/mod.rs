@@ -1,6 +1,7 @@
 pub mod drives;
 pub mod list;
 pub mod ops;
+pub mod ops_progress;
 pub mod preview;
 mod preview_http;
 pub mod quick_access;

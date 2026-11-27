@@ -15,7 +15,7 @@
     path: string; entries: readonly FileEntry[]; status: ViewStatus; error: string | null;
     thumbSize: 96 | 192; showExtensions?: boolean; revealRequest?: RevealRequest | null;
     icons: IconStore; thumbnails: ThumbnailStore; selection: SelectionStore; i18n: ReturnType<typeof createI18nStore>;
-    renamingIndex: number | null; cutPaths?: ReadonlySet<string>; draggingOver?: boolean;
+    renamingIndex: number | null; cutPaths?: ReadonlySet<string>; pendingPaths?: ReadonlySet<string>; draggingOver?: boolean;
     onOpenEntry: (entry: FileEntry) => void; onStartRename: (i: number) => void;
     onCommitRename: (e: FileEntry, n: string) => void; onCancelRename: () => void;
     onDeleteRequest: (perm: boolean) => void; onRetry: () => void; onCopy?: () => void;
@@ -25,7 +25,7 @@
 
   let {
     path, entries, status, error, thumbSize, showExtensions = true, revealRequest = null,
-    icons, thumbnails, selection, i18n, renamingIndex, cutPaths, draggingOver = false,
+    icons, thumbnails, selection, i18n, renamingIndex, cutPaths, pendingPaths, draggingOver = false,
     onOpenEntry, onStartRename, onCommitRename, onCancelRename, onDeleteRequest, onRetry,
     onCopy, onCut, onPaste, onNewFolder, onContextMenu,
   }: Props = $props();
@@ -106,7 +106,7 @@
             {@const icon = icons.getIcon(iconKeyForEntry(path, entry))}
             <div role="option" tabindex={selection.focusedIndex === idx ? 0 : -1} aria-selected={selection.isSelected(idx)}
               class="grid-card" class:selected={selection.isSelected(idx)} class:cut-item={Boolean(cutPaths?.has(full.toLowerCase()))}
-              class:hidden-item={(entry.attrs & 0x2) !== 0} style="height: {cellH - 8}px"
+              class:pending-op={Boolean(pendingPaths?.has(full.toLowerCase()))} class:hidden-item={(entry.attrs & 0x2) !== 0} style="height: {cellH - 8}px"
               onpointerdown={(e) => e.button === 0 && renamingIndex === null && selection.click(idx, { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey }, entries.length)}
               ondblclick={() => renamingIndex === null && onOpenEntry(entry)} oncontextmenu={(e) => handleItemContextMenu(idx, e)}>
               <div class="grid-thumb" style="width: {thumbSize}px; height: {thumbSize}px">
@@ -138,7 +138,7 @@
   .grid-card { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 6px; border: 1px solid transparent; border-radius: 9px; cursor: default; user-select: none; transition: background var(--dur-fast) var(--ease-orca), border-color var(--dur-fast) var(--ease-orca); }
   .grid-card:hover { background: var(--bg-hover); }
   .grid-card.selected { background: var(--accent-tint); border-color: var(--accent-border); }
-  .grid-card.cut-item, .grid-card.hidden-item { opacity: 0.56; }
+  .grid-card.cut-item, .grid-card.hidden-item { opacity: 0.56; } .grid-card.pending-op { opacity: 0.34; pointer-events: none; }
   .grid-thumb { display: grid; place-items: center; overflow: hidden; border-radius: 7px; background: var(--bg-panel); }
   .thumb-img { width: 100%; height: 100%; object-fit: cover; display: block; } .thumb-fallback { width: 36px; height: 36px; object-fit: contain; }
   .icon-placeholder { width: 32px; height: 32px; border-radius: 6px; background: var(--border-strong); } .icon-placeholder.folder { background: var(--folder-color); }

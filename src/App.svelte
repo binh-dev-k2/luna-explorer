@@ -1,10 +1,13 @@
 <script lang="ts">
   import { onMount, type Component } from 'svelte';
   import { listDrives, openPath, takeInitialOpenPath, type DriveInfo, type FileEntry } from './lib/api';
+  import { showMainWindow } from './lib/apiOps';
   import { createI18nStore } from './lib/i18n/index.svelte';
   import { createAutoResort } from './lib/stores/autoSort';
   import { createColumnsStore } from './lib/stores/columns.svelte';
-  import { bindWorkspaceListeners, createFileActions } from './lib/stores/fileActions.svelte';
+  import { createFileActions } from './lib/stores/fileActions.svelte';
+  import { createFileOpsStore } from './lib/stores/fileOps.svelte';
+  import FileOpToast from './components/FileOpToast.svelte';
   import { createIconStore } from './lib/stores/icons.svelte';
   import { createPinsStore } from './lib/stores/pins.svelte';
   import { createSearchStore } from './lib/stores/search.svelte';
@@ -15,7 +18,7 @@
   import { createExplorerStore } from './lib/stores/tabs.svelte';
   import { createThemeStore } from './lib/stores/theme.svelte';
   import { createThumbnailStore } from './lib/stores/thumbnails.svelte';
-  import { bindWorkspaceEffects } from './lib/stores/workspaceSync.svelte';
+  import { bindWorkspaceEffects, bindWorkspaceListeners } from './lib/stores/workspaceSync.svelte';
   import { handleExplorerShortcut } from './lib/utils/rubberband';
   import AddressBar from './components/AddressBar.svelte';
   import ConfirmDialog from './components/ConfirmDialog.svelte';
@@ -32,14 +35,9 @@
   const explorer = createExplorerStore();
   const settings = createSettingsStore();
   const tabManager = createTabManager(explorer, i18n.t('homeTab'));
-  const sizes = createSizeStore();
-  const icons = createIconStore();
-  const thumbnails = createThumbnailStore();
-  const selection = createSelectionStore();
-  const pins = createPinsStore();
-  const search = createSearchStore();
-  const columns = createColumnsStore();
-  const autoResort = createAutoResort(200);
+  const sizes = createSizeStore(); const icons = createIconStore(); const thumbnails = createThumbnailStore();
+  const selection = createSelectionStore(); const pins = createPinsStore(); const search = createSearchStore();
+  const columns = createColumnsStore(); const autoResort = createAutoResort(200); const fileOps = createFileOpsStore();
 
   let drives = $state<DriveInfo[]>([]);
   let drivesLoading = $state(true);
@@ -50,7 +48,7 @@
   let SearchPanelComp = $state.raw<Component<any> | null>(null);
 
   async function runOp(task: () => Promise<void>) { rawOpError = null; try { await task(); } catch (err) { rawOpError = err; } }
-  const actions = createFileActions({ explorer, selection, sizes, runOp });
+  const actions = createFileActions({ explorer, selection, sizes, fileOps, runOp });
 
   const drivesError = $derived(rawDrivesError !== null ? i18n.tError(rawDrivesError) : null);
   const quickError = $derived(pins.quickError !== null ? i18n.tError(pins.quickError) : null);
@@ -63,7 +61,7 @@
   const viewProps = $derived({
     path: explorer.path, entries: explorer.entries, status: explorer.status, error: listError, icons, selection, i18n,
     renamingIndex: actions.renamingIndex, showExtensions: settings.showExtensions, revealRequest: actions.revealRequest,
-    cutPaths: actions.cutPaths, draggingOver: actions.draggingOver,
+    cutPaths: actions.cutPaths, pendingPaths: fileOps.pendingPaths, draggingOver: actions.draggingOver,
     onOpenEntry: (e: FileEntry) => actions.openEntry(e), onStartRename: (i: number) => actions.startRename(i),
     onCommitRename: (e: FileEntry, n: string) => actions.commitRename(e, n), onCancelRename: () => actions.cancelRename(),
     onDeleteRequest: (p: boolean) => actions.requestDelete(p), onRetry: () => explorer.refresh(),
@@ -91,14 +89,15 @@
 
   onMount(() => {
     void settings.load(); void pins.loadQuickAccess();
+    requestAnimationFrame(() => requestAnimationFrame(() => { void showMainWindow(theme.mode).catch(() => {}); }));
     void Promise.all([tabManager.initFromSession(), takeInitialOpenPath().catch(() => null)]).then(([restored, initDir]) => {
       if (initDir) void (restored ? tabManager.openTab(initDir) : explorer.navigate(initDir));
       return loadDrives(!restored && !initDir);
     });
     return bindWorkspaceListeners({
       explorer, sizes, onDragging: (over) => actions.setDraggingOver(over), onDropFiles: (paths) => actions.dropFilesIntoCurrent(paths),
-      onOpenFolderTab: (dir) => void tabManager.openTab(dir),
-      onDispose: () => { autoResort.cancel(); icons.dispose(); thumbnails.dispose(); settings.dispose(); tabManager.dispose(); search.dispose(); },
+      onOpenFolderTab: (dir) => void tabManager.openTab(dir), onFileOpProgress: (ev) => fileOps.applyProgress(ev),
+      onDispose: () => { autoResort.cancel(); icons.dispose(); thumbnails.dispose(); settings.dispose(); tabManager.dispose(); search.dispose(); fileOps.dispose(); },
     });
   });
 </script>
@@ -143,5 +142,6 @@
   <ConfirmDialog open={actions.pendingPermanentPaths.length > 0} title={i18n.t('confirmDeleteTitle')} message={i18n.t('confirmDeleteMessage', { count: actions.pendingPermanentPaths.length })} cancelText={i18n.t('cancel')} confirmText={i18n.t('deleteForever')} onConfirm={() => actions.executeDelete(actions.pendingPermanentPaths, true)} onCancel={() => actions.cancelDelete()} />
   <CreateItemDialog mode={actions.createDialogMode} existingNames={explorer.entries.map((e) => e.name)} {i18n} onConfirm={(n) => actions.createItem(n)} onCancel={() => actions.cancelCreate()} />
   {#if SearchPanelComp}<SearchPanelComp {search} currentPath={explorer.path} {i18n} onOpenHit={(h: { isDir: boolean; path: string }) => (h.isDir ? void explorer.navigate(h.path) : void runOp(() => openPath(h.path)))} onRevealDir={(d: string) => void explorer.navigate(d)} />{/if}
+  <FileOpToast tasks={fileOps.tasks} {i18n} onCancel={(id) => fileOps.requestCancel(id)} onDismiss={(id) => fileOps.dismiss(id)} />
   <ContextMenu menu={actions.contextMenu} shellItems={actions.shellItems} shellLoading={actions.shellLoading} shellError={actions.shellError} {i18n} onAction={(id) => actions.runContextAction(id, { pins, i18n, onOpenInNewTab: (t) => tabManager.openTab(t) })} onRequestShellAddons={() => actions.requestShellAddons()} onShellAction={(id) => actions.runShellAction(id)} onClose={() => actions.closeContextMenu()} />
 </div>

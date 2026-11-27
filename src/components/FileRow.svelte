@@ -19,6 +19,7 @@
     focused: boolean;
     renaming: boolean;
     cut?: boolean;
+    pending?: boolean;
     showExtensions?: boolean;
     onPointerDownRow: (index: number, event: PointerEvent) => void;
     onDblClickRow: (entry: FileEntry) => void;
@@ -30,7 +31,7 @@
   const FILE_ATTRIBUTE_HIDDEN = 0x2;
 
   let {
-    entry, index, iconUrl, sizeInfo, percent, visibleCols, i18n, selected, focused, renaming, cut = false, showExtensions = true,
+    entry, index, iconUrl, sizeInfo, percent, visibleCols, i18n, selected, focused, renaming, cut = false, pending = false, showExtensions = true,
     onPointerDownRow, onDblClickRow, onContextMenuRow, onCommitRename, onCancelRename,
   }: Props = $props();
 
@@ -82,6 +83,7 @@
   class:selected
   class:focused
   class:cut-item={cut}
+  class:pending-op={pending}
   class:hidden-item={(entry.attrs & FILE_ATTRIBUTE_HIDDEN) !== 0}
   onpointerdown={(e) => onPointerDownRow(index, e)}
   ondblclick={() => !renaming && onDblClickRow(entry)}

@@ -216,6 +216,7 @@
 .file-row.focused { border-color: var(--accent-border); }
 .cut-item { opacity: 0.48; }
 .hidden-item { opacity: 0.62; }
+.pending-op { opacity: 0.34; pointer-events: none; }
 
 .cell-name {
   position: relative;
@@ -301,3 +302,91 @@
 .skeleton-line { width: min(520px, 80%); height: 28px; border-radius: 6px; background: var(--bg-surface); }
 .err-msg { margin: 0; color: var(--danger); }
 .empty-msg { margin: 0; color: var(--text-secondary); }
+
+/* Branded Select (CreateItemDialog) */
+select.ext-select {
+  flex-shrink: 0;
+  width: 162px;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+  color-scheme: inherit;
+}
+
+select.ext-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+}
+
+select.ext-select option {
+  background: var(--bg-panel);
+  color: var(--text-primary);
+}
+
+@supports (appearance: base-select) {
+  select.ext-select,
+  select.ext-select::picker(select) {
+    appearance: base-select;
+  }
+
+  select.ext-select {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 0 10px;
+  }
+
+  select.ext-select::picker(select) {
+    background: var(--bg-chrome);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    padding: 4px;
+    margin-top: 4px;
+    min-width: 190px;
+    max-height: 280px;
+    overflow-y: auto;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+
+  select.ext-select::picker-icon {
+    color: var(--text-secondary);
+    font-size: 10px;
+  }
+
+  select.ext-select option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  select.ext-select option:hover,
+  select.ext-select option:focus-visible {
+    background: var(--bg-surface);
+    outline: none;
+  }
+
+  select.ext-select option:checked {
+    background: var(--accent-tint);
+    color: var(--accent-strong);
+    font-weight: 600;
+  }
+
+  select.ext-select option::checkmark {
+    color: var(--accent-strong);
+    font-size: 11px;
+  }
+}

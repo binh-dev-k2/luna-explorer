@@ -1,20 +1,9 @@
-import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
-  clipboardCopy,
-  clipboardPaste,
-  copyText,
-  fileOp,
-  onDirChanged,
-  onOpenFolderTab,
-  openPath,
-  openProperties,
-  openTerminal,
-  showContextMenu,
-  unwatchDir,
-  watchDir,
-  type FileEntry,
+  clipboardCopy, clipboardPaste, copyText, fileOp, openPath, openProperties,
+  openTerminal, parseAppError, showContextMenu, type FileEntry,
 } from '../api';
 import type { createI18nStore } from '../i18n/index.svelte';
+import type { FileOpsStore } from './fileOps.svelte';
 import type { PinsStore } from './pins.svelte';
 import type { SelectionStore } from './selection.svelte';
 import type { SizeStore } from './sizes.svelte';
@@ -73,6 +62,7 @@ export interface FileActionsDeps {
   explorer: ExplorerStore;
   selection: SelectionStore;
   sizes?: SizeStore;
+  fileOps?: FileOpsStore;
   runOp: (task: () => Promise<void>) => Promise<void>;
 }
 
@@ -84,7 +74,7 @@ function baseName(fullPath: string): string {
 }
 
 /** Coordinates clipboard copy/cut/paste, new folder creation, drag-drop copy, rename, and delete. */
-export function createFileActions({ explorer, selection, sizes, runOp }: FileActionsDeps) {
+export function createFileActions({ explorer, selection, sizes, fileOps, runOp }: FileActionsDeps) {
   let cutPaths = $state.raw<ReadonlySet<string>>(EMPTY_CUT_PATHS);
   let draggingOver = $state(false);
   let createDialogMode = $state<'folder' | 'file' | null>(null);
@@ -124,23 +114,63 @@ export function createFileActions({ explorer, selection, sizes, runOp }: FileAct
       .map((e) => joinPath(explorer.path, e.name));
   }
 
+  async function runTrackedBulk(opts: {
+    kind: 'delete' | 'recycle' | 'copy';
+    total: number;
+    pending?: readonly string[];
+    work: (opId: number | undefined) => Promise<number>;
+    onSuccess: (count: number, finish: () => void) => Promise<void>;
+  }) {
+    const opId = fileOps?.begin(opts.kind, opts.total, opts.pending);
+    return runOp(async () => {
+      try {
+        const count = await opts.work(opId);
+        if (count === 0 && opts.total === 0) {
+          if (opId !== undefined) fileOps?.dismiss(opId);
+          return;
+        }
+        await opts.onSuccess(count, () => {
+          if (opId !== undefined) fileOps?.complete(opId, count);
+        });
+      } catch (err) {
+        const cancelled = parseAppError(err).code === 'CANCELLED';
+        if (opId !== undefined) {
+          if (cancelled) fileOps?.markCancelled(opId);
+          else fileOps?.fail(opId);
+        }
+        await explorer.refresh({ silent: true });
+        if (explorer.path) sizes?.scheduleStart(explorer.path, 200, { preserve: true });
+        if (!cancelled) throw err;
+      }
+    });
+  }
+
   function executeDeletePaths(paths: string[], permanent: boolean) {
     pendingPermanentPaths = [];
     const names = paths.map(baseName);
     const firstIdx = selection.selectedIndices[0] ?? selection.focusedIndex;
-    return runOp(async () => {
-      await fileOp(permanent ? 'delete' : 'recycle', paths);
-      explorer.optimisticRemove(names);
-      sizes?.removeEntries(names);
-      if (firstIdx >= 0) selection.focusNearest(firstIdx, explorer.entries.length);
-      else selection.clear();
-      if (cutPaths.size > 0) cutPaths = EMPTY_CUT_PATHS;
-      await explorer.refresh({ silent: true });
-      if (explorer.entries.length === 0) selection.clear();
-      else if (firstIdx >= 0 && (selection.count === 0 || selection.focusedIndex >= explorer.entries.length)) {
-        selection.focusNearest(firstIdx, explorer.entries.length);
-      }
-      if (explorer.path) sizes?.scheduleStart(explorer.path, 200, { preserve: true });
+    selection.clear();
+    return runTrackedBulk({
+      kind: permanent ? 'delete' : 'recycle',
+      total: paths.length,
+      pending: paths,
+      work: async (opId) => {
+        await fileOp(permanent ? 'delete' : 'recycle', paths, undefined, opId);
+        return paths.length;
+      },
+      onSuccess: async (_opCount, finish) => {
+        explorer.optimisticRemove(names);
+        sizes?.removeEntries(names);
+        if (firstIdx >= 0) selection.focusNearest(firstIdx, explorer.entries.length);
+        if (cutPaths.size > 0) cutPaths = EMPTY_CUT_PATHS;
+        finish();
+        await explorer.refresh({ silent: true });
+        if (explorer.entries.length === 0) selection.clear();
+        else if (firstIdx >= 0 && (selection.count === 0 || selection.focusedIndex >= explorer.entries.length)) {
+          selection.focusNearest(firstIdx, explorer.entries.length);
+        }
+        if (explorer.path) sizes?.scheduleStart(explorer.path, 200, { preserve: true });
+      },
     });
   }
 
@@ -154,11 +184,16 @@ export function createFileActions({ explorer, selection, sizes, runOp }: FileAct
     if (!dest) return;
     const before = new Set(explorer.entries.map((e) => e.name.toLowerCase()));
     const prevSel = selection.selectedNames(explorer.entries);
-    void runOp(async () => {
-      await clipboardPaste(dest);
-      cutPaths = EMPTY_CUT_PATHS;
-      await refreshAndRevealNew(before, prevSel);
-      sizes?.scheduleStart(dest, 200, { preserve: true });
+    void runTrackedBulk({
+      kind: 'copy',
+      total: 0,
+      work: (opId) => clipboardPaste(dest, opId),
+      onSuccess: async (_count, finish) => {
+        cutPaths = EMPTY_CUT_PATHS;
+        finish();
+        await refreshAndRevealNew(before, prevSel);
+        sizes?.scheduleStart(dest, 200, { preserve: true });
+      },
     });
   }
 
@@ -246,10 +281,18 @@ export function createFileActions({ explorer, selection, sizes, runOp }: FileAct
       if (!dest || paths.length === 0) return;
       const before = new Set(explorer.entries.map((e) => e.name.toLowerCase()));
       const prevSel = selection.selectedNames(explorer.entries);
-      void runOp(async () => {
-        await fileOp('copy', paths, dest);
-        await refreshAndRevealNew(before, prevSel);
-        sizes?.scheduleStart(dest, 200, { preserve: true });
+      void runTrackedBulk({
+        kind: 'copy',
+        total: paths.length,
+        work: async (opId) => {
+          await fileOp('copy', paths, dest, opId);
+          return paths.length;
+        },
+        onSuccess: async (_count, finish) => {
+          finish();
+          await refreshAndRevealNew(before, prevSel);
+          sizes?.scheduleStart(dest, 200, { preserve: true });
+        },
       });
     },
     openContextMenu(names: string[], event: MouseEvent, deps: ContextDeps) {
@@ -326,65 +369,4 @@ export function createFileActions({ explorer, selection, sizes, runOp }: FileAct
       } else if (id === 'moreOptions') openLegacyMenu(m.dir, m.names, m.x, m.y, deps);
     },
   };
-}
-
-/** Attaches directory-change, external drag-drop, and unload listeners for the workspace lifecycle. */
-export function bindWorkspaceListeners(opts: {
-  explorer: ExplorerStore;
-  sizes: SizeStore;
-  onDragging: (over: boolean) => void;
-  onDropFiles: (paths: string[]) => void;
-  onOpenFolderTab?: (dir: string) => void;
-  onDispose: () => void;
-}): () => void {
-  let disposed = false;
-  let unlistenWatch: (() => void) | undefined;
-  let unlistenDrag: (() => void) | undefined;
-  let unlistenOpenTab: (() => void) | undefined;
-  const onUnload = () => {
-    void opts.sizes.stop();
-    void unwatchDir();
-  };
-  window.addEventListener('beforeunload', onUnload);
-
-  void onDirChanged((ev) => {
-    if (opts.explorer.applyDiff(ev, opts.sizes.snapshot())) {
-      opts.sizes.scheduleStart(ev.path, 300, { preserve: true });
-    }
-  })
-    .then((fn) => (disposed ? fn() : (unlistenWatch = fn)))
-    .catch(() => {});
-
-  if (opts.onOpenFolderTab) {
-    const handler = opts.onOpenFolderTab;
-    void onOpenFolderTab((dir) => handler(dir))
-      .then((fn) => (disposed ? fn() : (unlistenOpenTab = fn)))
-      .catch(() => {});
-  }
-
-  void getCurrentWindow()
-    .onDragDropEvent((ev) => {
-      if (ev.payload.type === 'enter' || ev.payload.type === 'over') opts.onDragging(true);
-      else if (ev.payload.type === 'leave') opts.onDragging(false);
-      else if (ev.payload.type === 'drop') opts.onDropFiles(ev.payload.paths);
-    })
-    .then((fn) => (disposed ? fn() : (unlistenDrag = fn)))
-    .catch(() => {});
-
-  return () => {
-    disposed = true;
-    unlistenWatch?.();
-    unlistenDrag?.();
-    unlistenOpenTab?.();
-    window.removeEventListener('beforeunload', onUnload);
-    opts.onDispose();
-    void opts.sizes.stop();
-    void unwatchDir();
-  };
-}
-
-/** Syncs native Win32 directory watch subscription with the currently open path. */
-export function syncWatchedPath(path: string): void {
-  if (path) void watchDir(path).catch(() => {});
-  else void unwatchDir().catch(() => {});
 }

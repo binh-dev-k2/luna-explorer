@@ -1,6 +1,7 @@
 use crate::error::AppError;
 use crate::fs::list::normalize_extended_path;
-use crate::model::FileOpKind;
+use crate::fs::ops_progress::FileOpProgressReporter;
+use crate::model::{FileOpKind, FileOpPhase};
 use crate::shell::sta::{ComGuard, StaRunner};
 use std::path::Path;
 use std::thread;
@@ -9,9 +10,9 @@ use windows::core::PCWSTR;
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 use windows::Win32::UI::Shell::{
-    FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName, FOFX_RECYCLEONDELETE,
-    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION,
-    FOF_SILENT,
+    FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName,
+    COPYENGINE_E_USER_CANCELLED, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION,
+    FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FOF_SILENT,
 };
 
 const INVALID_WIN_CHARS: &[char] = &['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
@@ -80,21 +81,58 @@ fn perform_rename(source: &str, new_name: &str) -> Result<(), AppError> {
         .map_err(|e| AppError::from_win32_code(e.code().0 as u32, source))
 }
 
-fn perform_delete(sources: &[String], recycle: bool) -> Result<(), AppError> {
+fn map_perform_err(
+    err: windows::core::Error,
+    progress: Option<&FileOpProgressReporter>,
+    target: &str,
+) -> AppError {
+    if progress.is_some_and(FileOpProgressReporter::is_cancelled)
+        || err.code() == COPYENGINE_E_USER_CANCELLED
+    {
+        return AppError::Cancelled;
+    }
+    AppError::from_win32_code(err.code().0 as u32, target)
+}
+
+fn check_queue_cancelled(
+    idx: usize,
+    progress: Option<&FileOpProgressReporter>,
+) -> Result<(), AppError> {
+    if idx.is_multiple_of(32) && progress.is_some_and(FileOpProgressReporter::is_cancelled) {
+        return Err(AppError::Cancelled);
+    }
+    Ok(())
+}
+
+fn perform_delete(
+    sources: &[String],
+    recycle: bool,
+    progress: Option<FileOpProgressReporter>,
+) -> Result<(), AppError> {
+    if let Some(ref p) = progress {
+        p.emit_phase(FileOpPhase::Preparing, 0, None);
+    }
     let flags = if recycle {
         (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI).0 | FOFX_RECYCLEONDELETE.0
     } else {
         (FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI).0
     };
     let op = create_file_op(flags)?;
-    for src in sources {
+    for (idx, src) in sources.iter().enumerate() {
+        check_queue_cancelled(idx, progress.as_ref())?;
         let item = to_shell_item(src)?;
         // SAFETY: `item` is a valid `IShellItem` queued for deletion.
         unsafe { op.DeleteItem(&item, None) }
             .map_err(|e| AppError::from_win32_code(e.code().0 as u32, src))?;
     }
+    let _advise = match progress.as_ref() {
+        Some(p) => Some(p.attach(&op)?),
+        None => None,
+    };
+    let first_target = sources.first().map(String::as_str).unwrap_or("");
     // SAFETY: Queued operations are valid and executed synchronously on STA thread.
-    unsafe { op.PerformOperations() }.map_err(|e| AppError::Internal(e.to_string()))
+    unsafe { op.PerformOperations() }
+        .map_err(|e| map_perform_err(e, progress.as_ref(), first_target))
 }
 
 fn perform_new_item(parent_dir: &str, item_name: &str, attrs: u32) -> Result<(), AppError> {
@@ -122,14 +160,23 @@ fn perform_new_item(parent_dir: &str, item_name: &str, attrs: u32) -> Result<(),
         .map_err(|e| AppError::from_win32_code(e.code().0 as u32, parent_dir))
 }
 
-fn perform_transfer(sources: &[String], dest_dir: &str, is_move: bool) -> Result<(), AppError> {
+fn perform_transfer(
+    sources: &[String],
+    dest_dir: &str,
+    is_move: bool,
+    progress: Option<FileOpProgressReporter>,
+) -> Result<(), AppError> {
+    if let Some(ref p) = progress {
+        p.emit_phase(FileOpPhase::Preparing, 0, None);
+    }
     let mut flags = (FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR).0;
     if !is_move && same_parent_dir(sources, dest_dir) {
         flags |= FOF_RENAMEONCOLLISION.0;
     }
     let op = create_file_op(flags)?;
     let dest_item = to_shell_item(dest_dir)?;
-    for src in sources {
+    for (idx, src) in sources.iter().enumerate() {
+        check_queue_cancelled(idx, progress.as_ref())?;
         let item = to_shell_item(src)?;
         // SAFETY: `item` and `dest_item` are valid `IShellItem` instances on this STA thread.
         let res = unsafe {
@@ -141,9 +188,12 @@ fn perform_transfer(sources: &[String], dest_dir: &str, is_move: bool) -> Result
         };
         res.map_err(|e| AppError::from_win32_code(e.code().0 as u32, src))?;
     }
+    let _advise = match progress.as_ref() {
+        Some(p) => Some(p.attach(&op)?),
+        None => None,
+    };
     // SAFETY: Queued Copy/Move items are valid and executed synchronously on dedicated STA thread.
-    unsafe { op.PerformOperations() }
-        .map_err(|e| AppError::from_win32_code(e.code().0 as u32, dest_dir))
+    unsafe { op.PerformOperations() }.map_err(|e| map_perform_err(e, progress.as_ref(), dest_dir))
 }
 
 async fn run_dedicated_sta<F>(job: F) -> Result<(), AppError>
@@ -168,6 +218,17 @@ pub async fn run_file_op(
     dest: Option<String>,
     sta: &StaRunner,
 ) -> Result<(), AppError> {
+    run_file_op_with_progress(kind, sources, dest, sta, None).await
+}
+
+/// Runs filesystem operations with optional COM progress sink reporting and cooperative cancellation.
+pub async fn run_file_op_with_progress(
+    kind: FileOpKind,
+    sources: Vec<String>,
+    dest: Option<String>,
+    sta: &StaRunner,
+    progress: Option<FileOpProgressReporter>,
+) -> Result<(), AppError> {
     if sources.is_empty() {
         return Err(AppError::InvalidPath("Danh sách tệp trống".into()));
     }
@@ -177,7 +238,8 @@ pub async fn run_file_op(
                 .filter(|d| !d.trim().is_empty())
                 .ok_or_else(|| AppError::InvalidPath("Thiếu thư mục đích".into()))?;
             let is_move = kind == FileOpKind::Move;
-            run_dedicated_sta(move || perform_transfer(&sources, &dest_dir, is_move)).await
+            run_dedicated_sta(move || perform_transfer(&sources, &dest_dir, is_move, progress))
+                .await
         }
         FileOpKind::Mkdir | FileOpKind::NewFile => {
             let item_name = dest.ok_or_else(|| AppError::InvalidName(String::new()))?;
@@ -199,16 +261,10 @@ pub async fn run_file_op(
             .await
         }
         FileOpKind::Recycle => {
-            sta.run_with_timeout("file_op", Duration::from_secs(30), move || {
-                perform_delete(&sources, true)
-            })
-            .await
+            run_dedicated_sta(move || perform_delete(&sources, true, progress)).await
         }
         FileOpKind::Delete => {
-            sta.run_with_timeout("file_op", Duration::from_secs(30), move || {
-                perform_delete(&sources, false)
-            })
-            .await
+            run_dedicated_sta(move || perform_delete(&sources, false, progress)).await
         }
     }
 }
@@ -216,6 +272,8 @@ pub async fn run_file_op(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{CancelToken, FileOpProgressEvent};
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn validates_windows_leaf_names() {
@@ -240,6 +298,86 @@ mod tests {
         let dup = perform_new_item(&dir_str, "sample.txt", FILE_ATTRIBUTE_NORMAL.0);
         assert!(matches!(dup, Err(AppError::AlreadyExists(_))));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bulk_delete_reports_progress_and_deletes_all_items() {
+        let dir = std::env::temp_dir().join(format!("luna_bulk_prog_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create bulk dir");
+        let mut sources = Vec::with_capacity(25);
+        for i in 0..25 {
+            let p = dir.join(format!("item_{i:02}.txt"));
+            std::fs::write(&p, b"data").expect("write item");
+            sources.push(p.to_string_lossy().into_owned());
+        }
+
+        let events = Arc::new(Mutex::new(Vec::<FileOpProgressEvent>::new()));
+        let sink_events = Arc::clone(&events);
+        let reporter = FileOpProgressReporter::new(
+            77,
+            FileOpKind::Delete,
+            sources.len(),
+            CancelToken::new(),
+            Arc::new(move |ev| {
+                sink_events.lock().expect("lock").push(ev);
+            }),
+        );
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("rt");
+        let sta = StaRunner::spawn();
+        rt.block_on(run_file_op_with_progress(
+            FileOpKind::Delete,
+            sources.clone(),
+            None,
+            &sta,
+            Some(reporter),
+        ))
+        .expect("bulk delete");
+
+        for src in &sources {
+            assert!(!Path::new(src).exists(), "expected deleted: {src}");
+        }
+        let logged = events.lock().expect("lock");
+        assert!(logged.iter().any(|e| e.phase == FileOpPhase::Preparing));
+        let max_done = logged.iter().map(|e| e.processed_items).max().unwrap_or(0);
+        assert!(
+            max_done >= 25,
+            "expected max processed >= 25, got {max_done}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bulk_delete_honors_cancel_token() {
+        let dir = std::env::temp_dir().join(format!("luna_bulk_cancel_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create cancel dir");
+        let file = dir.join("stay.txt");
+        std::fs::write(&file, b"keep").expect("write file");
+        let sources = vec![file.to_string_lossy().into_owned()];
+
+        let token = CancelToken::new();
+        token.cancel();
+        let reporter =
+            FileOpProgressReporter::new(88, FileOpKind::Delete, 1, token, Arc::new(|_| {}));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("rt");
+        let sta = StaRunner::spawn();
+        let res = rt.block_on(run_file_op_with_progress(
+            FileOpKind::Delete,
+            sources,
+            None,
+            &sta,
+            Some(reporter),
+        ));
+        assert!(matches!(res, Err(AppError::Cancelled)));
+        assert!(file.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

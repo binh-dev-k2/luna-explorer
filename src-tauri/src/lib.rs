@@ -14,8 +14,22 @@ use tauri::{Emitter, Manager};
 
 /// Configures and runs the Tauri v2 application.
 pub fn run() -> Result<(), AppError> {
-    let _ = shell::default_explorer::sync_default_explorer_exe_path();
     tauri::Builder::default()
+        .setup(|app| {
+            std::thread::spawn(|| {
+                let _ = shell::default_explorer::sync_default_explorer_exe_path();
+            });
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
+                if let Some(win) = handle.get_webview_window("main") {
+                    if !win.is_visible().unwrap_or(true) {
+                        let _ = win.show();
+                    }
+                }
+            });
+            Ok(())
+        })
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             match classify_launch_args(&argv) {
                 LaunchAction::ForwardToExplorer(target) => {
@@ -76,8 +90,10 @@ pub fn run() -> Result<(), AppError> {
             commands::get_default_explorer_status,
             commands::set_default_explorer,
             commands::take_initial_open_path,
+            commands::show_main_window,
             commands::open_path,
             commands::file_op,
+            commands::cancel_file_op,
             commands::clipboard_copy,
             commands::clipboard_paste,
             commands::watch_dir,

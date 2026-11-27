@@ -1,9 +1,55 @@
-use crate::model::CancelToken;
+use crate::fs::ops_progress::{FileOpProgressReporter, ProgressEmitFn};
+use crate::model::{CancelToken, FileOpKind};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use tauri::Emitter;
 
 pub(crate) type TokenMap = Mutex<HashMap<u64, (u64, CancelToken)>>;
+
+pub(crate) fn make_progress_emitter(app: tauri::AppHandle) -> ProgressEmitFn {
+    Arc::new(move |ev| {
+        let _ = app.emit("file-op-progress", &ev);
+    })
+}
+
+pub(crate) fn register_op_reporter<'a>(
+    map: &'a TokenMap,
+    next_gen: &AtomicU64,
+    kind: FileOpKind,
+    total: usize,
+    op_id: Option<u64>,
+    app: tauri::AppHandle,
+) -> (Option<ActiveTokenGuard<'a>>, Option<FileOpProgressReporter>) {
+    let Some(id) = op_id else {
+        return (None, None);
+    };
+    let (gen, token) = register_token(map, next_gen, id);
+    let supported = matches!(
+        kind,
+        FileOpKind::Copy | FileOpKind::Move | FileOpKind::Delete | FileOpKind::Recycle
+    );
+    let rep = supported
+        .then(|| FileOpProgressReporter::new(id, kind, total, token, make_progress_emitter(app)));
+    (Some(ActiveTokenGuard { map, gen }), rep)
+}
+
+pub(crate) fn register_paste_progress<'a>(
+    map: &'a TokenMap,
+    next_gen: &AtomicU64,
+    op_id: Option<u64>,
+    app: tauri::AppHandle,
+) -> (
+    Option<ActiveTokenGuard<'a>>,
+    Option<(u64, CancelToken, ProgressEmitFn)>,
+) {
+    let Some(id) = op_id else {
+        return (None, None);
+    };
+    let (gen, token) = register_token(map, next_gen, id);
+    let emit = make_progress_emitter(app);
+    (Some(ActiveTokenGuard { map, gen }), Some((id, token, emit)))
+}
 
 pub(crate) fn register_token(
     map: &TokenMap,

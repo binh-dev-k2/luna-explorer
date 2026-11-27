@@ -146,6 +146,20 @@ pub(super) fn apply_diff_to_known(known: &mut HashMap<String, FileEntry>, ev: &D
     }
 }
 
+/// Collects directory and entry full paths affected by a `DirChangeEvent` for cache invalidation.
+pub fn collect_changed_paths(ev: &DirChangeEvent) -> Vec<String> {
+    let mut paths = Vec::with_capacity(ev.added.len() + ev.modified.len() + ev.removed.len() + 1);
+    let dir = ev.path.trim_end_matches('\\');
+    paths.push(ev.path.clone());
+    for entry in ev.added.iter().chain(ev.modified.iter()) {
+        paths.push(format!("{dir}\\{}", entry.name));
+    }
+    for name in &ev.removed {
+        paths.push(format!("{dir}\\{name}"));
+    }
+    paths
+}
+
 pub(super) fn flush_pending<F>(
     pending: &mut HashMap<String, PendingKind>,
     known: &mut HashMap<String, FileEntry>,
