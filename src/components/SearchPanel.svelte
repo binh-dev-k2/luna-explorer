@@ -4,15 +4,11 @@
   import type { SearchStore } from '../lib/stores/search.svelte';
   import { formatSize } from '../lib/utils/format';
 
-  interface Props {
-    search: SearchStore;
-    currentPath: string;
-    i18n: ReturnType<typeof createI18nStore>;
-    onOpenHit: (hit: SearchHit) => void;
-    onRevealDir: (dir: string) => void;
-  }
+  let { search, currentPath, i18n, onOpenHit, onRevealDir }: {
+    search: SearchStore; currentPath: string; i18n: ReturnType<typeof createI18nStore>;
+    onOpenHit: (hit: SearchHit) => void; onRevealDir: (dir: string) => void;
+  } = $props();
 
-  let { search, currentPath, i18n, onOpenHit, onRevealDir }: Props = $props();
   let dialogEl: HTMLDialogElement | undefined = $state();
   let inputEl: HTMLInputElement | undefined = $state();
   const chips = ['ext:pdf', 'size:>10mb', 'dm:today'] as const;
@@ -24,9 +20,7 @@
     if (search.open && !el.open) {
       el.showModal();
       queueMicrotask(() => { inputEl?.focus(); inputEl?.select(); });
-    } else if (!search.open && el.open) {
-      el.close();
-    }
+    } else if (!search.open && el.open) el.close();
   });
 
   function appendChip(token: string) {
@@ -41,10 +35,7 @@
     else if (ev.key === 'ArrowUp') { ev.preventDefault(); search.moveActive(-1); }
     else if (ev.key === 'Enter' && search.hits[search.activeIndex]) {
       ev.preventDefault();
-      const hit = search.hits[search.activeIndex];
-      search.closePanel();
-      if (ev.ctrlKey) onRevealDir(hit.parentDir);
-      else onOpenHit(hit);
+      pickHit(search.hits[search.activeIndex], ev.ctrlKey);
     }
   }
 
@@ -67,6 +58,8 @@
         onclick={() => search.setScopeMode('folder', currentPath)}>{i18n.t('searchScopeFolder')}</button>
       <button type="button" class="scope-btn" class:active={search.scopeMode === 'drive'}
         onclick={() => search.setScopeMode('drive', currentPath)}>{i18n.t('searchScopeDrive')}</button>
+      <button type="button" class="scope-btn" class:active={search.scopeMode === 'all'}
+        onclick={() => search.setScopeMode('all', currentPath)}>{i18n.t('searchScopeAll')}</button>
     </div>
     <button type="button" class="close-btn" aria-label={i18n.t('closeNotice')} onclick={() => search.closePanel()}>✕</button>
   </div>
@@ -81,6 +74,9 @@
       {:else if search.query.trim()}{i18n.t('searchCount', { count: search.hits.length })}{search.elapsedMs !== null ? ` · ${search.elapsedMs} ms` : ''}{/if}
     </span>
   </div>
+  {#if search.adminRequired}
+    <div class="search-notice" role="status">{i18n.t('searchAdminNotice')}</div>
+  {/if}
   <div class="search-results" role="listbox" aria-label={i18n.t('searchTitle')}>
     {#if searchError}
       <p class="search-state error" role="alert">{searchError}</p>
@@ -108,7 +104,7 @@
 
 <style>
   dialog.search-dialog[open] {
-    width: min(680px, 94vw); max-height: 78vh; padding: 0; border: 1px solid var(--border-strong);
+    width: min(720px, 94vw); max-height: 78vh; padding: 0; border: 1px solid var(--border-strong);
     border-radius: 12px; background: var(--bg-chrome); color: var(--text-primary);
     display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 20px 56px rgba(0, 0, 0, 0.55);
   }
@@ -119,7 +115,7 @@
     border-radius: 8px; background: var(--bg-app); color: var(--text-primary); font-size: 13px;
   }
   .scope-group { display: inline-flex; border: 1px solid var(--border-subtle); border-radius: 8px; overflow: hidden; flex-shrink: 0; }
-  .scope-btn { border: 0; padding: 5px 9px; background: transparent; color: var(--text-secondary); font-size: 11.5px; cursor: pointer; }
+  .scope-btn { border: 0; padding: 5px 8px; background: transparent; color: var(--text-secondary); font-size: 11.5px; cursor: pointer; }
   .scope-btn.active { background: var(--accent-tint); color: var(--accent-strong); font-weight: 600; }
   .close-btn { border: 0; width: 26px; height: 26px; border-radius: 6px; background: transparent; color: var(--text-muted); cursor: pointer; }
   .close-btn:hover { background: var(--bg-surface); color: var(--text-primary); }
@@ -131,6 +127,10 @@
   }
   .hint-chip:hover { border-color: var(--border-strong); color: var(--text-primary); }
   .meta-stat { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+  .search-notice {
+    padding: 6px 12px; font-size: 11.5px; color: var(--text-secondary);
+    background: var(--accent-tint); border-bottom: 1px solid var(--border-subtle);
+  }
   .search-results { flex: 1; min-height: 120px; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
   .search-state { margin: 24px 12px; text-align: center; color: var(--text-secondary); font-size: 12.5px; }
   .search-state.error { color: var(--danger); }

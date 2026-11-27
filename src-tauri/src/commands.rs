@@ -4,7 +4,7 @@ use crate::fs::size::SizeEngine;
 use crate::fs::watch::DirWatcher;
 use crate::model::{
     AppSession, AppSettings, CancelToken, ContextMenuLabels, ContextMenuResult, DirBatch,
-    DirSizeBatch, DriveInfo, FileOpKind, PreviewData, QuickAccessItem, SearchHit,
+    DirSizeBatch, DriveInfo, FileOpKind, PreviewData, QuickAccessItem, SearchResponse,
     ShellMenuResponse,
 };
 use crate::search::usn::MftManager;
@@ -137,19 +137,21 @@ pub fn cancel_dir_size(request_id: u64, state: State<'_, AppState>) -> Result<()
     Ok(())
 }
 
-/// Searches files and folders via `$MFT` (when available) or parallel Win32 recursive fallback.
+/// Searches files and folders via `$MFT` (scoped or across all NTFS volumes) with current-dir fallback.
 #[tauri::command]
 pub async fn search(
     query: String,
     scope: Option<String>,
+    fallback_dir: Option<String>,
     state: State<'_, AppState>,
-) -> Result<Vec<SearchHit>, AppError> {
+) -> Result<SearchResponse, AppError> {
     let (gen, token) = register_token(&state.active_searches, &state.next_gen, 0);
     let _guard = ActiveTokenGuard {
         map: &state.active_searches,
         gen,
     };
-    crate::search::query::search_entries(query, scope, Arc::clone(&state.mft), token).await
+    crate::search::query::search_entries(query, scope, fallback_dir, Arc::clone(&state.mft), token)
+        .await
 }
 
 /// Returns all mounted Windows logical drives and their volume details.

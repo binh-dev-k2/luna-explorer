@@ -92,6 +92,23 @@ pub fn list_drives_sync() -> Result<Vec<DriveInfo>, AppError> {
     Ok(drives)
 }
 
+/// Extracts uppercase drive letters whose filesystem is `NTFS`.
+pub fn filter_ntfs_drives(drives: &[DriveInfo]) -> Vec<char> {
+    drives
+        .iter()
+        .filter(|d| d.fs_type.eq_ignore_ascii_case("NTFS"))
+        .filter_map(|d| d.letter.chars().next())
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+/// Returns uppercase drive letters for all mounted NTFS volumes.
+pub fn list_ntfs_drives_sync() -> Vec<char> {
+    list_drives_sync()
+        .map(|drives| filter_ntfs_drives(&drives))
+        .unwrap_or_default()
+}
+
 /// Lists all mounted logical drives off the main thread.
 pub async fn list_drives() -> Result<Vec<DriveInfo>, AppError> {
     tokio::task::spawn_blocking(list_drives_sync)
@@ -117,5 +134,36 @@ mod tests {
         let drives = list_drives_sync().expect("list drives");
         assert!(!drives.is_empty());
         assert!(drives.iter().any(|d| d.letter.ends_with(':')));
+    }
+
+    #[test]
+    fn filters_only_ntfs_drive_letters() {
+        let sample = vec![
+            DriveInfo {
+                letter: "c:".into(),
+                label: "OS".into(),
+                fs_type: "NTFS".into(),
+                total: 1,
+                free: 1,
+                kind: DriveKind::Fixed,
+            },
+            DriveInfo {
+                letter: "E:".into(),
+                label: "USB".into(),
+                fs_type: "FAT32".into(),
+                total: 1,
+                free: 1,
+                kind: DriveKind::Removable,
+            },
+            DriveInfo {
+                letter: "D:".into(),
+                label: "Data".into(),
+                fs_type: "ntfs".into(),
+                total: 1,
+                free: 1,
+                kind: DriveKind::Fixed,
+            },
+        ];
+        assert_eq!(filter_ntfs_drives(&sample), vec!['C', 'D']);
     }
 }

@@ -21,9 +21,11 @@ pub fn run() -> Result<(), AppError> {
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned);
             tauri::async_runtime::spawn_blocking(move || {
-                if let Ok(resp) = fs::preview::build_preview_response(&uri, range.as_deref()) {
-                    responder.respond(resp);
-                }
+                let resp = match fs::preview::build_preview_response(&uri, range.as_deref()) {
+                    Ok(resp) => resp,
+                    Err(_) => fs::preview::build_error_response(500, "Internal preview error"),
+                };
+                responder.respond(resp);
             });
         })
         .invoke_handler(tauri::generate_handler![

@@ -126,18 +126,35 @@ pub fn build_preview_response(
         .header("Content-Type", mime)
         .header("Content-Security-Policy", "sandbox")
         .header("Accept-Ranges", "bytes")
-        .header("Cache-Control", "no-store")
-        .header("Access-Control-Allow-Origin", "*");
+        .header("Cache-Control", "no-store");
     if let Some(cr) = content_range {
         builder = builder.header("Content-Range", cr);
     }
     builder.body(body)
 }
 
+/// Builds an infallible sandboxed plain-text error response (used for 500 fallback in `lib.rs`).
+pub fn build_error_response(status: u16, msg: &str) -> tauri::http::Response<Vec<u8>> {
+    tauri::http::Response::builder()
+        .status(status)
+        .header("Content-Type", "text/plain")
+        .header("Content-Security-Policy", "sandbox")
+        .header("Cache-Control", "no-store")
+        .body(msg.as_bytes().to_vec())
+        .unwrap_or_else(|_| {
+            let mut resp = tauri::http::Response::new(msg.as_bytes().to_vec());
+            if let Ok(code) = tauri::http::StatusCode::from_u16(status) {
+                *resp.status_mut() = code;
+            }
+            resp
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        build_preview_response, parse_byte_range, percent_decode_utf8, serve_preview_request,
+        build_error_response, build_preview_response, parse_byte_range, percent_decode_utf8,
+        serve_preview_request,
     };
     use std::fs;
     use std::path::Path;
@@ -218,6 +235,21 @@ mod tests {
                     .and_then(|v| v.to_str().ok()),
                 Some("sandbox")
             );
+            assert!(resp.headers().get("Access-Control-Allow-Origin").is_none());
         }
+
+        let err_resp = build_error_response(500, "Internal preview error");
+        assert_eq!(err_resp.status().as_u16(), 500);
+        assert!(err_resp
+            .headers()
+            .get("Access-Control-Allow-Origin")
+            .is_none());
+        assert_eq!(
+            err_resp
+                .headers()
+                .get("Content-Security-Policy")
+                .and_then(|v| v.to_str().ok()),
+            Some("sandbox")
+        );
     }
 }

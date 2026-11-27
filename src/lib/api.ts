@@ -73,6 +73,12 @@ export interface SearchHit {
   score: number;
 }
 
+export interface SearchResponse {
+  hits: SearchHit[];
+  adminRequired: boolean;
+  searchedScope: string | null;
+}
+
 export interface DirChangeEvent {
   path: string;
   added: FileEntry[];
@@ -327,9 +333,17 @@ export async function setSession(session: AppSession): Promise<void> {
   return invoke('set_session', { session });
 }
 
-/** Searches files and folders via `$MFT` (if ready) or parallel recursive Win32 scan. */
-export async function searchFiles(query: string, scope?: string): Promise<SearchHit[]> {
-  return invoke<SearchHit[]>('search', { query, scope: scope ?? null });
+/** Searches files and folders via `$MFT` (scoped or across all NTFS drives) with current-dir fallback. */
+export async function searchFiles(
+  query: string,
+  scope?: string,
+  fallbackDir?: string,
+): Promise<SearchResponse> {
+  return invoke<SearchResponse>('search', {
+    query,
+    scope: scope ?? null,
+    fallbackDir: fallbackDir ?? null,
+  });
 }
 
 export async function showContextMenu(

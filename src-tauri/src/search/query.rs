@@ -1,6 +1,7 @@
 use crate::error::AppError;
+use crate::fs::drives::list_ntfs_drives_sync;
 use crate::fs::list::normalize_extended_path;
-use crate::model::{CancelToken, SearchHit};
+use crate::model::{CancelToken, SearchHit, SearchResponse};
 use crate::search::index::MftVolumeIndex;
 use crate::search::usn::MftManager;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
@@ -55,7 +56,7 @@ pub fn search_mft_index(
         },
         None => None,
     };
-    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+    let mut matcher = Matcher::new(Config::DEFAULT);
     let pattern = build_pattern(parsed);
     let mut utf32_buf = Vec::with_capacity(128);
     let mut heap: BinaryHeap<Reverse<(u32, u32)>> = BinaryHeap::with_capacity(MAX_SEARCH_HITS + 1);
@@ -127,6 +128,18 @@ pub(crate) fn sort_hits(hits: &mut [SearchHit]) {
     });
 }
 
+/// Merges hit lists from multiple NTFS volumes and keeps the top `MAX_SEARCH_HITS`.
+pub fn merge_ranked_hits(groups: Vec<Vec<SearchHit>>) -> Vec<SearchHit> {
+    let total_len: usize = groups.iter().map(Vec::len).sum();
+    let mut merged = Vec::with_capacity(total_len);
+    for group in groups {
+        merged.extend(group);
+    }
+    sort_hits(&mut merged);
+    merged.truncate(MAX_SEARCH_HITS);
+    merged
+}
+
 fn drive_letter_of(extended: &str) -> Option<char> {
     let body = extended.strip_prefix(r"\\?\")?;
     let bytes = body.as_bytes();
@@ -138,6 +151,10 @@ fn drive_letter_of(extended: &str) -> Option<char> {
     .then(|| (bytes[0] as char).to_ascii_uppercase())
 }
 
+fn is_drive_root_extended(extended: &str) -> bool {
+    extended.len() == 7 && extended.starts_with(r"\\?\") && extended.ends_with(":\\")
+}
+
 fn now_unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -145,46 +162,140 @@ fn now_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Executes an instant search via NTFS `$MFT` when ready, falling back to Win32 recursive scan.
+/// Core search coordinator separating MFT volume lookup from Win32 current-dir fallback.
+pub fn search_with_mft_probe<F>(
+    parsed: &ParsedQuery,
+    scope: Option<&str>,
+    fallback_dir: Option<&str>,
+    ntfs_drives: &[char],
+    now_ms: i64,
+    cancel: &CancelToken,
+    mut probe_mft: F,
+) -> Result<SearchResponse, AppError>
+where
+    F: FnMut(char, Option<&str>) -> Option<Vec<SearchHit>>,
+{
+    if parsed.is_empty() || cancel.is_cancelled() {
+        return Ok(SearchResponse {
+            hits: Vec::new(),
+            admin_required: false,
+            searched_scope: None,
+        });
+    }
+    let trimmed_scope = scope.map(str::trim).filter(|s| !s.is_empty());
+    let trimmed_fallback = fallback_dir.map(str::trim).filter(|s| !s.is_empty());
+
+    // Unscoped search runs across every mounted NTFS volume via MFT.
+    if trimmed_scope.is_none() {
+        let mut groups = Vec::new();
+        let mut any_ready = false;
+        for &drive in ntfs_drives {
+            if cancel.is_cancelled() {
+                return Ok(SearchResponse {
+                    hits: Vec::new(),
+                    admin_required: false,
+                    searched_scope: None,
+                });
+            }
+            if let Some(volume_hits) = probe_mft(drive, None) {
+                any_ready = true;
+                groups.push(volume_hits);
+            }
+        }
+        if any_ready {
+            return Ok(SearchResponse {
+                hits: merge_ranked_hits(groups),
+                admin_required: false,
+                searched_scope: None,
+            });
+        }
+        // Without admin/MFT access, restrict fallback strictly to the current folder.
+        let hits = match trimmed_fallback {
+            Some(dir) => search_dir_fallback(dir, parsed, now_ms, cancel)?,
+            None => Vec::new(),
+        };
+        return Ok(SearchResponse {
+            hits,
+            admin_required: true,
+            searched_scope: trimmed_fallback.map(str::to_owned),
+        });
+    }
+
+    let raw_scope = trimmed_scope.unwrap_or_default();
+    let ext_scope = normalize_extended_path(raw_scope)?;
+    let drive_root = is_drive_root_extended(&ext_scope);
+    if let Some(drive) = drive_letter_of(&ext_scope) {
+        let mft_scope = (!drive_root).then_some(ext_scope.as_str());
+        if let Some(hits) = probe_mft(drive, mft_scope) {
+            return Ok(SearchResponse {
+                hits,
+                admin_required: false,
+                searched_scope: Some(raw_scope.to_owned()),
+            });
+        }
+    }
+    if cancel.is_cancelled() {
+        return Ok(SearchResponse {
+            hits: Vec::new(),
+            admin_required: false,
+            searched_scope: None,
+        });
+    }
+    if drive_root {
+        let hits = match trimmed_fallback {
+            Some(dir) => search_dir_fallback(dir, parsed, now_ms, cancel)?,
+            None => Vec::new(),
+        };
+        return Ok(SearchResponse {
+            hits,
+            admin_required: true,
+            searched_scope: trimmed_fallback.map(str::to_owned),
+        });
+    }
+    let hits = search_dir_fallback(raw_scope, parsed, now_ms, cancel)?;
+    Ok(SearchResponse {
+        hits,
+        admin_required: false,
+        searched_scope: Some(raw_scope.to_owned()),
+    })
+}
+
+/// Executes an instant search via NTFS `$MFT` across scoped or all NTFS drives, with safe current-dir fallback.
 pub async fn search_entries(
     query: String,
     scope: Option<String>,
+    fallback_dir: Option<String>,
     mft: Arc<MftManager>,
     cancel: CancelToken,
-) -> Result<Vec<SearchHit>, AppError> {
+) -> Result<SearchResponse, AppError> {
     let parsed = parse_search_query(&query);
     if parsed.is_empty() || cancel.is_cancelled() {
-        return Ok(Vec::new());
+        return Ok(SearchResponse {
+            hits: Vec::new(),
+            admin_required: false,
+            searched_scope: None,
+        });
     }
     tokio::task::spawn_blocking(move || {
         let now_ms = now_unix_ms();
-        let trimmed_scope = scope.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let ext_scope = match trimmed_scope {
-            Some(s) => Some(normalize_extended_path(s)?),
-            None => None,
-        };
-        let drive = ext_scope
-            .as_deref()
-            .and_then(drive_letter_of)
-            .unwrap_or('C');
-        let is_drive_root = ext_scope
-            .as_deref()
-            .is_some_and(|s| s.len() == 7 && s.ends_with(":\\"));
-        let mft_scope = if is_drive_root {
-            None
+        let ntfs_drives = if scope.as_deref().is_none_or(|s| s.trim().is_empty()) {
+            list_ntfs_drives_sync()
         } else {
-            ext_scope.as_deref()
+            Vec::new()
         };
-        if let Some(hits) = mft.search_volume(drive, &cancel, |idx| {
-            search_mft_index(idx, &parsed, mft_scope, now_ms, &cancel)
-        }) {
-            return Ok(hits);
-        }
-        if cancel.is_cancelled() {
-            return Ok(Vec::new());
-        }
-        let fallback_root = trimmed_scope.unwrap_or(r"C:\");
-        search_dir_fallback(fallback_root, &parsed, now_ms, &cancel)
+        search_with_mft_probe(
+            &parsed,
+            scope.as_deref(),
+            fallback_dir.as_deref(),
+            &ntfs_drives,
+            now_ms,
+            &cancel,
+            |drive, mft_scope| {
+                mft.search_volume(drive, &cancel, |idx| {
+                    search_mft_index(idx, &parsed, mft_scope, now_ms, &cancel)
+                })
+            },
+        )
     })
     .await
     .map_err(|e| AppError::Internal(e.to_string()))?

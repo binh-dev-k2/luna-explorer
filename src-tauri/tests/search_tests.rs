@@ -2,8 +2,8 @@ use luna_explorer_lib::model::CancelToken;
 use luna_explorer_lib::search::index::MftVolumeIndex;
 use luna_explorer_lib::search::mft::ParsedMftRecord;
 use luna_explorer_lib::search::query::{
-    parse_search_query, search_dir_fallback, search_mft_index, CmpOp, DateFilter, SizeFilter,
-    MAX_SEARCH_HITS,
+    parse_search_query, search_dir_fallback, search_mft_index, search_with_mft_probe, CmpOp,
+    DateFilter, SizeFilter, MAX_SEARCH_HITS,
 };
 use std::fs::{self, File};
 use std::io::Write;
@@ -162,4 +162,76 @@ fn fallback_search_handles_unicode_filters_skips_junctions_and_cancels() {
     cancelled.cancel();
     let c_hits = search_dir_fallback(&scope, &q, now_ms, &cancelled).expect("cancelled");
     assert!(c_hits.is_empty());
+}
+
+#[test]
+fn unscoped_search_queries_all_ntfs_drives_and_falls_back_to_current_dir_with_admin_notice() {
+    let now_ms = 1_780_000_000_000i64;
+    let c_idx = MftVolumeIndex::build(
+        'C',
+        3,
+        vec![
+            make_rec(5, 5, ".", true, 0, now_ms),
+            make_rec(100, 5, "alpha_report.pdf", false, 2048, now_ms),
+        ]
+        .into_iter(),
+    );
+    let d_idx = MftVolumeIndex::build(
+        'D',
+        3,
+        vec![
+            make_rec(5, 5, ".", true, 0, now_ms),
+            make_rec(200, 5, "beta_report.pdf", false, 4096, now_ms),
+        ]
+        .into_iter(),
+    );
+    let q = parse_search_query("report ext:pdf");
+    let cancel = CancelToken::new();
+    let mut queried = Vec::new();
+
+    let all_res = search_with_mft_probe(
+        &q,
+        None,
+        None,
+        &['C', 'D'],
+        now_ms,
+        &cancel,
+        |drive, mft_scope| {
+            queried.push(drive);
+            assert!(mft_scope.is_none());
+            match drive {
+                'C' => Some(search_mft_index(&c_idx, &q, None, now_ms, &cancel)),
+                'D' => Some(search_mft_index(&d_idx, &q, None, now_ms, &cancel)),
+                _ => None,
+            }
+        },
+    )
+    .expect("all ntfs search");
+    assert_eq!(queried, vec!['C', 'D']);
+    assert!(!all_res.admin_required);
+    assert_eq!(all_res.hits.len(), 2);
+
+    let cur_dir = tempdir().expect("current dir");
+    let sibling_dir = tempdir().expect("sibling dir");
+    fs::write(cur_dir.path().join("local_report.pdf"), b"ok").expect("write local");
+    fs::write(sibling_dir.path().join("other_report.pdf"), b"nope").expect("write sibling");
+    let cur_str = cur_dir.path().to_string_lossy().to_string();
+
+    let fallback_res = search_with_mft_probe(
+        &q,
+        None,
+        Some(&cur_str),
+        &['C', 'D'],
+        now_ms,
+        &cancel,
+        |_drive, _scope| None,
+    )
+    .expect("fallback search");
+    assert!(fallback_res.admin_required);
+    assert_eq!(
+        fallback_res.searched_scope.as_deref(),
+        Some(cur_str.as_str())
+    );
+    assert_eq!(fallback_res.hits.len(), 1);
+    assert_eq!(fallback_res.hits[0].name, "local_report.pdf");
 }

@@ -7,7 +7,9 @@ use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-pub use super::preview_http::{build_preview_response, serve_preview_request};
+pub use super::preview_http::{
+    build_error_response, build_preview_response, serve_preview_request,
+};
 
 const MAX_PREVIEW_LINES: usize = 5000;
 const MAX_PREVIEW_BYTES: usize = 512 * 1024;

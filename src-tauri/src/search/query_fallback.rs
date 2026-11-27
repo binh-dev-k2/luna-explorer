@@ -67,7 +67,7 @@ fn scan_subtree(
     now_ms: i64,
     cancel: &CancelToken,
 ) -> Vec<SearchHit> {
-    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+    let mut matcher = Matcher::new(Config::DEFAULT);
     let mut utf32_buf = Vec::with_capacity(128);
     let mut heap: BinaryHeap<Reverse<RankedHit>> = BinaryHeap::with_capacity(MAX_SEARCH_HITS + 1);
     let mut stack = vec![(root_ext, 0usize)];
@@ -135,7 +135,7 @@ pub fn search_dir_fallback(
     let root_ext = normalize_extended_path(scope)?;
     let root_display = strip_extended_prefix(&root_ext);
     let pattern = build_pattern(parsed);
-    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+    let mut matcher = Matcher::new(Config::DEFAULT);
     let mut utf32_buf = Vec::with_capacity(128);
     let mut heap: BinaryHeap<Reverse<RankedHit>> = BinaryHeap::with_capacity(MAX_SEARCH_HITS + 1);
     let mut subdirs = Vec::new();

@@ -288,3 +288,12 @@ pub struct SearchHit {
     pub ext: String,
     pub score: u32,
 }
+
+/// Structured result payload returned by the `search` command.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResponse {
+    pub hits: Vec<SearchHit>,
+    pub admin_required: bool,
+    pub searched_scope: Option<String>,
+}
