@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DirTransport } from './tabs.svelte';
 import { createExplorerStore } from './tabs.svelte';
-import { createTabManager } from './tabManager.svelte';
+import { createTabManager, HOME_TAB_PATH } from './tabManager.svelte';
 
-function makeMockExplorer() {
+function makeMockExplorer(onListDir = vi.fn()) {
   const transport: DirTransport = {
-    listDir: async (_path, requestId, onBatch) => {
+    listDir: async (path, requestId, onBatch) => {
+      onListDir(path);
       onBatch({ requestId, entries: [], done: true });
     },
     cancelList: async () => {},
@@ -67,6 +68,29 @@ describe('createTabManager', () => {
 
     vi.advanceTimersByTime(300);
     expect(save).toHaveBeenCalled();
+    manager.dispose();
+  });
+
+  it('opens a Home/Drives tab with empty path for luna://home without calling listDir', async () => {
+    const listSpy = vi.fn();
+    const explorer = makeMockExplorer(listSpy);
+    const manager = createTabManager(explorer, 'Drives', {
+      load: async () => ({
+        activeIndex: 0,
+        tabs: [{ path: 'C:\\Windows', history: ['C:\\Windows'], historyIndex: 0, sortKey: 'name', sortDir: 'asc' }],
+      }),
+      save: async () => {},
+    });
+
+    await manager.initFromSession();
+    expect(listSpy).toHaveBeenCalledTimes(1);
+
+    manager.openTab(HOME_TAB_PATH);
+    expect(manager.tabs).toHaveLength(2);
+    expect(manager.tabs[1].snapshot.path).toBe('');
+    expect(manager.tabs[1].title).toBe('Drives');
+    expect(explorer.path).toBe('');
+    expect(listSpy).toHaveBeenCalledTimes(1);
     manager.dispose();
   });
 });

@@ -1,8 +1,10 @@
 use crate::error::AppError;
+use crate::shell::default_explorer_clsid::{
+    inspect_win_e_handler, write_win_e_handler, WIN_E_REG_TARGET,
+};
 use crate::shell::default_explorer_reg::{
-    backup_class_if_needed, command_subkey, create_key_write_hkcu, read_string_value_hkcu,
-    remove_command_tree, restore_class_from_backup, shell_subkey, try_delete_empty_key_hkcu,
-    write_reg_sz,
+    backup_target_if_needed, command_subkey_for, create_key_write_hkcu, read_string_value_hkcu,
+    remove_verb_tree, restore_target_from_backup, shell_subkey, write_reg_sz, RegTarget,
 };
 use serde::Serialize;
 use std::path::Path;
@@ -11,8 +13,21 @@ use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST
 const CLASSES_BASE: &str = r"Software\Classes";
 const BACKUP_BASE: &str = r"Software\LunaExplorer\DefaultExplorerBackup";
 const BACKUP_APP_KEY: &str = r"Software\LunaExplorer";
-const TARGET_CLASSES: [&str; 2] = ["Directory", "Drive"];
+const DIR_TARGET: RegTarget<'static> = RegTarget {
+    class_subkey: "Directory",
+    verb: "open",
+    backup_name: "Directory",
+};
+const DRV_TARGET: RegTarget<'static> = RegTarget {
+    class_subkey: "Drive",
+    verb: "open",
+    backup_name: "Drive",
+};
 const LUNA_EXE_NAME: &str = "luna-explorer.exe";
+
+fn all_targets() -> [RegTarget<'static>; 3] {
+    [DIR_TARGET, DRV_TARGET, WIN_E_REG_TARGET]
+}
 
 /// Current HKCU registration state reported to the UI settings panel.
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
@@ -63,31 +78,33 @@ fn notify_shell_assoc_changed() {
 
 fn write_luna_handler(classes_base: &str, exe_path: &Path) -> Result<(), AppError> {
     let cmd = format_open_command(exe_path);
-    for cls in TARGET_CLASSES {
-        let skey = shell_subkey(classes_base, cls);
+    for target in [DIR_TARGET, DRV_TARGET] {
+        let skey = shell_subkey(classes_base, target.class_subkey);
         let shell_guard = create_key_write_hkcu(&skey)?;
         // Windows 10/11 HKCR\{Directory,Drive}\shell defaults to `"none"`, ignoring `open\command` unless overridden here.
         write_reg_sz(shell_guard.0, None, "open", &skey)?;
-        let cmd_key = command_subkey(classes_base, cls);
+        let cmd_key = command_subkey_for(classes_base, target.class_subkey, target.verb);
         let guard = create_key_write_hkcu(&cmd_key)?;
         write_reg_sz(guard.0, None, &cmd, &cmd_key)?;
         // Empty `DelegateExecute` overrides Explorer's HKLM delegate on Windows 10/11.
         write_reg_sz(guard.0, Some("DelegateExecute"), "", &cmd_key)?;
     }
-    Ok(())
+    write_win_e_handler(classes_base, exe_path)
 }
 
-/// Computes current `Directory`/`Drive` registration status for `exe_path`.
+/// Computes current `Directory`/`Drive`/`Win+E CLSID` registration status for `exe_path`.
 pub fn get_status_under(
     classes_base: &str,
     exe_path: &Path,
     is_debug: bool,
 ) -> DefaultExplorerStatus {
     let expected = format_open_command(exe_path);
-    let dir_cmd = read_string_value_hkcu(&command_subkey(classes_base, "Directory"), None);
-    let drv_cmd = read_string_value_hkcu(&command_subkey(classes_base, "Drive"), None);
+    let dir_cmd =
+        read_string_value_hkcu(&command_subkey_for(classes_base, "Directory", "open"), None);
+    let drv_cmd = read_string_value_hkcu(&command_subkey_for(classes_base, "Drive", "open"), None);
     let dir_shell = read_string_value_hkcu(&shell_subkey(classes_base, "Directory"), None);
     let drv_shell = read_string_value_hkcu(&shell_subkey(classes_base, "Drive"), None);
+    let (clsid_ok, clsid_luna, clsid_cmd) = inspect_win_e_handler(classes_base, exe_path);
     let matches_current = |c: &Option<String>| {
         c.as_deref()
             .is_some_and(|v| v.trim().eq_ignore_ascii_case(&expected))
@@ -99,16 +116,28 @@ pub fn get_status_under(
     let enabled = matches_current(&dir_cmd)
         && matches_current(&drv_cmd)
         && is_open_verb(&dir_shell)
-        && is_open_verb(&drv_shell);
+        && is_open_verb(&drv_shell)
+        && clsid_ok;
     let has_luna = dir_cmd.as_deref().is_some_and(is_luna_command)
-        || drv_cmd.as_deref().is_some_and(is_luna_command);
+        || drv_cmd.as_deref().is_some_and(is_luna_command)
+        || clsid_luna;
     DefaultExplorerStatus {
         enabled,
         debug_blocked: is_debug,
         stale_path_detected: !enabled && has_luna,
-        registered_command: dir_cmd.or(drv_cmd),
+        registered_command: dir_cmd.or(drv_cmd).or(clsid_cmd),
         current_exe: exe_path.to_string_lossy().into_owned(),
     }
+}
+
+/// Returns `true` only when Directory, Drive, and the Win+E Home CLSID all point to `exe_path`.
+pub fn is_default_explorer_under(classes_base: &str, exe_path: &Path) -> bool {
+    get_status_under(classes_base, exe_path, false).enabled
+}
+
+/// Returns `true` only when all three HKCU default-explorer keys match the running binary.
+pub fn is_default_explorer() -> bool {
+    get_default_explorer_status().enabled
 }
 
 /// Enables (backing up prior keys, blocked in debug builds) or disables/restores under `HKCU`.
@@ -125,8 +154,8 @@ pub fn set_default_explorer_under(
                 "Không thể đặt làm Explorer mặc định từ bản debug; hãy dùng bản phát hành.".into(),
             ));
         }
-        for cls in TARGET_CLASSES {
-            backup_class_if_needed(classes_base, backup_base, cls)?;
+        for target in all_targets() {
+            backup_target_if_needed(classes_base, backup_base, target)?;
         }
         write_luna_handler(classes_base, exe_path)?;
         return Ok(get_status_under(classes_base, exe_path, is_debug));
@@ -149,28 +178,28 @@ pub fn sync_moved_exe_under(
     if !status.stale_path_detected {
         return Ok(false);
     }
-    for cls in TARGET_CLASSES {
-        backup_class_if_needed(classes_base, backup_base, cls)?;
+    for target in all_targets() {
+        backup_target_if_needed(classes_base, backup_base, target)?;
     }
     write_luna_handler(classes_base, exe_path)?;
     Ok(true)
 }
 
-/// Restores `Directory`/`Drive` from backups and removes any legacy `Folder` registration owned by Luna.
+/// Restores `Directory`/`Drive`/`Win+E CLSID` from backups and removes any legacy `Folder` handler owned by Luna.
 pub fn cleanup_default_explorer_under(
     classes_base: &str,
     backup_base: &str,
 ) -> Result<(), AppError> {
-    for cls in TARGET_CLASSES {
-        restore_class_from_backup(classes_base, backup_base, cls)?;
+    for target in all_targets() {
+        restore_target_from_backup(classes_base, backup_base, target)?;
     }
-    let legacy_folder_cmd = command_subkey(classes_base, "Folder");
+    let legacy_folder_cmd = command_subkey_for(classes_base, "Folder", "open");
     if read_string_value_hkcu(&legacy_folder_cmd, None).is_some_and(|val| is_luna_command(&val)) {
-        remove_command_tree(classes_base, "Folder")?;
+        remove_verb_tree(classes_base, "Folder", "open")?;
     }
-    try_delete_empty_key_hkcu(backup_base);
+    crate::shell::default_explorer_reg::try_delete_empty_key_hkcu(backup_base);
     if backup_base == BACKUP_BASE {
-        try_delete_empty_key_hkcu(BACKUP_APP_KEY);
+        crate::shell::default_explorer_reg::try_delete_empty_key_hkcu(BACKUP_APP_KEY);
     }
     Ok(())
 }

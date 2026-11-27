@@ -29,6 +29,13 @@ pub(crate) struct RegValueSnapshot {
     pub(crate) data: Vec<u8>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RegTarget<'a> {
+    pub(crate) class_subkey: &'a str,
+    pub(crate) verb: &'a str,
+    pub(crate) backup_name: &'a str,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 struct ClassBackup {
     existed: bool,
@@ -38,18 +45,31 @@ struct ClassBackup {
     shell_existed: bool,
     #[serde(default)]
     shell_default_val: Option<RegValueSnapshot>,
+    #[serde(default = "default_true")]
+    class_existed: bool,
 }
 
-pub(crate) fn shell_subkey(base: &str, class_name: &str) -> String {
-    format!(r"{base}\{class_name}\shell")
+fn default_true() -> bool {
+    true
 }
 
-pub(crate) fn command_subkey(base: &str, class_name: &str) -> String {
-    format!(r"{base}\{class_name}\shell\open\command")
+pub(crate) fn shell_subkey(base: &str, class_subkey: &str) -> String {
+    format!(r"{base}\{class_subkey}\shell")
 }
 
-fn backup_subkey(backup_base: &str, class_name: &str) -> String {
-    format!(r"{backup_base}\{class_name}")
+pub(crate) fn command_subkey_for(base: &str, class_subkey: &str, verb: &str) -> String {
+    format!(r"{base}\{class_subkey}\shell\{verb}\command")
+}
+
+fn backup_subkey(backup_base: &str, backup_name: &str) -> String {
+    format!(r"{backup_base}\{backup_name}")
+}
+
+fn try_delete_empty_parent_classes(classes_base: &str, class_subkey: &str) {
+    if let Some((parent, _)) = class_subkey.rsplit_once('\\') {
+        try_delete_empty_key_hkcu(&format!(r"{classes_base}\{class_subkey}"));
+        try_delete_empty_key_hkcu(&format!(r"{classes_base}\{parent}"));
+    }
 }
 
 pub(crate) fn decode_utf16_bytes(data: &[u8]) -> Option<String> {
@@ -232,23 +252,27 @@ pub(crate) fn try_delete_empty_key_hkcu(subkey: &str) {
     let _ = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(wide_sub.as_ptr())) };
 }
 
-pub(crate) fn remove_command_tree(classes_base: &str, cls: &str) -> Result<(), AppError> {
-    delete_subkey_tree_hkcu(&command_subkey(classes_base, cls))?;
-    try_delete_empty_key_hkcu(&format!(r"{classes_base}\{cls}\shell\open"));
-    try_delete_empty_key_hkcu(&format!(r"{classes_base}\{cls}\shell"));
+pub(crate) fn remove_verb_tree(
+    classes_base: &str,
+    class_subkey: &str,
+    verb: &str,
+) -> Result<(), AppError> {
+    delete_subkey_tree_hkcu(&command_subkey_for(classes_base, class_subkey, verb))?;
+    try_delete_empty_key_hkcu(&format!(r"{classes_base}\{class_subkey}\shell\{verb}"));
+    try_delete_empty_key_hkcu(&shell_subkey(classes_base, class_subkey));
     Ok(())
 }
 
-pub(crate) fn backup_class_if_needed(
+pub(crate) fn backup_target_if_needed(
     classes_base: &str,
     backup_base: &str,
-    cls: &str,
+    target: RegTarget<'_>,
 ) -> Result<(), AppError> {
-    let bkey = backup_subkey(backup_base, cls);
+    let bkey = backup_subkey(backup_base, target.backup_name);
     if read_string_value_hkcu(&bkey, Some(BACKUP_VALUE_NAME)).is_some() {
         return Ok(());
     }
-    let cmd_key = command_subkey(classes_base, cls);
+    let cmd_key = command_subkey_for(classes_base, target.class_subkey, target.verb);
     let existed = key_exists_hkcu(&cmd_key);
     let (default_val, delegate_val) = match open_key_read_hkcu(&cmd_key) {
         Some(guard) => (
@@ -262,15 +286,17 @@ pub(crate) fn backup_class_if_needed(
             return Ok(());
         }
     }
-    let skey = shell_subkey(classes_base, cls);
+    let skey = shell_subkey(classes_base, target.class_subkey);
     let shell_existed = key_exists_hkcu(&skey);
     let shell_default_val = open_key_read_hkcu(&skey).and_then(|g| read_raw_value(g.0, None));
+    let class_existed = key_exists_hkcu(&format!(r"{classes_base}\{}", target.class_subkey));
     let snapshot = ClassBackup {
         existed,
         default_val,
         delegate_val,
         shell_existed,
         shell_default_val,
+        class_existed,
     };
     let json = serde_json::to_string(&snapshot).map_err(|e| AppError::Internal(e.to_string()))?;
     let guard = create_key_write_hkcu(&bkey)?;
@@ -307,14 +333,14 @@ fn restore_shell_key(
     Ok(())
 }
 
-pub(crate) fn restore_class_from_backup(
+pub(crate) fn restore_target_from_backup(
     classes_base: &str,
     backup_base: &str,
-    cls: &str,
+    target: RegTarget<'_>,
 ) -> Result<(), AppError> {
-    let bkey = backup_subkey(backup_base, cls);
-    let cmd_key = command_subkey(classes_base, cls);
-    let skey = shell_subkey(classes_base, cls);
+    let bkey = backup_subkey(backup_base, target.backup_name);
+    let cmd_key = command_subkey_for(classes_base, target.class_subkey, target.verb);
+    let skey = shell_subkey(classes_base, target.class_subkey);
     if let Some(json) = read_string_value_hkcu(&bkey, Some(BACKUP_VALUE_NAME)) {
         let backup: ClassBackup =
             serde_json::from_str(&json).map_err(|e| AppError::Internal(e.to_string()))?;
@@ -328,13 +354,16 @@ pub(crate) fn restore_class_from_backup(
                 &cmd_key,
             )?;
         } else {
-            remove_command_tree(classes_base, cls)?;
+            remove_verb_tree(classes_base, target.class_subkey, target.verb)?;
         }
         restore_shell_key(
             &skey,
             backup.shell_existed,
             backup.shell_default_val.as_ref(),
         )?;
+        if !backup.class_existed {
+            try_delete_empty_parent_classes(classes_base, target.class_subkey);
+        }
         delete_subkey_tree_hkcu(&bkey)?;
         try_delete_empty_key_hkcu(backup_base);
         if let Some((parent, _)) = backup_base.rsplit_once('\\') {
@@ -343,7 +372,7 @@ pub(crate) fn restore_class_from_backup(
         return Ok(());
     }
     if read_string_value_hkcu(&cmd_key, None).is_some_and(|val| is_luna_command(&val)) {
-        remove_command_tree(classes_base, cls)?;
+        remove_verb_tree(classes_base, target.class_subkey, target.verb)?;
         if read_string_value_hkcu(&skey, None)
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("open"))
         {
@@ -352,6 +381,7 @@ pub(crate) fn restore_class_from_backup(
             }
             try_delete_empty_key_hkcu(&skey);
         }
+        try_delete_empty_parent_classes(classes_base, target.class_subkey);
     }
     Ok(())
 }

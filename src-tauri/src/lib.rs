@@ -9,8 +9,19 @@ pub mod shell;
 
 use commands::AppState;
 use error::AppError;
-use shell::launch_args::{classify_launch_args, forward_to_explorer, LaunchAction};
+use shell::launch_args::{
+    classify_launch_args, forward_to_explorer, LaunchAction, HOME_TAB_TARGET,
+};
 use tauri::{Emitter, Manager};
+
+fn focus_and_open_tab(app: &tauri::AppHandle, target: &str) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    let _ = app.emit("open-folder-tab", target);
+}
 
 /// Configures and runs the Tauri v2 application.
 pub fn run() -> Result<(), AppError> {
@@ -37,12 +48,11 @@ pub fn run() -> Result<(), AppError> {
                     return;
                 }
                 LaunchAction::OpenDir(dir) => {
-                    if let Some(win) = app.get_webview_window("main") {
-                        let _ = win.unminimize();
-                        let _ = win.show();
-                        let _ = win.set_focus();
-                    }
-                    let _ = app.emit("open-folder-tab", dir);
+                    focus_and_open_tab(app, &dir);
+                    return;
+                }
+                LaunchAction::OpenHome => {
+                    focus_and_open_tab(app, HOME_TAB_TARGET);
                     return;
                 }
                 LaunchAction::CleanupDefaultExplorer | LaunchAction::EnableDefaultExplorer => {

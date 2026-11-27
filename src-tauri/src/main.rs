@@ -31,7 +31,7 @@ fn main() {
                 0
             }
         }
-        LaunchAction::OpenDir(_) | LaunchAction::None => {
+        LaunchAction::OpenDir(_) | LaunchAction::OpenHome | LaunchAction::None => {
             if let Err(err) = luna_explorer_lib::run() {
                 eprintln!("{err}");
                 1

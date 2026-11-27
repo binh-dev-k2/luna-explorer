@@ -8,13 +8,14 @@
   import { createFileActions } from './lib/stores/fileActions.svelte';
   import { createFileOpsStore } from './lib/stores/fileOps.svelte';
   import FileOpToast from './components/FileOpToast.svelte';
+  import DrivesHomeView from './components/DrivesHomeView.svelte';
   import { createIconStore } from './lib/stores/icons.svelte';
   import { createPinsStore } from './lib/stores/pins.svelte';
   import { createSearchStore } from './lib/stores/search.svelte';
   import { createSelectionStore } from './lib/stores/selection.svelte';
   import { createSettingsStore } from './lib/stores/settings.svelte';
   import { createSizeStore } from './lib/stores/sizes.svelte';
-  import { createTabManager } from './lib/stores/tabManager.svelte';
+  import { createTabManager, HOME_TAB_PATH } from './lib/stores/tabManager.svelte';
   import { createExplorerStore } from './lib/stores/tabs.svelte';
   import { createThemeStore } from './lib/stores/theme.svelte';
   import { createThumbnailStore } from './lib/stores/thumbnails.svelte';
@@ -91,7 +92,7 @@
     void settings.load(); void pins.loadQuickAccess();
     requestAnimationFrame(() => requestAnimationFrame(() => { void showMainWindow(theme.mode).catch(() => {}); }));
     void Promise.all([tabManager.initFromSession(), takeInitialOpenPath().catch(() => null)]).then(([restored, initDir]) => {
-      if (initDir) void (restored ? tabManager.openTab(initDir) : explorer.navigate(initDir));
+      if (initDir && (initDir !== HOME_TAB_PATH || restored)) void (restored || initDir === HOME_TAB_PATH ? tabManager.openTab(initDir) : explorer.navigate(initDir));
       return loadDrives(!restored && !initDir);
     });
     return bindWorkspaceListeners({
@@ -129,7 +130,8 @@
     <main class="main-pane">
       <h1 class="visually-hidden">{i18n.t('appTitle')}</h1>
       {#if opError}<div class="op-error-banner" role="alert"><span>{opError}</span><button type="button" class="banner-close" aria-label={i18n.t('closeNotice')} onclick={() => (rawOpError = null)}>✕</button></div>{/if}
-      {#if settings.viewMode === 'details'}
+      {#if !explorer.path}<DrivesHomeView {drives} loading={drivesLoading} error={drivesError} {i18n} onOpenDrive={(letter) => void explorer.navigate(`${letter}\\`)} onRetry={() => void loadDrives(false)} />
+      {:else if settings.viewMode === 'details'}
         <FileList {...viewProps} sortKey={explorer.sortKey} sortDir={explorer.sortDir} {columns} {sizes} onSort={(k) => explorer.setSort(k, sizes.snapshot())} onOpenColumnPicker={() => addressBar?.toggleColumnPicker()} />
       {:else}<FileGrid {...viewProps} thumbSize={settings.viewMode === 'grid192' ? 192 : 96} {thumbnails} />{/if}
     </main>

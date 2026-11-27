@@ -1,18 +1,46 @@
 use crate::error::AppError;
+use crate::shell::default_explorer_clsid::{THIS_PC_CLSID, WIN_E_HOME_CLSID};
 use std::path::Path;
 use std::process::Command;
 
 /// Environment guard set when forwarding virtual shell paths to `explorer.exe` to prevent recursion.
 pub const FORWARD_GUARD_ENV: &str = "LUNA_EXPLORER_FORWARDED";
+/// Synthetic navigation target emitted to open the Home/Drives tab.
+pub const HOME_TAB_TARGET: &str = "luna://home";
 
 /// Classified CLI intent parsed before launching or forwarding in `main.rs` / `lib.rs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchAction {
     CleanupDefaultExplorer,
     EnableDefaultExplorer,
+    OpenHome,
     ForwardToExplorer(String),
     OpenDir(String),
     None,
+}
+
+/// Rewrites Home CLSID `{52205fd8-...}` references to native This PC `{20D04FE0-...}` before invoking `explorer.exe`.
+pub fn sanitize_explorer_forward_target(raw: &str) -> String {
+    let clean = raw.trim().trim_matches('"').trim();
+    let lower = clean.to_ascii_lowercase();
+    let home_lower = WIN_E_HOME_CLSID.to_ascii_lowercase();
+    if let Some(pos) = lower.find(&home_lower) {
+        let mut out = String::with_capacity(clean.len());
+        out.push_str(&clean[..pos]);
+        out.push_str(THIS_PC_CLSID);
+        out.push_str(&clean[pos + WIN_E_HOME_CLSID.len()..]);
+        return out;
+    }
+    let bare_home = &home_lower[1..home_lower.len() - 1];
+    let bare_pc = &THIS_PC_CLSID[1..THIS_PC_CLSID.len() - 1];
+    if let Some(pos) = lower.find(bare_home) {
+        let mut out = String::with_capacity(clean.len());
+        out.push_str(&clean[..pos]);
+        out.push_str(bare_pc);
+        out.push_str(&clean[pos + bare_home.len()..]);
+        return out;
+    }
+    clean.to_owned()
 }
 
 /// Outcome of forwarding a virtual shell target (`::{CLSID}` or `shell:`).
@@ -72,9 +100,15 @@ where
     {
         return LaunchAction::EnableDefaultExplorer;
     }
+    if items
+        .iter()
+        .any(|s| s.trim().eq_ignore_ascii_case("--home"))
+    {
+        return LaunchAction::OpenHome;
+    }
     for raw in &items {
         if is_virtual_shell_arg(raw) {
-            return LaunchAction::ForwardToExplorer(raw.trim().trim_matches('"').to_owned());
+            return LaunchAction::ForwardToExplorer(sanitize_explorer_forward_target(raw));
         }
         let Some(candidate) = normalize_cli_folder_arg(raw) else {
             continue;
@@ -95,7 +129,7 @@ where
     LaunchAction::None
 }
 
-/// Extracts a normal filesystem directory path from process arguments, ignoring flags and virtual targets.
+/// Extracts a launch navigation target (`OpenDir` path or `HOME_TAB_TARGET` for `--home`).
 pub fn extract_launch_dir_from_args<I, S>(args: I) -> Option<String>
 where
     I: IntoIterator<Item = S>,
@@ -103,6 +137,7 @@ where
 {
     match classify_launch_args(args) {
         LaunchAction::OpenDir(dir) => Some(dir),
+        LaunchAction::OpenHome => Some(HOME_TAB_TARGET.to_owned()),
         _ => None,
     }
 }
@@ -119,7 +154,8 @@ where
     if already_forwarded {
         return Ok(ForwardOutcome::GuardedLoopPrevented);
     }
-    launcher(target)?;
+    let safe_target = sanitize_explorer_forward_target(target);
+    launcher(&safe_target)?;
     Ok(ForwardOutcome::Forwarded)
 }
 
@@ -164,6 +200,14 @@ mod tests {
         assert_eq!(
             classify_launch_args(["luna.exe", "--enable-default-explorer"]),
             LaunchAction::EnableDefaultExplorer
+        );
+        assert_eq!(
+            classify_launch_args(["luna.exe", "--home"]),
+            LaunchAction::OpenHome
+        );
+        assert_eq!(
+            extract_launch_dir_from_args(["luna.exe", "--HOME"]).as_deref(),
+            Some(super::HOME_TAB_TARGET)
         );
         assert_eq!(
             classify_launch_args(["luna.exe", "::{645FF040-5081-101B-9F08-00AA002F954E}"]),
@@ -216,6 +260,41 @@ mod tests {
                 launch_count, 1,
                 "virtual shell forwarding must halt after 1 hop to prevent infinite loop"
             );
+        }
+    }
+
+    #[test]
+    fn forward_never_emits_home_clsid_and_falls_back_to_this_pc() {
+        let cases = [
+            "::{52205fd8-5dfb-447d-801a-d0b52f2e83e1}",
+            "::{52205FD8-5DFB-447D-801A-D0B52F2E83E1}",
+            "shell:::{52205fd8-5dfb-447d-801a-d0b52f2e83e1}",
+        ];
+        for raw in cases {
+            let mut emitted = Vec::new();
+            let action = classify_launch_args(["luna-explorer.exe", raw]);
+            let LaunchAction::ForwardToExplorer(classified) = action else {
+                panic!("expected ForwardToExplorer for {raw}, got {action:?}");
+            };
+            assert!(
+                !classified.to_ascii_lowercase().contains("52205fd8"),
+                "classified target must never contain Home CLSID: {classified}"
+            );
+            assert!(classified.contains("20D04FE0-3AEA-1069-A2D8-08002B30309D"));
+
+            let outcome = forward_virtual_with_guard(raw, false, |arg| {
+                emitted.push(arg.to_owned());
+                Ok(())
+            })
+            .expect("forward sanitize");
+            assert_eq!(outcome, ForwardOutcome::Forwarded);
+            assert_eq!(emitted.len(), 1);
+            assert!(
+                !emitted[0].to_ascii_lowercase().contains("52205fd8"),
+                "outgoing explorer.exe arg must never contain Home CLSID: {}",
+                emitted[0]
+            );
+            assert!(emitted[0].contains("20D04FE0-3AEA-1069-A2D8-08002B30309D"));
         }
     }
 }

@@ -2,6 +2,8 @@ import { getSession, setSession, type AppSession, type TabSnapshot } from '../ap
 import { normalizeDisplayPath, tabTitleFromPath } from '../utils/format';
 import type { ExplorerStore } from './tabs.svelte';
 
+export const HOME_TAB_PATH = 'luna://home';
+
 export interface TabItem {
   id: string;
   title: string;
@@ -103,7 +105,8 @@ export function createTabManager(
     },
     openTab(rawPath?: string) {
       snapshotActive();
-      const targetPath = normalizeDisplayPath(rawPath ?? explorer.path);
+      const isHome = rawPath?.trim().toLowerCase() === HOME_TAB_PATH;
+      const targetPath = isHome ? '' : normalizeDisplayPath(rawPath ?? explorer.path);
       const tab = makeTab({
         path: targetPath,
         history: targetPath ? [targetPath] : [],
