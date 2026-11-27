@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { listDrives, type DriveInfo, type FileEntry } from './lib/api';
+  import { listDrives, openPath, type DriveInfo, type FileEntry } from './lib/api';
   import { createI18nStore } from './lib/i18n/index.svelte';
   import { createAutoResort } from './lib/stores/autoSort';
   import { createColumnsStore } from './lib/stores/columns.svelte';
   import { bindWorkspaceListeners, createFileActions } from './lib/stores/fileActions.svelte';
   import { createIconStore } from './lib/stores/icons.svelte';
   import { createPinsStore } from './lib/stores/pins.svelte';
+  import { createSearchStore } from './lib/stores/search.svelte';
   import { createSelectionStore } from './lib/stores/selection.svelte';
   import { createSettingsStore } from './lib/stores/settings.svelte';
   import { createSizeStore } from './lib/stores/sizes.svelte';
@@ -23,6 +24,7 @@
   import FileList from './components/FileList.svelte';
   import CreateItemDialog from './components/CreateItemDialog.svelte';
   import PreviewPane from './components/PreviewPane.svelte';
+  import SearchPanel from './components/SearchPanel.svelte';
   import Sidebar from './components/Sidebar.svelte';
   import TabBar from './components/TabBar.svelte';
   import TitleBar from './components/TitleBar.svelte';
@@ -37,6 +39,7 @@
   const thumbnails = createThumbnailStore();
   const selection = createSelectionStore();
   const pins = createPinsStore();
+  const search = createSearchStore();
   const columns = createColumnsStore();
   const autoResort = createAutoResort(200);
 
@@ -89,16 +92,17 @@
     void tabManager.initFromSession().then((restored) => loadDrives(!restored));
     return bindWorkspaceListeners({
       explorer, sizes, onDragging: (over) => actions.setDraggingOver(over), onDropFiles: (paths) => actions.dropFilesIntoCurrent(paths),
-      onDispose: () => { autoResort.cancel(); icons.dispose(); thumbnails.dispose(); settings.dispose(); tabManager.dispose(); },
+      onDispose: () => { autoResort.cancel(); icons.dispose(); thumbnails.dispose(); settings.dispose(); tabManager.dispose(); search.dispose(); },
     });
   });
 </script>
 
-<svelte:window onkeydown={(e) => actions.pendingPermanentPaths.length === 0 && !actions.createDialogMode && actions.renamingIndex === null && handleExplorerShortcut(e, {
+<svelte:window onkeydown={(e) => actions.pendingPermanentPaths.length === 0 && !actions.createDialogMode && !search.open && actions.renamingIndex === null && handleExplorerShortcut(e, {
   focusAddress: () => addressBar?.focusEdit(), goBack: () => void explorer.goBack(), goForward: () => void explorer.goForward(), goUp: () => void explorer.goUp(),
   toggleSidebar: () => pins.toggleSidebar(), onPaste: () => actions.pasteIntoCurrent(), onNewFile: () => actions.openNewFile(), onNewFolder: () => actions.openNewFolder(),
   onNewTab: () => tabManager.openTab(), onCloseTab: () => tabManager.closeTab(tabManager.activeTabId),
   onNextTab: () => tabManager.nextTab(), onPrevTab: () => tabManager.prevTab(), onTogglePreview: () => settings.togglePreview(),
+  onToggleSearch: () => search.togglePanel(explorer.path),
 })} />
 
 <div class="app-shell">
@@ -109,7 +113,7 @@
     {columns} {settings} viewMode={settings.viewMode} previewOpen={settings.previewOpen}
     canGoBack={explorer.canGoBack} canGoForward={explorer.canGoForward} canGoUp={explorer.canGoUp}
     onBack={() => explorer.goBack()} onForward={() => explorer.goForward()} onUp={() => explorer.goUp()} onRefresh={() => explorer.refresh()}
-    onNavigate={(t) => explorer.navigate(t)} onNewFile={() => actions.openNewFile()} onNewFolder={() => actions.openNewFolder()}
+    onNavigate={(t) => explorer.navigate(t)} onToggleSearch={() => search.togglePanel(explorer.path)} onNewFile={() => actions.openNewFile()} onNewFolder={() => actions.openNewFolder()}
     onCycleViewMode={() => settings.cycleViewMode()} onTogglePreview={() => settings.togglePreview()} />
   <div class="workspace" class:sidebar-closed={!pins.sidebarOpen} class:preview-open={settings.previewOpen}>
     {#if pins.sidebarOpen}
@@ -137,5 +141,6 @@
   </footer>
   <ConfirmDialog open={actions.pendingPermanentPaths.length > 0} title={i18n.t('confirmDeleteTitle')} message={i18n.t('confirmDeleteMessage', { count: actions.pendingPermanentPaths.length })} cancelText={i18n.t('cancel')} confirmText={i18n.t('deleteForever')} onConfirm={() => actions.executeDelete(actions.pendingPermanentPaths, true)} onCancel={() => actions.cancelDelete()} />
   <CreateItemDialog mode={actions.createDialogMode} existingNames={explorer.entries.map((e) => e.name)} {i18n} onConfirm={(n) => actions.createItem(n)} onCancel={() => actions.cancelCreate()} />
-  <ContextMenu menu={actions.contextMenu} shellItems={actions.shellItems} shellLoading={actions.shellLoading} {i18n} onAction={(id) => actions.runContextAction(id, { pins, i18n, onOpenInNewTab: (t) => tabManager.openTab(t) })} onShellAction={(id) => actions.runShellAction(id)} onClose={() => actions.closeContextMenu()} />
+  <SearchPanel {search} currentPath={explorer.path} {i18n} onOpenHit={(h) => (h.isDir ? void explorer.navigate(h.path) : void runOp(() => openPath(h.path)))} onRevealDir={(d) => void explorer.navigate(d)} />
+  <ContextMenu menu={actions.contextMenu} shellItems={actions.shellItems} shellLoading={actions.shellLoading} shellError={actions.shellError} {i18n} onAction={(id) => actions.runContextAction(id, { pins, i18n, onOpenInNewTab: (t) => tabManager.openTab(t) })} onRequestShellAddons={() => actions.requestShellAddons()} onShellAction={(id) => actions.runShellAction(id)} onClose={() => actions.closeContextMenu()} />
 </div>

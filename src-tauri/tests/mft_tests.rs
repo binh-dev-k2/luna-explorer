@@ -103,6 +103,7 @@ fn rec_item(
         is_cloud: false,
         size,
         allocated,
+        modified: 0,
         data_runs: Vec::new(),
     }
 }

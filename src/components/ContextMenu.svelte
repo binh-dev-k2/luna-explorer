@@ -2,21 +2,23 @@
   import type { ShellMenuItem } from '../lib/api';
   import type { createI18nStore } from '../lib/i18n/index.svelte';
   import type { ContextMenuActionId, ContextMenuState } from '../lib/stores/fileActions.svelte';
-  import { buildContextMenuGroups, type ContextMenuItem } from '../lib/utils/contextMenu';
+  import { buildContextMenuGroups, handleMenuArrowNav, type ContextMenuItem } from '../lib/utils/contextMenu';
   import ShellAddonsSection from './ShellAddonsSection.svelte';
 
   let {
-    menu, shellItems = [], shellLoading = false, i18n, onAction, onShellAction, onClose,
+    menu, shellItems = [], shellLoading = false, shellError = false, i18n,
+    onAction, onRequestShellAddons, onShellAction, onClose,
   }: {
-    menu: ContextMenuState | null; shellItems?: ShellMenuItem[]; shellLoading?: boolean;
+    menu: ContextMenuState | null; shellItems?: ShellMenuItem[]; shellLoading?: boolean; shellError?: boolean;
     i18n: ReturnType<typeof createI18nStore>; onAction: (id: ContextMenuActionId) => void;
-    onShellAction?: (cmdId: number) => void; onClose: () => void;
+    onRequestShellAddons?: () => void; onShellAction?: (cmdId: number) => void; onClose: () => void;
   } = $props();
 
   let anchorEl = $state<HTMLSpanElement | undefined>(undefined);
   let menuEl = $state<HTMLDivElement | undefined>(undefined);
+  let addonsRef = $state<{ close(): void } | undefined>(undefined);
   let groups = $derived(menu ? buildContextMenuGroups(menu, (k) => i18n.t(k)) : []);
-  let topGroups = $derived(groups.slice(0, -1));
+  let topItems = $derived(groups.slice(0, -1).flat());
   let metaGroup = $derived(groups.at(-1) ?? []);
 
   $effect(() => {
@@ -24,6 +26,7 @@
     const el = menuEl;
     if (!el) return;
     if (!current) {
+      addonsRef?.close();
       if (el.matches?.(':popover-open')) el.hidePopover?.();
       return;
     }
@@ -44,10 +47,11 @@
       el.style.left = '';
       el.style.top = '';
     }
-    queueMicrotask(() => el.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus());
+    queueMicrotask(() => el.querySelector<HTMLButtonElement>(':scope > [role="menuitem"]')?.focus());
   });
 
   function hideNow() {
+    addonsRef?.close();
     if (menuEl?.matches?.(':popover-open')) menuEl.hidePopover?.();
   }
 
@@ -63,33 +67,22 @@
   }
 
   function handleToggle(ev: ToggleEvent) {
-    if (ev.newState === 'closed' && menu) onClose();
+    if (ev.newState === 'closed' && menu) {
+      addonsRef?.close();
+      onClose();
+    }
   }
 
   function handleKeydown(ev: KeyboardEvent) {
     if (!menuEl) return;
-    const items = Array.from(menuEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
-    if (items.length === 0) return;
-    const idx = items.indexOf(document.activeElement as HTMLButtonElement);
-    if (ev.key === 'ArrowDown') {
-      ev.preventDefault();
-      items[(idx + 1) % items.length].focus();
-    } else if (ev.key === 'ArrowUp') {
-      ev.preventDefault();
-      items[(idx - 1 + items.length) % items.length].focus();
-    } else if (ev.key === 'Home') {
-      ev.preventDefault();
-      items[0].focus();
-    } else if (ev.key === 'End') {
-      ev.preventDefault();
-      items[items.length - 1].focus();
-    }
+    const items = Array.from(menuEl.querySelectorAll<HTMLButtonElement>(':scope > [role="menuitem"]'));
+    handleMenuArrowNav(ev, items, document.activeElement as HTMLButtonElement | null);
   }
 </script>
 
 {#snippet renderAction(item: ContextMenuItem)}
   <button type="button" role="menuitem" class="ctx-item" class:bold={item.bold} class:danger={item.danger}
-    onclick={() => handleSelect(item.id)}>
+    onmouseenter={() => addonsRef?.close()} onclick={() => handleSelect(item.id)}>
     <span>{item.label}</span>
     {#if item.shortcut}<span class="ctx-hint">{item.shortcut}</span>{/if}
   </button>
@@ -99,18 +92,13 @@
   style:left={`${menu?.x ?? 0}px`} style:top={`${menu?.y ?? 0}px`}></span>
 <div bind:this={menuEl} popover="auto" role="menu" tabindex="-1" aria-label={i18n.t('ctxMenuAria')}
   class="ctx-popover" ontoggle={handleToggle} onkeydown={handleKeydown}>
-  {#each topGroups as group, gi (gi)}
-    {#if gi > 0}<hr class="ctx-sep" />{/if}
-    {#each group as item (item.id)}{@render renderAction(item)}{/each}
-  {/each}
-  {#if shellLoading || shellItems.length > 0}
-    <hr class="ctx-sep" />
-    <ShellAddonsSection items={shellItems} loading={shellLoading} {i18n} onSelect={handleShellSelect} />
+  {#each topItems as item (item.id)}{@render renderAction(item)}{/each}
+  {#if menu}
+    <ShellAddonsSection bind:this={addonsRef} menuId={menu.id} items={shellItems}
+      loading={shellLoading} error={shellError} {i18n}
+      onRequestLoad={onRequestShellAddons} onSelect={handleShellSelect} />
   {/if}
-  {#if metaGroup.length > 0}
-    <hr class="ctx-sep" />
-    {#each metaGroup as item (item.id)}{@render renderAction(item)}{/each}
-  {/if}
+  {#each metaGroup as item (item.id)}{@render renderAction(item)}{/each}
 </div>
 
 <style>
@@ -128,7 +116,6 @@
       position-visibility: anchors-visible; inset: auto; margin: 2px 0 0;
     }
   }
-  .ctx-sep { border: none; border-top: 1px solid var(--border-subtle); margin: 4px 6px; }
   .ctx-item {
     display: flex; align-items: center; justify-content: space-between; gap: 18px; width: 100%;
     padding: 5px 9px; border: 0; border-radius: 6px; background: transparent;

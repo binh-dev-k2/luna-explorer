@@ -4,8 +4,10 @@ use crate::fs::size::SizeEngine;
 use crate::fs::watch::DirWatcher;
 use crate::model::{
     AppSession, AppSettings, CancelToken, ContextMenuLabels, ContextMenuResult, DirBatch,
-    DirSizeBatch, DriveInfo, FileOpKind, PreviewData, QuickAccessItem, ShellMenuResponse,
+    DirSizeBatch, DriveInfo, FileOpKind, PreviewData, QuickAccessItem, SearchHit,
+    ShellMenuResponse,
 };
+use crate::search::usn::MftManager;
 use crate::settings;
 use crate::shell;
 use crate::shell::icon::IconCache;
@@ -14,7 +16,7 @@ use crate::shell::sta::StaRunner;
 use crate::shell::thumb::ThumbEngine;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::ipc::Channel;
 use tauri::{Emitter, Manager, State};
 
@@ -25,25 +27,30 @@ pub struct AppState {
     next_gen: AtomicU64,
     active_lists: TokenMap,
     active_sizes: TokenMap,
+    active_searches: TokenMap,
     sta: StaRunner,
     shell_menu: ShellMenuManager,
     thumbs: ThumbEngine,
     icon_cache: Mutex<IconCache>,
+    mft: Arc<MftManager>,
     size_engine: SizeEngine,
     watcher: DirWatcher,
 }
 
 impl Default for AppState {
     fn default() -> Self {
+        let mft = Arc::new(MftManager::new());
         Self {
             next_gen: AtomicU64::new(0),
             active_lists: Mutex::new(HashMap::new()),
             active_sizes: Mutex::new(HashMap::new()),
+            active_searches: Mutex::new(HashMap::new()),
             sta: StaRunner::spawn(),
             shell_menu: ShellMenuManager::spawn(),
             thumbs: ThumbEngine::default(),
             icon_cache: Mutex::new(IconCache::new(2000)),
-            size_engine: SizeEngine::default(),
+            size_engine: SizeEngine::with_mft(Arc::clone(&mft)),
+            mft,
             watcher: DirWatcher::default(),
         }
     }
@@ -128,6 +135,21 @@ pub async fn dir_size(
 pub fn cancel_dir_size(request_id: u64, state: State<'_, AppState>) -> Result<(), AppError> {
     cancel_token(&state.active_sizes, request_id);
     Ok(())
+}
+
+/// Searches files and folders via `$MFT` (when available) or parallel Win32 recursive fallback.
+#[tauri::command]
+pub async fn search(
+    query: String,
+    scope: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<SearchHit>, AppError> {
+    let (gen, token) = register_token(&state.active_searches, &state.next_gen, 0);
+    let _guard = ActiveTokenGuard {
+        map: &state.active_searches,
+        gen,
+    };
+    crate::search::query::search_entries(query, scope, Arc::clone(&state.mft), token).await
 }
 
 /// Returns all mounted Windows logical drives and their volume details.

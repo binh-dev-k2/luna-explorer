@@ -188,6 +188,7 @@ export function createFileActions({ explorer, selection, sizes, runOp }: FileAct
     get revealRequest() { return revealRequest; },
     get shellItems() { return shellMenu.items; },
     get shellLoading() { return shellMenu.loading; },
+    get shellError() { return shellMenu.error; },
     setDraggingOver(over: boolean) { draggingOver = over; },
     startRename(idx: number) { renamingIndex = idx; },
     cancelRename() { renamingIndex = null; },
@@ -268,6 +269,7 @@ export function createFileActions({ explorer, selection, sizes, runOp }: FileAct
       const copyPathTarget =
         names.length === 0 ? dir : names.map((n) => joinPath(dir, n)).join('\r\n');
       const propertiesTarget = names.length === 0 ? dir : singlePath;
+      shellMenu.close();
       contextMenu = {
         id: ++nextMenuId,
         x,
@@ -285,7 +287,10 @@ export function createFileActions({ explorer, selection, sizes, runOp }: FileAct
         copyPathTarget,
         propertiesTarget,
       };
-      shellMenu.load(dir, names);
+    },
+    requestShellAddons() {
+      if (!contextMenu) return;
+      shellMenu.ensureLoaded(contextMenu.dir, contextMenu.names);
     },
     runShellAction(cmdId: number) {
       contextMenu = null;

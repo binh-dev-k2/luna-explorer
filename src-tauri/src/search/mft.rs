@@ -2,6 +2,8 @@ pub use super::mft_io::{
     get_ntfs_volume_data, io_err, open_volume_read, read_mft_record_via_fsctl, stream_mft_volume,
     win32_err_code, VolumeHandle, USA_STRIDE,
 };
+use crate::fs::list::filetime_to_unix_ms;
+use windows::Win32::Foundation::FILETIME;
 
 pub(crate) const FRN_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
 const FILE_ATTR_REPARSE: u32 = 0x0000_0400;
@@ -48,7 +50,19 @@ pub struct ParsedMftRecord {
     pub is_cloud: bool,
     pub size: u64,
     pub allocated: u64,
+    pub modified: i64,
     pub data_runs: Vec<DataRun>,
+}
+
+fn ntfs_ticks_to_unix_ms(ticks: i64) -> i64 {
+    if ticks <= 0 {
+        return 0;
+    }
+    let u = ticks as u64;
+    filetime_to_unix_ms(FILETIME {
+        dwLowDateTime: u as u32,
+        dwHighDateTime: (u >> 32) as u32,
+    })
 }
 
 pub(crate) fn le_u16(b: &[u8], off: usize) -> Option<u16> {
@@ -160,6 +174,7 @@ struct AttrAccum {
     is_cloud: bool,
     size: u64,
     raw_alloc: u64,
+    modified: i64,
     data_runs: Vec<DataRun>,
 }
 
@@ -240,6 +255,9 @@ fn parse_attr(attr_type: u32, attr: &[u8], collect_runs: bool, acc: &mut AttrAcc
         return;
     };
     if attr_type == 0x10 {
+        if let Some(m) = le_i64(val, 8) {
+            acc.modified = ntfs_ticks_to_unix_ms(m);
+        }
         if let Some(a) = le_u32(val, 32) {
             acc.is_reparse |= (a & FILE_ATTR_REPARSE) != 0;
             acc.is_cloud |= (a & FILE_ATTR_RECALL_DATA) != 0;
@@ -287,6 +305,7 @@ pub fn parse_mft_record(record: &[u8], frn_hint: u64) -> Option<ParsedMftRecord>
         is_cloud: acc.is_cloud,
         size: acc.size,
         allocated: if acc.is_cloud { 0 } else { acc.raw_alloc },
+        modified: acc.modified,
         data_runs: acc.data_runs,
     })
 }

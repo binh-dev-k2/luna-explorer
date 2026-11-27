@@ -14,14 +14,14 @@
     loading: boolean; columns: ColumnsStore; settings?: SettingsStore;
     viewMode?: ViewMode; previewOpen?: boolean; i18n: I18nStore;
     onBack: () => void; onForward: () => void; onUp: () => void; onRefresh: () => void;
-    onNavigate: (target: string) => void;
+    onNavigate: (target: string) => void; onToggleSearch?: () => void;
     onNewFile?: () => void; onNewFolder: () => void; onCycleViewMode?: () => void; onTogglePreview?: () => void;
   }
 
   let {
     path, canGoBack, canGoForward, canGoUp, loading, columns, settings,
     viewMode = 'details', previewOpen = false, i18n,
-    onBack, onForward, onUp, onRefresh, onNavigate, onNewFile, onNewFolder, onCycleViewMode, onTogglePreview,
+    onBack, onForward, onUp, onRefresh, onNavigate, onToggleSearch, onNewFile, onNewFolder, onCycleViewMode, onTogglePreview,
   }: Props = $props();
 
   const viewLabel = $derived(
@@ -118,17 +118,14 @@
     {/if}
 
     <div class="scan-controls">
-      <button type="button" class="nav-btn" aria-label={i18n.t('newFile')} title={`${i18n.t('newFile')} (Ctrl+Alt+N)`}
-        disabled={!path} onclick={onNewFile}>
-        <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5">
-          <path d="M4 2h5.5L13 5.5V14H4zM9.5 2v3.5H13M8.5 8.5v3M7 10h3" />
-        </svg>
+      <button type="button" class="nav-btn" aria-label={i18n.t('searchTitle')} title={`${i18n.t('searchTitle')} (Ctrl+F)`} onclick={onToggleSearch}>
+        <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
       </button>
-      <button type="button" class="nav-btn" aria-label={i18n.t('newFolder')} title={`${i18n.t('newFolder')} (Ctrl+Shift+N)`}
-        disabled={!path} onclick={onNewFolder}>
-        <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5">
-          <path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1zM8 7.5v3.5M6.25 9.25h3.5" />
-        </svg>
+      <button type="button" class="nav-btn" aria-label={i18n.t('newFile')} title={`${i18n.t('newFile')} (Ctrl+Alt+N)`} disabled={!path} onclick={onNewFile}>
+        <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 2h5.5L13 5.5V14H4zM9.5 2v3.5H13M8.5 8.5v3M7 10h3" /></svg>
+      </button>
+      <button type="button" class="nav-btn" aria-label={i18n.t('newFolder')} title={`${i18n.t('newFolder')} (Ctrl+Shift+N)`} disabled={!path} onclick={onNewFolder}>
+        <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1zM8 7.5v3.5M6.25 9.25h3.5" /></svg>
       </button>
       <button type="button" class="nav-btn" aria-label={viewLabel} title={`${i18n.t('viewModeLabel')}: ${viewLabel}`} onclick={onCycleViewMode}>
         {#if viewMode === 'details'}

@@ -12,8 +12,8 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     GetWindowLongPtrW, InsertMenuW, RegisterClassW, SetWindowLongPtrW, GWLP_USERDATA, HMENU,
-    HWND_MESSAGE, MF_BYPOSITION, MF_SEPARATOR, MF_STRING, WINDOW_EX_STYLE, WM_DRAWITEM,
-    WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR, WNDCLASSW, WS_POPUP,
+    HWND_MESSAGE, MF_BYPOSITION, MF_SEPARATOR, MF_STRING, WM_DRAWITEM, WM_INITMENUPOPUP,
+    WM_MEASUREITEM, WM_MENUCHAR, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 static REGISTER_MENU_CLASS: Once = Once::new();
@@ -87,6 +87,7 @@ impl Drop for UserDataGuard {
     }
 }
 
+// SAFETY: Win32 `WNDPROC` callback invoked on the thread owning `hwnd`; `GWLP_USERDATA` is guarded by `UserDataGuard`.
 unsafe extern "system" fn menu_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -99,6 +100,7 @@ unsafe extern "system" fn menu_wnd_proc(
     ) {
         // SAFETY: While `TrackPopupMenuEx` runs, `GWLP_USERDATA` points to live `ActiveMenuHandlers`.
         let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const ActiveMenuHandlers;
+        // SAFETY: Non-null `GWLP_USERDATA` points to stack-pinned `ActiveMenuHandlers` cleared on scope exit.
         if let Some(handlers) = unsafe { ptr.as_ref() } {
             if let Some(cm3) = &handlers.cm3 {
                 let mut res = LRESULT(0);
@@ -121,8 +123,8 @@ unsafe extern "system" fn menu_wnd_proc(
 
 pub(crate) fn create_helper_window(message_only: bool) -> Result<HelperWindowGuard, AppError> {
     // SAFETY: `None` retrieves the current executable module instance handle.
-    let hmodule =
-        unsafe { GetModuleHandleW(None) }.map_err(|e| AppError::Internal(e.to_string()))?;
+    let hmodule = unsafe { GetModuleHandleW(None) };
+    let hmodule = hmodule.map_err(|e| AppError::Internal(e.to_string()))?;
     let hinstance = HINSTANCE(hmodule.0);
 
     REGISTER_MENU_CLASS.call_once(|| {
@@ -137,12 +139,13 @@ pub(crate) fn create_helper_window(message_only: bool) -> Result<HelperWindowGua
     });
 
     // Avoid passing Tauri's main UI HWND across threads: `HWND_MESSAGE` isolates message-only
-    // COM/shell hosting, while `None` keeps `TrackPopupMenuEx` windows unowned.
+    // hosting, while an unowned `WS_POPUP | WS_EX_TOOLWINDOW` provides a valid top-level STA HWND
+    // for `TrackPopupMenuEx` and `IContextMenu::InvokeCommand` without cross-thread UI deadlocks.
     let parent = message_only.then_some(HWND_MESSAGE);
-    // SAFETY: Creates an invisible helper window on the current STA thread to host popup messages.
+    // SAFETY: Creates an invisible tool helper window on the current STA thread to host shell calls.
     let hwnd = unsafe {
         CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            WS_EX_TOOLWINDOW,
             MENU_HOST_CLASS,
             w!(""),
             WS_POPUP,

@@ -65,10 +65,15 @@ impl AppError {
         }
     }
 
-    /// Maps a Win32 error code and associated path to an `AppError`.
+    /// Maps a Win32 error code (or `HRESULT_FROM_WIN32`) and associated path to an `AppError`.
     pub fn from_win32_code(code: u32, path: &str) -> Self {
+        let normalized = if (code & 0xFFFF_0000) == 0x8007_0000 {
+            code & 0xFFFF
+        } else {
+            code
+        };
         let target = path.to_owned();
-        match code {
+        match normalized {
             c if c == ERROR_ACCESS_DENIED.0 => Self::AccessDenied(target),
             c if c == ERROR_FILE_NOT_FOUND.0
                 || c == ERROR_PATH_NOT_FOUND.0
@@ -84,7 +89,10 @@ impl AppError {
                 Self::AlreadyExists(target)
             }
             c if c == ERROR_NOT_READY.0 => Self::DeviceNotReady(target),
-            _ => Self::Win32 { code, path: target },
+            _ => Self::Win32 {
+                code: normalized,
+                path: target,
+            },
         }
     }
 }
@@ -127,6 +135,12 @@ mod tests {
 
         let unready = AppError::from_win32_code(ERROR_NOT_READY.0, "D:\\");
         assert!(matches!(unready, AppError::DeviceNotReady(_)));
+
+        let hr_denied = AppError::from_win32_code(0x8007_0005, "C:\\Secret");
+        assert!(matches!(hr_denied, AppError::AccessDenied(_)));
+
+        let hr_hwnd = AppError::from_win32_code(0x8007_0578, "C:\\Users\\test");
+        assert!(matches!(hr_hwnd, AppError::Win32 { code: 1400, .. }));
     }
 
     #[test]

@@ -99,4 +99,32 @@ describe('createShellMenuStore', () => {
     store.close();
     expect(closeShellMenu).toHaveBeenCalledWith(9);
   });
+
+  it('deduplicates repeated ensureLoaded calls for the same open target and surfaces errors', async () => {
+    vi.mocked(queryShellMenu).mockResolvedValueOnce({
+      sessionId: 12,
+      items: [{ id: 108, label: 'Git Bash Here', icon: null, disabled: false, separator: false, children: [] }],
+    });
+    const store = createShellMenuStore({
+      runOp: (t) => t(),
+      refresh: vi.fn().mockResolvedValue(undefined),
+    });
+
+    store.ensureLoaded('C:\\Work', ['a.txt']);
+    store.ensureLoaded('C:\\Work', ['a.txt']);
+    expect(queryShellMenu).toHaveBeenCalledTimes(1);
+    await flushMicrotasks();
+
+    store.ensureLoaded('C:\\Work', ['a.txt']);
+    expect(queryShellMenu).toHaveBeenCalledTimes(1);
+    expect(store.error).toBe(false);
+
+    store.close();
+    vi.mocked(queryShellMenu).mockRejectedValueOnce(new Error('COM failed'));
+    store.ensureLoaded('C:\\Work', ['a.txt']);
+    await flushMicrotasks();
+    expect(queryShellMenu).toHaveBeenCalledTimes(2);
+    expect(store.loading).toBe(false);
+    expect(store.error).toBe(true);
+  });
 });

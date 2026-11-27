@@ -1,6 +1,8 @@
 use luna_explorer_lib::fs::ops::run_file_op;
 use luna_explorer_lib::fs::quick_access::list_quick_access_sync;
-use luna_explorer_lib::fs::watch::DirWatcher;
+use luna_explorer_lib::fs::watch::{
+    diff_dir_snapshots, should_full_resync, snapshot_dir_entries, DirWatcher,
+};
 use luna_explorer_lib::model::{DirChangeEvent, FileOpKind};
 use luna_explorer_lib::shell::clipboard::{
     clear_clipboard_sync, read_clipboard_files_sync, write_clipboard_files_sync,
@@ -179,4 +181,32 @@ fn dir_watcher_emits_debounced_added_modified_and_removed_diffs() {
     assert!(saw_removed, "expected removed event for watched.txt");
 
     watcher.unwatch(Some(&dir_str));
+}
+
+#[test]
+fn watch_overflow_detection_and_full_resync_diff_in_temp_dir() {
+    // 0 bytes transferred on success or ERROR_NOTIFY_ENUM_DIR (1022) must trigger full resync.
+    assert!(should_full_resync(true, 0, 0));
+    assert!(should_full_resync(false, 1022, 0));
+    assert!(!should_full_resync(true, 0, 64));
+    assert!(!should_full_resync(false, 5, 0));
+
+    let dir = tempdir().expect("tempdir");
+    let dir_str = dir.path().to_string_lossy().to_string();
+    fs::write(dir.path().join("keep.txt"), b"v1").expect("write keep");
+    fs::write(dir.path().join("old.txt"), b"delete me").expect("write old");
+
+    let before = snapshot_dir_entries(&dir_str).expect("initial snapshot");
+    fs::write(dir.path().join("keep.txt"), b"v2 longer content").expect("modify keep");
+    fs::remove_file(dir.path().join("old.txt")).expect("remove old");
+    fs::write(dir.path().join("new.txt"), b"brand new").expect("create new");
+    let after = snapshot_dir_entries(&dir_str).expect("resync snapshot");
+
+    let diff = diff_dir_snapshots(&before, &after, &dir_str).expect("expected resync diff");
+    assert_eq!(diff.added.len(), 1);
+    assert_eq!(diff.added[0].name, "new.txt");
+    assert_eq!(diff.modified.len(), 1);
+    assert_eq!(diff.modified[0].name, "keep.txt");
+    assert_eq!(diff.removed, vec!["old.txt".to_owned()]);
+    assert!(diff_dir_snapshots(&after, &after, &dir_str).is_none());
 }

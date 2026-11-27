@@ -9,3 +9,4 @@ pub mod size_cache;
 pub mod size_scan;
 mod size_sync;
 pub mod watch;
+mod watch_resync;

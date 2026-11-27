@@ -17,11 +17,20 @@ pub struct MftDirMetrics {
     pub total_folders: u64,
 }
 
+pub(super) fn unix_ms_to_sec(ms: i64) -> u32 {
+    if ms <= 0 {
+        0
+    } else {
+        (ms / 1000).min(i64::from(u32::MAX)) as u32
+    }
+}
+
 pub(super) struct MftNode {
     pub(super) frn: u64,
     pub(super) parent_frn: u64,
     pub(super) name_off: u32,
     pub(super) name_len: u32,
+    pub(super) modified_sec: u32,
     pub(super) own_size: u64,
     pub(super) own_allocated: u64,
     pub(super) sub_size: u64,
@@ -50,6 +59,7 @@ impl MftNode {
             parent_frn: rec.parent_frn & FRN_MASK,
             name_off,
             name_len,
+            modified_sec: unix_ms_to_sec(rec.modified),
             own_size: if rec.is_dir { 0 } else { rec.size },
             own_allocated: if rec.is_dir { 0 } else { rec.allocated },
             sub_size: 0,
@@ -230,8 +240,8 @@ impl MftVolumeIndex {
         }
     }
 
-    /// Queries immediate entries and recursive totals for an extended path (`\\?\X:\...`).
-    pub fn query_dir(&self, extended_dir: &str) -> Option<MftDirMetrics> {
+    /// Resolves an extended directory path (`\\?\X:\...`) to its internal node index.
+    pub(crate) fn resolve_dir_idx(&self, extended_dir: &str) -> Option<u32> {
         let body = extended_dir.strip_prefix(r"\\?\")?;
         let b = body.as_bytes();
         if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' {
@@ -249,9 +259,87 @@ impl MftVolumeIndex {
             cur_idx = self.find_child_ci(cur_idx, seg)?;
         }
         let target = &self.nodes[cur_idx as usize];
-        if !target.in_use || !target.in_tree || !target.is_dir || target.is_reparse {
+        (target.in_use && target.in_tree && target.is_dir && !target.is_reparse).then_some(cur_idx)
+    }
+
+    /// Lazily reconstructs `(full_path, parent_dir)` for node `idx` by walking `parent_frn`.
+    pub fn build_path(&self, idx: u32) -> Option<(String, String)> {
+        let node = self.nodes.get(idx as usize)?;
+        if !node.in_use || !node.in_tree || node.frn == ROOT_FRN {
             return None;
         }
+        let mut segments = Vec::with_capacity(8);
+        segments.push(self.node_name(node));
+        let mut parent_frn = node.parent_frn;
+        for _ in 0..MAX_TREE_DEPTH {
+            if parent_frn == ROOT_FRN {
+                let mut parent = format!("{}:\\", self.drive);
+                for seg in segments[1..].iter().rev() {
+                    if !parent.ends_with('\\') {
+                        parent.push('\\');
+                    }
+                    parent.push_str(seg);
+                }
+                let full = if parent.ends_with('\\') {
+                    format!("{parent}{}", segments[0])
+                } else {
+                    format!("{parent}\\{}", segments[0])
+                };
+                return Some((full, parent));
+            }
+            let &p_idx = self.frn_to_idx.get(&parent_frn)?;
+            let p_node = &self.nodes[p_idx as usize];
+            if !p_node.in_use || !p_node.in_tree || p_node.parent_frn == parent_frn {
+                return None;
+            }
+            segments.push(self.node_name(p_node));
+            parent_frn = p_node.parent_frn;
+        }
+        None
+    }
+
+    /// Visits every live in-tree node under `scope_idx` (or whole volume when `None`).
+    pub(super) fn for_each_live_node<F>(&self, scope_idx: Option<u32>, mut visit: F)
+    where
+        F: FnMut(u32, &MftNode, &str) -> bool,
+    {
+        if let Some(root) = scope_idx {
+            let mut stack = vec![(root, 0usize)];
+            while let Some((dir_idx, depth)) = stack.pop() {
+                if depth >= MAX_TREE_DEPTH {
+                    continue;
+                }
+                let mut cur = self.nodes[dir_idx as usize].first_child;
+                while cur != NONE {
+                    let node = &self.nodes[cur as usize];
+                    if node.in_use && node.in_tree {
+                        if !visit(cur, node, self.node_name(node)) {
+                            return;
+                        }
+                        if node.is_dir && !node.is_reparse {
+                            stack.push((cur, depth + 1));
+                        }
+                    }
+                    cur = node.next_sibling;
+                }
+            }
+            return;
+        }
+        for (idx, node) in self.nodes.iter().enumerate() {
+            if node.in_use
+                && node.in_tree
+                && node.frn != ROOT_FRN
+                && !visit(idx as u32, node, self.node_name(node))
+            {
+                return;
+            }
+        }
+    }
+
+    /// Queries immediate entries and recursive totals for an extended path (`\\?\X:\...`).
+    pub fn query_dir(&self, extended_dir: &str) -> Option<MftDirMetrics> {
+        let cur_idx = self.resolve_dir_idx(extended_dir)?;
+        let target = &self.nodes[cur_idx as usize];
         let (mut items, mut child_idx) = (Vec::new(), target.first_child);
         while child_idx != NONE {
             let child = &self.nodes[child_idx as usize];

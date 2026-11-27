@@ -151,6 +151,71 @@ Path đầy đủ = `dir + "\\" + name` (tính ở frontend, không gửi lặp 
 - Installer NSIS/MSI qua `tauri build`. Start nhanh: lazy-load SearchPanel/PreviewPane.
 - **Acceptance**: Win+E (sau khi đặt mặc định) mở Luna < 300ms cold start.
 
+### Phase 8: Zip, Undo/Redo, This PC/Home, fallback Explorer
+Chỉ bắt đầu khi Phase 1–7 đã đạt acceptance và được commit.
+
+**8a. Trang This PC / Home** (`src/components/HomeView.svelte`, path ảo `luna://home`)
+- Đây là trang mặc định khi mở app. Gồm: danh sách ổ đĩa (thanh dung lượng, cảnh báo đỏ khi còn < 10% trống), thư mục đặc biệt (Desktop, Downloads, Documents, Pictures, Music, Videos lấy qua `SHGetKnownFolderPath`), mục đã pin, và 20 file gần đây.
+- Recent files: đọc file `.lnk` trong `%APPDATA%\Microsoft\Windows\Recent` (resolve qua `IShellLinkW` trên STA, timeout 2s). Chạy nền và hiện dần; nếu lỗi thì ẩn mục này, không chặn trang.
+- Command mới: `get_known_folders() -> KnownFolder[]`, `get_recent_files(limit) -> RecentItem[]`.
+- **Acceptance**: trang Home hiện ổ đĩa < 100ms; recent files không làm chậm frame đầu tiên.
+
+**8b. Undo/Redo trong app** (`src-tauri/src/fs/history.rs`, `src/lib/stores/history.svelte.ts`)
+- Ghi lại mỗi thao tác thành công: rename, move, copy, new item, recycle. Mỗi bản ghi giữ đủ dữ liệu để đảo ngược, ví dụ `{kind:'rename', from, to}`. Copy thì undo bằng cách đưa bản sao vào Recycle Bin. Recycle thì undo bằng cách khôi phục từ Recycle Bin qua `IShellFolder` của `CLSID_RecycleBin`, khớp theo đường dẫn gốc và thời gian xóa.
+- Ctrl+Z / Ctrl+Y, giữ tối đa 50 bước, lưu trong RAM (không lưu đĩa).
+- **Không cho undo xóa vĩnh viễn.** Trước khi undo phải kiểm tra file đích vẫn tồn tại và chưa bị đổi (mtime). Nếu không khớp thì hiện thông báo lỗi và bỏ qua, **không ghi đè**.
+- Command mới: `undo() -> UndoResult`, `redo() -> UndoResult`, `history_peek() -> {canUndo, canRedo, label}`.
+- **Acceptance**: rename → Ctrl+Z trả lại tên cũ; recycle 3 file → Ctrl+Z khôi phục đủ 3 file về đúng chỗ; có test trên thư mục tạm (`tempfile`) cho rename/move/copy.
+
+**8c. Zip** (crate mới `zip` có feature `deflate`, **phải hỏi tôi trước khi thêm**; `src-tauri/src/archive/`)
+- Duyệt file `.zip` như thư mục, path dạng `C:\a\b.zip\inner\dir`. Ở chế độ này chỉ được đọc: rename, xóa, dán đều bị tắt, hiện badge "Read-only".
+- Liệt kê từ central directory, không giải nén; vẫn gửi theo đợt qua `Channel` như `list_dir`.
+- Mở file bên trong zip: giải nén file đó vào `%TEMP%\luna\zip\<hash>\` rồi mở bằng `ShellExecuteExW`. Dọn thư mục tạm khi app thoát.
+- Menu riêng của app: "Giải nén tại đây", "Giải nén vào thư mục…", "Nén thành .zip". Cả ba chạy nền, có tiến độ và nút hủy.
+- **Bảo mật bắt buộc**: chặn Zip Slip (entry có `..`, path tuyệt đối, ký hiệu ổ đĩa). Chặn zip bomb: dừng khi tổng dung lượng giải nén > 20 lần kích thước file nén hoặc > 10GB, hoặc khi có quá 100k entry. Không giải nén ra ngoài thư mục đích. Phải có test cho từng trường hợp.
+- Chỉ hỗ trợ `.zip`. Với `.7z`/`.rar`, dùng menu chuột phải native, nơi có extension của 7-Zip/WinRAR nếu máy đã cài.
+- **Acceptance**: mở zip 10k entry < 300ms; test Zip Slip và zip bomb đều pass.
+
+**8d. Fallback Explorer**
+- Thêm mục "Mở bằng Windows Explorer" (Ctrl+Shift+E) vào menu của app, gọi `explorer.exe /select,"<path>"`. Truyền path dưới dạng argument riêng, **không ghép chuỗi vào lệnh shell**.
+- Path ảo app không hỗ trợ (`::{CLSID}`, `shell:`, thiết bị MTP như điện thoại) thì tự động chuyển cho Explorer thật mở.
+
+### Phase 9: Ngôn ngữ mở rộng + tùy chỉnh theme
+Có thể làm song song với Phase 8 vì không đụng cùng file. Phải giữ nguyên `src/lib/i18n/` và `theme.svelte.ts` hiện có, chỉ mở rộng thêm.
+
+**9a. Thêm ngôn ngữ bằng file JSON (không cần build lại app)**
+- `en.ts` và `vi.ts` vẫn là ngôn ngữ có sẵn trong app. `en` là **ngôn ngữ gốc**: key nào thiếu ở ngôn ngữ khác thì lấy từ `en`, không bao giờ hiện key thô ra UI.
+- Thêm script `scripts/export-locale.ts` xuất `en` ra `locales/template.json` để người dùng copy và dịch.
+- Ngôn ngữ người dùng thêm: file `%APPDATA%\luna\locales\<code>.json`, ví dụ `ja.json`. Định dạng:
+  ```json
+  { "meta": { "code": "ja", "name": "日本語", "version": 1, "rtl": false }, "messages": { "sidebar.drives": "ドライブ" } }
+  ```
+- Rust: `locales.rs` với command `list_locales() -> LocaleMeta[]` và `load_locale(code) -> Record<string,string>`. **Validate bắt buộc**: file ≤ 1MB, `code` khớp regex `^[a-z]{2,3}(-[A-Z]{2})?$`, giá trị phải là string, mỗi giá trị ≤ 2000 ký tự, bỏ qua key lạ (có cảnh báo). Không đọc file ngoài thư mục `locales`.
+- Hỗ trợ placeholder `{count}`, `{name}` và số nhiều qua `Intl.PluralRules`. Định dạng ngày, số, dung lượng theo `Intl` của ngôn ngữ đang chọn.
+- **Cấm render bản dịch bằng `{@html}`**, vì file JSON do người dùng hoặc người khác cung cấp.
+- Settings: chọn ngôn ngữ (đổi ngay, không cần restart), nút "Mở thư mục ngôn ngữ", nút "Tải lại". Nên có thêm cảnh báo "Ngôn ngữ này còn thiếu N chuỗi".
+- Nếu `rtl: true` thì đặt `dir="rtl"` trên `<html>`; layout dùng CSS logical properties (`margin-inline-start`...).
+- **Acceptance**: thả `ja.json` vào thư mục, bấm Tải lại là thấy ngôn ngữ mới; file JSON hỏng không làm crash app (hiện lỗi, giữ ngôn ngữ cũ); test cho fallback, placeholder, số nhiều và validate.
+
+**9b. Tùy chỉnh màu theme**
+- Mọi màu trong UI **phải** lấy từ CSS variables trong `app.css`. Trước khi làm, grep toàn bộ `src/` và thay hết màu hardcode (`#fff`, `rgb(...)`, ví dụ `background: #ffffff` trong PreviewPane) bằng token.
+- Danh sách token cố định (không đổi tên sau khi phát hành): `--bg`, `--bg-elevated`, `--sidebar-bg`, `--text`, `--text-muted`, `--accent`, `--accent-text`, `--border`, `--hover`, `--selection`, `--selection-text`, `--danger`, `--warning`, `--success`, `--titlebar-bg`, `--scrollbar`.
+- Theme có sẵn: Light, Dark, Theo hệ thống (đọc `prefers-color-scheme` và màu accent Windows qua `UISettings` / registry `HKCU\...\DWM\AccentColor`, chỉ đọc).
+- Theme người dùng: `%APPDATA%\luna\themes\<id>.json`
+  ```json
+  { "meta": { "id": "dracula", "name": "Dracula", "base": "dark", "version": 1 }, "colors": { "--accent": "#bd93f9" } }
+  ```
+  Token thiếu thì lấy từ theme `base`.
+- **Validate màu bắt buộc**: chỉ chấp nhận `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()/rgba()/hsl()/oklch()` qua regex chặt, và chỉ nhận key nằm trong danh sách token. Cấm `url(`, `;`, `}`, `expression` để chặn CSS injection. Áp màu bằng `document.documentElement.style.setProperty(key, value)`, **không** ghép chuỗi vào thẻ `<style>`.
+- UI Settings > Giao diện:
+  - Chọn theme (có thumbnail xem trước nhỏ).
+  - Trình chỉnh sửa: color picker cho từng token, thấy thay đổi ngay. Có nút "Đặt lại token" và "Đặt lại tất cả".
+  - Cảnh báo tương phản: tính contrast WCAG giữa `--text`/`--bg` và `--selection-text`/`--selection`. Nếu < 4.5:1 thì hiện cảnh báo vàng (không chặn lưu).
+  - Nút "Lưu thành theme mới", "Xuất JSON", "Nhập JSON", "Mở thư mục theme".
+  - Tùy chọn thêm: độ bo góc (`--radius` 0–12px), mật độ dòng (Compact 24px / Normal 28px / Comfortable 34px). Row height vẫn cố định trong mỗi chế độ để virtual list không phải đo DOM.
+- Áp theme trước frame đầu tiên (đọc settings sớm trong `main.ts`) để không bị chớp trắng khi mở app.
+- **Acceptance**: đổi `--accent` thì toàn UI đổi ngay, không cần reload; grep không còn màu hardcode trong `src/components`; theme JSON chứa `url(...)` hoặc key lạ bị từ chối và có báo lỗi rõ ràng; test cho validate màu, fallback `base` và tính contrast.
+
 ## 5. API commands (commands.rs)
 ```
 list_dir(path, requestId, channel) -> ()

@@ -187,6 +187,7 @@ pub fn read_clipboard_files_sync() -> Result<(Vec<String>, bool), AppError> {
     // SAFETY: Constant NUL-terminated UTF-16 format name.
     let fmt = unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) };
     if fmt != 0 {
+        // SAFETY: Clipboard is open within `_guard` and `fmt` is a registered clipboard format.
         if let Ok(eff_handle) = unsafe { GetClipboardData(fmt) } {
             let hglobal = HGLOBAL(eff_handle.0);
             // SAFETY: Clipboard owns `hglobal` while `_guard` stays alive.

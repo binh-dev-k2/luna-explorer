@@ -82,10 +82,10 @@ pub fn serve_preview_request(
         return (423, plain, None, b"Cloud placeholder".to_vec());
     }
     let ext = ext_lowercase(&clean);
-    let mime = classify_media(&ext)
-        .map(|(_, m)| m)
-        .unwrap_or("application/octet-stream")
-        .to_owned();
+    let Some((_, media_mime)) = classify_media(&ext) else {
+        return (403, plain, None, b"Unsupported preview media type".to_vec());
+    };
+    let mime = media_mime.to_owned();
     let total = meta.len();
 
     if let Some(range) = range_header {
@@ -115,11 +115,42 @@ pub fn serve_preview_request(
     }
 }
 
+/// Builds a sandboxed HTTP response for `luna-preview`, blocking non-media files with `403`.
+pub fn build_preview_response(
+    uri: &str,
+    range_header: Option<&str>,
+) -> Result<tauri::http::Response<Vec<u8>>, tauri::http::Error> {
+    let (status, mime, content_range, body) = serve_preview_request(uri, range_header);
+    let mut builder = tauri::http::Response::builder()
+        .status(status)
+        .header("Content-Type", mime)
+        .header("Content-Security-Policy", "sandbox")
+        .header("Accept-Ranges", "bytes")
+        .header("Cache-Control", "no-store")
+        .header("Access-Control-Allow-Origin", "*");
+    if let Some(cr) = content_range {
+        builder = builder.header("Content-Range", cr);
+    }
+    builder.body(body)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{parse_byte_range, percent_decode_utf8, serve_preview_request};
+    use super::{
+        build_preview_response, parse_byte_range, percent_decode_utf8, serve_preview_request,
+    };
     use std::fs;
+    use std::path::Path;
     use tempfile::tempdir;
+
+    fn preview_uri(path: &Path) -> String {
+        format!(
+            "http://luna-preview.localhost/?path={}",
+            path.to_string_lossy()
+                .replace('\\', "%5C")
+                .replace(':', "%3A")
+        )
+    }
 
     #[test]
     fn decodes_paths_and_serves_byte_ranges() {
@@ -133,16 +164,60 @@ mod tests {
         let dir = tempdir().unwrap();
         let vid = dir.path().join("clip.mp4");
         fs::write(&vid, b"0123456789").unwrap();
-        let uri = format!(
-            "http://luna-preview.localhost/?path={}",
-            vid.to_string_lossy()
-                .replace('\\', "%5C")
-                .replace(':', "%3A")
-        );
+        let uri = preview_uri(&vid);
         let (status, mime, cr, body) = serve_preview_request(&uri, Some("bytes=2-5"));
         assert_eq!(status, 206);
         assert_eq!(mime, "video/mp4");
         assert_eq!(cr.as_deref(), Some("bytes 2-5/10"));
         assert_eq!(body, b"2345");
+
+        let resp = build_preview_response(&uri, Some("bytes=2-5")).unwrap();
+        assert_eq!(resp.status().as_u16(), 206);
+        assert_eq!(
+            resp.headers()
+                .get("Content-Security-Policy")
+                .and_then(|v| v.to_str().ok()),
+            Some("sandbox")
+        );
+
+        let img = dir.path().join("pic.png");
+        fs::write(&img, b"\x89PNG\r\n\x1a\n").unwrap();
+        let img_resp = build_preview_response(&preview_uri(&img), None).unwrap();
+        assert_eq!(img_resp.status().as_u16(), 200);
+        assert_eq!(
+            img_resp
+                .headers()
+                .get("Content-Type")
+                .and_then(|v| v.to_str().ok()),
+            Some("image/png")
+        );
+        assert_eq!(
+            img_resp
+                .headers()
+                .get("Content-Security-Policy")
+                .and_then(|v| v.to_str().ok()),
+            Some("sandbox")
+        );
+    }
+
+    #[test]
+    fn rejects_non_media_files_with_403_and_sandbox_csp() {
+        let dir = tempdir().unwrap();
+        for name in ["secret.txt", "main.rs", "app.exe", "README"] {
+            let file = dir.path().join(name);
+            fs::write(&file, b"sensitive data").unwrap();
+            let resp = build_preview_response(&preview_uri(&file), None).unwrap();
+            assert_eq!(
+                resp.status().as_u16(),
+                403,
+                "expected 403 for non-media {name}"
+            );
+            assert_eq!(
+                resp.headers()
+                    .get("Content-Security-Policy")
+                    .and_then(|v| v.to_str().ok()),
+                Some("sandbox")
+            );
+        }
     }
 }

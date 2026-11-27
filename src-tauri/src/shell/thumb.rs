@@ -105,8 +105,8 @@ fn extract_thumbnail_sta(job: &ThumbJob) -> Option<String> {
         SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK
     };
     // SAFETY: Calling `SHCreateItemFromParsingName` on an initialized STA thread.
-    let factory: IShellItemImageFactory =
-        unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None) }.ok()?;
+    let raw_factory = unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None) };
+    let factory: IShellItemImageFactory = raw_factory.ok()?;
     let side = job.thumb_size as i32;
     // SAFETY: Requests shell thumbnail bitmap; `OwnedBitmapGuard` destroys it on drop.
     let hbm = unsafe { factory.GetImage(SIZE { cx: side, cy: side }, flags) }.ok()?;

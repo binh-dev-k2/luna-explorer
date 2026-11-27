@@ -274,3 +274,17 @@ pub enum PreviewData {
         reason: String,
     },
 }
+
+/// Single ranked search hit returned by the `search` command.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    pub name: String,
+    pub path: String,
+    pub parent_dir: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified: i64,
+    pub ext: String,
+    pub score: u32,
+}

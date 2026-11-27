@@ -15,7 +15,7 @@ use std::thread;
 use std::time::Duration;
 use tokio::sync::oneshot;
 use windows::core::Interface;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, POINT, WAIT_FAILED};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, POINT, WAIT_FAILED};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, INFINITE};
 use windows::Win32::UI::Shell::{
     IContextMenu, IContextMenu2, IContextMenu3, CMF_EXPLORE, CMF_NORMAL,
@@ -32,7 +32,7 @@ struct ActiveShellSession {
     _cm2: Option<IContextMenu2>,
     _cm3: Option<IContextMenu3>,
     _hmenu: PopupMenuGuard,
-    _helper: HelperWindowGuard,
+    helper: HelperWindowGuard,
 }
 
 struct WakeEvent(isize);
@@ -257,7 +257,7 @@ fn query_session(
     dir: &str,
     names: &[String],
 ) -> Result<(ActiveShellSession, Vec<ShellMenuItem>), AppError> {
-    let helper = create_helper_window(true)?;
+    let helper = create_helper_window(false)?;
     let clean_dir = strip_extended_prefix(dir);
     let cm = bind_shell_context_menu(&clean_dir, names, helper.hwnd())?;
     let hmenu = PopupMenuGuard::create()?;
@@ -284,7 +284,7 @@ fn query_session(
         _cm2: cm2,
         _cm3: cm3,
         _hmenu: hmenu,
-        _helper: helper,
+        helper,
     };
     Ok((session, items))
 }
@@ -301,11 +301,12 @@ fn invoke_session(session: Option<ActiveShellSession>, cmd_id: u32) -> Result<St
     let _ = unsafe { GetCursorPos(&raw mut pt) };
     invoke_shell_verb(
         &session.cm,
-        HWND::default(),
+        session.helper.hwnd(),
         (cmd_id - SHELL_CMD_FIRST) as usize,
         &session.dir,
         pt,
     )?;
+    pump_thread_messages();
     Ok(session.dir)
 }
 

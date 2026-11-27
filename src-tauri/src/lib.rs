@@ -21,18 +21,7 @@ pub fn run() -> Result<(), AppError> {
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned);
             tauri::async_runtime::spawn_blocking(move || {
-                let (status, mime, content_range, body) =
-                    fs::preview::serve_preview_request(&uri, range.as_deref());
-                let mut builder = tauri::http::Response::builder()
-                    .status(status)
-                    .header("Content-Type", mime)
-                    .header("Accept-Ranges", "bytes")
-                    .header("Cache-Control", "no-store")
-                    .header("Access-Control-Allow-Origin", "*");
-                if let Some(cr) = content_range {
-                    builder = builder.header("Content-Range", cr);
-                }
-                if let Ok(resp) = builder.body(body) {
+                if let Ok(resp) = fs::preview::build_preview_response(&uri, range.as_deref()) {
                     responder.respond(resp);
                 }
             });
@@ -42,6 +31,7 @@ pub fn run() -> Result<(), AppError> {
             commands::cancel_list,
             commands::dir_size,
             commands::cancel_dir_size,
+            commands::search,
             commands::list_drives,
             commands::list_quick_access,
             commands::get_icons,

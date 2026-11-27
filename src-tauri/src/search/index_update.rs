@@ -1,5 +1,5 @@
 use super::index::{
-    is_skipped, MftNode, MftVolumeIndex, EXTEND_FRN, MAX_TREE_DEPTH, NONE, ROOT_FRN,
+    is_skipped, unix_ms_to_sec, MftNode, MftVolumeIndex, EXTEND_FRN, MAX_TREE_DEPTH, NONE, ROOT_FRN,
 };
 use crate::search::mft::{ParsedMftRecord, FRN_MASK};
 use std::collections::HashSet;
@@ -192,6 +192,7 @@ impl MftVolumeIndex {
         node.in_tree = in_tree;
         node.own_size = if rec.is_dir { 0 } else { rec.size };
         node.own_allocated = if rec.is_dir { 0 } else { rec.allocated };
+        node.modified_sec = unix_ms_to_sec(rec.modified);
         let new_contrib = node.contrib();
         self.link_child(new_parent, idx);
         self.apply_contrib_up(new_parent, frn, new_contrib, true);

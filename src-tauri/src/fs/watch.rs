@@ -1,23 +1,22 @@
 use crate::error::AppError;
-use crate::fs::list::{decode_wide_cstr, normalize_extended_path, stat_entry, to_wide_z};
+use crate::fs::list::{normalize_extended_path, to_wide_z};
 use crate::fs::size_cache::canonical_cache_key;
-use crate::model::{DirChangeEvent, FileEntry};
+use crate::fs::watch_resync::{collect_records, flush_pending, resync_directory, PendingKind};
+pub use crate::fs::watch_resync::{diff_dir_snapshots, should_full_resync, snapshot_dir_entries};
+use crate::model::DirChangeEvent;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::ptr::read_unaligned;
-use std::slice;
 use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, GetLastError, ERROR_NOTIFY_ENUM_DIR, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, ReadDirectoryChangesW, FILE_ACTION_ADDED, FILE_ACTION_MODIFIED,
-    FILE_ACTION_REMOVED, FILE_ACTION_RENAMED_NEW_NAME, FILE_ACTION_RENAMED_OLD_NAME,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY,
-    FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
-    FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FILE_NOTIFY_INFORMATION,
+    CreateFileW, ReadDirectoryChangesW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED,
+    FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_DIR_NAME,
+    FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows::Win32::System::Threading::{
@@ -27,13 +26,6 @@ use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 const DEBOUNCE_MS: u32 = 100;
 const MAX_PENDING_BEFORE_FLUSH: usize = 512;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PendingKind {
-    Added,
-    Removed,
-    Modified,
-}
 
 struct OwnedHandle(HANDLE);
 
@@ -143,24 +135,29 @@ impl DirWatcher {
                 );
             })
             .map_err(|e| {
-                // SAFETY: Clean up handles if thread spawn failed.
-                let _ = unsafe { CloseHandle(dir_handle) };
-                let _ = unsafe { CloseHandle(stop_event) };
+                // SAFETY: Clean up owned handles if thread spawn failed.
+                unsafe {
+                    let _ = CloseHandle(dir_handle);
+                    let _ = CloseHandle(stop_event);
+                }
                 AppError::Internal(e.to_string())
             })?;
 
         match ready_rx.recv() {
             Ok(Ok(())) => {}
             Ok(Err(err)) => {
-                // SAFETY: Signal and close stop event cleanly if startup failed.
+                // SAFETY: Signals watcher stop event before joining startup thread.
                 let _ = unsafe { SetEvent(stop_event) };
                 let _ = thread.join();
+                // SAFETY: Worker thread has joined, so `stop_event` is no longer shared.
                 let _ = unsafe { CloseHandle(stop_event) };
                 return Err(err);
             }
             Err(_) => {
+                // SAFETY: Signals watcher stop event before joining failed startup thread.
                 let _ = unsafe { SetEvent(stop_event) };
                 let _ = thread.join();
+                // SAFETY: Worker thread has joined, so `stop_event` is no longer shared.
                 let _ = unsafe { CloseHandle(stop_event) };
                 return Err(AppError::Internal(
                     "Directory watcher failed to initialize".into(),
@@ -196,14 +193,14 @@ impl DirWatcher {
     }
 }
 
-fn issue_read(dir: HANDLE, buf: &mut [u8], ov: &mut OVERLAPPED) -> bool {
+fn issue_read(dir: HANDLE, buf: &mut [u8], ov: &mut OVERLAPPED) -> Result<(), u32> {
     let filter = FILE_NOTIFY_CHANGE_FILE_NAME
         | FILE_NOTIFY_CHANGE_DIR_NAME
         | FILE_NOTIFY_CHANGE_SIZE
         | FILE_NOTIFY_CHANGE_LAST_WRITE
         | FILE_NOTIFY_CHANGE_ATTRIBUTES;
     // SAFETY: `dir` stays open for the loop, `buf` outlives the I/O until drained, `ov.hEvent` is valid.
-    unsafe {
+    let res = unsafe {
         ReadDirectoryChangesW(
             dir,
             buf.as_mut_ptr().cast::<c_void>(),
@@ -214,88 +211,12 @@ fn issue_read(dir: HANDLE, buf: &mut [u8], ov: &mut OVERLAPPED) -> bool {
             Some(ov),
             None,
         )
-    }
-    .is_ok()
-}
-
-fn collect_records(buf: &[u8], bytes: usize, pending: &mut HashMap<String, PendingKind>) {
-    const NAME_FIELD_OFFSET: usize = std::mem::offset_of!(FILE_NOTIFY_INFORMATION, FileName);
-    let limit = bytes.min(buf.len());
-    let mut offset = 0usize;
-    while offset + size_of::<FILE_NOTIFY_INFORMATION>() <= limit {
-        // SAFETY: Bounds checked above; `read_unaligned` handles arbitrary record alignment.
-        let info =
-            unsafe { read_unaligned(buf.as_ptr().add(offset).cast::<FILE_NOTIFY_INFORMATION>()) };
-        let name_bytes = info.FileNameLength as usize;
-        let name_start = offset + NAME_FIELD_OFFSET;
-        let name_end = (name_start + name_bytes).min(limit);
-        let wchar_len = (name_end.saturating_sub(name_start)) / size_of::<u16>();
-        // SAFETY: Reads UTF-16 slice bounded cleanly inside `buf[..limit]`.
-        let name = if wchar_len > 0 {
-            let ptr = unsafe { buf.as_ptr().add(name_start).cast::<u16>() };
-            let raw_slice = unsafe { slice::from_raw_parts(ptr, wchar_len) };
-            decode_wide_cstr(raw_slice)
-        } else {
-            String::new()
-        };
-        if !name.is_empty() && !name.contains(['\\', '/']) {
-            let kind = match info.Action {
-                a if a == FILE_ACTION_ADDED || a == FILE_ACTION_RENAMED_NEW_NAME => {
-                    PendingKind::Added
-                }
-                a if a == FILE_ACTION_REMOVED || a == FILE_ACTION_RENAMED_OLD_NAME => {
-                    PendingKind::Removed
-                }
-                a if a == FILE_ACTION_MODIFIED => PendingKind::Modified,
-                _ => PendingKind::Modified,
-            };
-            pending
-                .entry(name)
-                .and_modify(|prev| {
-                    *prev = match (*prev, kind) {
-                        (_, PendingKind::Removed) => PendingKind::Removed,
-                        (PendingKind::Removed, PendingKind::Added) => PendingKind::Added,
-                        (PendingKind::Added, PendingKind::Modified) => PendingKind::Added,
-                        _ => kind,
-                    };
-                })
-                .or_insert(kind);
-        }
-        if info.NextEntryOffset == 0 {
-            break;
-        }
-        offset = offset.saturating_add(info.NextEntryOffset as usize);
-    }
-}
-
-fn flush_pending<F>(
-    pending: &mut HashMap<String, PendingKind>,
-    extended_dir: &str,
-    display_path: &str,
-    on_change: &F,
-) where
-    F: Fn(DirChangeEvent),
-{
-    if pending.is_empty() {
-        return;
-    }
-    let mut added: Vec<FileEntry> = Vec::new();
-    let mut removed: Vec<String> = Vec::new();
-    let mut modified: Vec<FileEntry> = Vec::new();
-    for (name, kind) in pending.drain() {
-        match (kind, stat_entry(extended_dir, &name)) {
-            (PendingKind::Added, Some(entry)) => added.push(entry),
-            (_, Some(entry)) => modified.push(entry),
-            (_, None) => removed.push(name),
-        }
-    }
-    if !added.is_empty() || !removed.is_empty() || !modified.is_empty() {
-        on_change(DirChangeEvent {
-            path: display_path.to_owned(),
-            added,
-            removed,
-            modified,
-        });
+    };
+    if res.is_ok() {
+        Ok(())
+    } else {
+        // SAFETY: Called immediately after `ReadDirectoryChangesW` returned an error.
+        Err(unsafe { GetLastError().0 })
     }
 }
 
@@ -319,14 +240,13 @@ fn run_watch_loop<F>(
     };
     let _io_event_guard = OwnedHandle(io_event_raw);
 
+    let mut known = snapshot_dir_entries(&extended_dir).unwrap_or_default();
     let mut buf = vec![0u8; 64 * 1024];
     let mut ov = OVERLAPPED {
         hEvent: io_event_raw,
         ..Default::default()
     };
-    if !issue_read(dir, &mut buf, &mut ov) {
-        // SAFETY: Called immediately after `ReadDirectoryChangesW` returned an error.
-        let code = unsafe { GetLastError().0 };
+    if let Err(code) = issue_read(dir, &mut buf, &mut ov) {
         let _ = ready_tx.send(Err(AppError::from_win32_code(code, &display_path)));
         return;
     }
@@ -355,26 +275,69 @@ fn run_watch_loop<F>(
         if wait == windows::Win32::Foundation::WAIT_EVENT(WAIT_OBJECT_0.0 + 1) {
             let mut bytes = 0u32;
             // SAFETY: `io_event_raw` signaled completion of the pending `ov`.
-            let ok = unsafe { GetOverlappedResult(dir, &raw const ov, &mut bytes, false) }.is_ok();
+            let res = unsafe { GetOverlappedResult(dir, &raw const ov, &mut bytes, false) };
+            let err_code = if res.is_err() {
+                // SAFETY: Called immediately after `GetOverlappedResult` returned an error.
+                unsafe { GetLastError().0 }
+            } else {
+                0
+            };
             // SAFETY: Resets manual-reset event before re-arming `ReadDirectoryChangesW`.
             let _ = unsafe { ResetEvent(io_event_raw) };
-            if !ok {
+            if should_full_resync(res.is_ok(), err_code, bytes) {
+                // Win32 ReadDirectoryChangesW signals notification buffer overflow either by
+                // returning 0 bytes transferred or failing with ERROR_NOTIFY_ENUM_DIR (1022).
+                // Re-enumerate the directory via FindFirstFileExW to emit an exact diff and keep watching.
+                pending.clear();
+                resync_directory(&extended_dir, &display_path, &mut known, &on_change);
+            } else if res.is_err() {
                 break;
+            } else {
+                collect_records(&buf, bytes as usize, &mut pending);
             }
-            collect_records(&buf, bytes as usize, &mut pending);
             ov = OVERLAPPED {
                 hEvent: io_event_raw,
                 ..Default::default()
             };
-            if !issue_read(dir, &mut buf, &mut ov) {
-                flush_pending(&mut pending, &extended_dir, &display_path, &on_change);
-                break;
+            if let Err(code) = issue_read(dir, &mut buf, &mut ov) {
+                if code == ERROR_NOTIFY_ENUM_DIR.0 {
+                    pending.clear();
+                    resync_directory(&extended_dir, &display_path, &mut known, &on_change);
+                    ov = OVERLAPPED {
+                        hEvent: io_event_raw,
+                        ..Default::default()
+                    };
+                    if issue_read(dir, &mut buf, &mut ov).is_err() {
+                        break;
+                    }
+                } else {
+                    flush_pending(
+                        &mut pending,
+                        &mut known,
+                        &extended_dir,
+                        &display_path,
+                        &on_change,
+                    );
+                    break;
+                }
             }
             if pending.len() >= MAX_PENDING_BEFORE_FLUSH {
-                flush_pending(&mut pending, &extended_dir, &display_path, &on_change);
+                flush_pending(
+                    &mut pending,
+                    &mut known,
+                    &extended_dir,
+                    &display_path,
+                    &on_change,
+                );
             }
         } else if wait == WAIT_TIMEOUT {
-            flush_pending(&mut pending, &extended_dir, &display_path, &on_change);
+            flush_pending(
+                &mut pending,
+                &mut known,
+                &extended_dir,
+                &display_path,
+                &on_change,
+            );
         } else {
             break;
         }

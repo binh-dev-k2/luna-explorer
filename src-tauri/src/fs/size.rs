@@ -77,10 +77,8 @@ pub(super) fn validate_root_dir(extended_dir: &str, display_path: &str) -> Resul
     let attrs = unsafe { GetFileAttributesW(PCWSTR(wide.as_ptr())) };
     if attrs == INVALID_FILE_ATTRIBUTES {
         // SAFETY: Called immediately after `GetFileAttributesW` returned `INVALID_FILE_ATTRIBUTES`.
-        return Err(AppError::from_win32_code(
-            unsafe { GetLastError().0 },
-            display_path,
-        ));
+        let code = unsafe { GetLastError().0 };
+        return Err(AppError::from_win32_code(code, display_path));
     }
     if (attrs & FILE_ATTRIBUTE_DIRECTORY.0) == 0 {
         return Err(AppError::NotADirectory(display_path.to_owned()));
@@ -100,6 +98,15 @@ impl SizeEngine {
     /// Creates a new `SizeEngine` with default MFT manager and 250k-entry RAM cache.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates a `SizeEngine` sharing an existing `MftManager` instance across subsystems.
+    pub fn with_mft(mft: Arc<MftManager>) -> Self {
+        Self {
+            mft,
+            cache: Arc::new(Mutex::new(DirSizeCache::default())),
+            scan_gate: Arc::new(tokio::sync::Mutex::new(())),
+        }
     }
 
     /// Returns the number of directory entries currently stored in RAM cache.

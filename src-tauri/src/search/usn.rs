@@ -250,6 +250,31 @@ impl MftManager {
         }
     }
 
+    /// Runs `query_fn` against a ready `$MFT` volume index for `drive`, returning `None` to trigger fallback.
+    pub fn search_volume<T>(
+        &self,
+        drive: char,
+        cancel: &CancelToken,
+        query_fn: impl FnOnce(&MftVolumeIndex) -> T,
+    ) -> Option<T> {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let drive = drive.to_ascii_uppercase();
+        let slot = Arc::clone(
+            lock_m(&self.drives)
+                .entry(drive)
+                .or_insert_with(|| Arc::new(DriveSlot::default())),
+        );
+        match self.ensure_ready(&slot, drive, cancel) {
+            DriveStatus::Ready if !cancel.is_cancelled() => {
+                let guard = slot.index.read().unwrap_or_else(|p| p.into_inner());
+                guard.as_ref().map(query_fn)
+            }
+            _ => None,
+        }
+    }
+
     /// Immediately drains pending USN changes for every drive referenced by `paths`.
     pub fn notify_paths_changed(&self, paths: &[String]) {
         let drives: HashSet<char> = paths.iter().filter_map(|p| parse_drive(p, false)).collect();

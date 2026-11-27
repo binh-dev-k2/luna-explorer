@@ -214,6 +214,7 @@ export function handleExplorerShortcut(
     onNextTab?: () => void;
     onPrevTab?: () => void;
     onTogglePreview?: () => void;
+    onToggleSearch?: () => void;
   },
 ): void {
   const target = event.target as HTMLElement | null;
@@ -228,7 +229,10 @@ export function handleExplorerShortcut(
   }
   if (inInput || event.defaultPrevented) return;
 
-  if (accel && !event.shiftKey && !event.altKey && lower === 't' && actions.onNewTab) {
+  if (accel && !event.shiftKey && !event.altKey && lower === 'f' && actions.onToggleSearch) {
+    event.preventDefault();
+    actions.onToggleSearch();
+  } else if (accel && !event.shiftKey && !event.altKey && lower === 't' && actions.onNewTab) {
     event.preventDefault();
     actions.onNewTab();
   } else if (accel && !event.shiftKey && !event.altKey && lower === 'w' && actions.onCloseTab) {

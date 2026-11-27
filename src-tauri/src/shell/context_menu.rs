@@ -13,7 +13,7 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 use windows::core::{Interface, PCSTR, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Shell::{
     IContextMenu, CMF_EXPLORE, CMF_NORMAL, CMIC_MASK_PTINVOKE, CMINVOKECOMMANDINFO,
     CMINVOKECOMMANDINFOEX, SEE_MASK_UNICODE,
@@ -112,8 +112,21 @@ pub(crate) fn invoke_shell_verb(
         ..Default::default()
     };
     // SAFETY: `CMINVOKECOMMANDINFOEX` starts with a matching `CMINVOKECOMMANDINFO` layout and `cbSize`.
-    unsafe { cm.InvokeCommand((&raw const cmi).cast::<CMINVOKECOMMANDINFO>()) }
-        .map_err(|e| AppError::from_win32_code(e.code().0 as u32, clean_dir))
+    match unsafe { cm.InvokeCommand((&raw const cmi).cast::<CMINVOKECOMMANDINFO>()) } {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let raw = e.code().0 as u32;
+            let win32 = if (raw & 0xFFFF_0000) == 0x8007_0000 {
+                raw & 0xFFFF
+            } else {
+                raw
+            };
+            if win32 == ERROR_CANCELLED.0 {
+                return Ok(());
+            }
+            Err(AppError::from_win32_code(raw, clean_dir))
+        }
+    }
 }
 
 struct MenuRequest {
@@ -264,7 +277,7 @@ fn run_context_menu_sta(
         id if id >= SHELL_CMD_FIRST as usize => {
             invoke_shell_verb(
                 &cm,
-                HWND::default(),
+                helper.hwnd(),
                 id - SHELL_CMD_FIRST as usize,
                 &clean_dir,
                 pt,

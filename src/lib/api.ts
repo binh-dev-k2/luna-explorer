@@ -62,6 +62,17 @@ export interface QuickAccessItem {
   kind: string;
 }
 
+export interface SearchHit {
+  name: string;
+  path: string;
+  parentDir: string;
+  isDir: boolean;
+  size: number;
+  modified: number;
+  ext: string;
+  score: number;
+}
+
 export interface DirChangeEvent {
   path: string;
   added: FileEntry[];
@@ -314,6 +325,11 @@ export async function getSession(): Promise<AppSession> {
 /** Persists workspace tab session to `%APPDATA%/luna/session.json`. */
 export async function setSession(session: AppSession): Promise<void> {
   return invoke('set_session', { session });
+}
+
+/** Searches files and folders via `$MFT` (if ready) or parallel recursive Win32 scan. */
+export async function searchFiles(query: string, scope?: string): Promise<SearchHit[]> {
+  return invoke<SearchHit[]>('search', { query, scope: scope ?? null });
 }
 
 export async function showContextMenu(
