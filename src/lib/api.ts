@@ -346,6 +346,34 @@ export async function searchFiles(
   });
 }
 
+export interface DefaultExplorerStatus {
+  enabled: boolean;
+  debugBlocked: boolean;
+  stalePathDetected: boolean;
+  registeredCommand: string | null;
+  currentExe: string;
+}
+
+/** Checks HKCU Directory & Drive default-explorer registration status. */
+export async function getDefaultExplorerStatus(): Promise<DefaultExplorerStatus> {
+  return invoke<DefaultExplorerStatus>('get_default_explorer_status');
+}
+
+/** Registers (release only) or reverts Luna Explorer by restoring backed-up HKCU values. */
+export async function setDefaultExplorer(enabled: boolean): Promise<DefaultExplorerStatus> {
+  return invoke<DefaultExplorerStatus>('set_default_explorer', { enabled });
+}
+
+/** Takes the optional folder path passed on cold launch, clearing it once consumed. */
+export async function takeInitialOpenPath(): Promise<string | null> {
+  return invoke<string | null>('take_initial_open_path');
+}
+
+/** Subscribes to folder paths forwarded by secondary app instances. */
+export async function onOpenFolderTab(cb: (dir: string) => void): Promise<() => void> {
+  return listen<string>('open-folder-tab', (event) => cb(event.payload));
+}
+
 export async function showContextMenu(
   dir: string,
   names: string[],

@@ -47,6 +47,21 @@ describe('createTabManager', () => {
     expect(manager.tabs).toHaveLength(3);
     expect(explorer.path).toBe('E:\\Docs');
 
+    manager.moveTab(manager.tabs[0].id, 2);
+    expect(manager.tabs.map((t) => t.snapshot.path)).toEqual([
+      'D:\\Projects',
+      'E:\\Docs',
+      'C:\\Windows',
+    ]);
+    expect(explorer.path).toBe('E:\\Docs');
+
+    manager.moveTab(manager.tabs[2].id, 0);
+    expect(manager.tabs.map((t) => t.snapshot.path)).toEqual([
+      'C:\\Windows',
+      'D:\\Projects',
+      'E:\\Docs',
+    ]);
+
     manager.closeTab(manager.activeTabId);
     expect(manager.tabs).toHaveLength(2);
 

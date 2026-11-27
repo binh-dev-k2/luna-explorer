@@ -1,4 +1,5 @@
 pub mod commands;
+mod commands_tokens;
 pub mod error;
 pub mod fs;
 pub mod model;
@@ -8,10 +9,39 @@ pub mod shell;
 
 use commands::AppState;
 use error::AppError;
+use shell::launch_args::{classify_launch_args, forward_to_explorer, LaunchAction};
+use tauri::{Emitter, Manager};
 
 /// Configures and runs the Tauri v2 application.
 pub fn run() -> Result<(), AppError> {
+    let _ = shell::default_explorer::sync_default_explorer_exe_path();
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            match classify_launch_args(&argv) {
+                LaunchAction::ForwardToExplorer(target) => {
+                    let _ = forward_to_explorer(&target);
+                    return;
+                }
+                LaunchAction::OpenDir(dir) => {
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.unminimize();
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                    }
+                    let _ = app.emit("open-folder-tab", dir);
+                    return;
+                }
+                LaunchAction::CleanupDefaultExplorer | LaunchAction::EnableDefaultExplorer => {
+                    return;
+                }
+                LaunchAction::None => {}
+            }
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        }))
         .manage(AppState::default())
         .register_asynchronous_uri_scheme_protocol("luna-preview", |_ctx, req, responder| {
             let uri = req.uri().to_string();
@@ -43,6 +73,9 @@ pub fn run() -> Result<(), AppError> {
             commands::set_settings,
             commands::get_session,
             commands::set_session,
+            commands::get_default_explorer_status,
+            commands::set_default_explorer,
+            commands::take_initial_open_path,
             commands::open_path,
             commands::file_op,
             commands::clipboard_copy,

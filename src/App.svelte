@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { listDrives, openPath, type DriveInfo, type FileEntry } from './lib/api';
+  import { onMount, type Component } from 'svelte';
+  import { listDrives, openPath, takeInitialOpenPath, type DriveInfo, type FileEntry } from './lib/api';
   import { createI18nStore } from './lib/i18n/index.svelte';
   import { createAutoResort } from './lib/stores/autoSort';
   import { createColumnsStore } from './lib/stores/columns.svelte';
@@ -20,11 +20,9 @@
   import AddressBar from './components/AddressBar.svelte';
   import ConfirmDialog from './components/ConfirmDialog.svelte';
   import ContextMenu from './components/ContextMenu.svelte';
+  import CreateItemDialog from './components/CreateItemDialog.svelte';
   import FileGrid from './components/FileGrid.svelte';
   import FileList from './components/FileList.svelte';
-  import CreateItemDialog from './components/CreateItemDialog.svelte';
-  import PreviewPane from './components/PreviewPane.svelte';
-  import SearchPanel from './components/SearchPanel.svelte';
   import Sidebar from './components/Sidebar.svelte';
   import TabBar from './components/TabBar.svelte';
   import TitleBar from './components/TitleBar.svelte';
@@ -48,6 +46,8 @@
   let rawDrivesError = $state<unknown>(null);
   let rawOpError = $state<unknown>(null);
   let addressBar: AddressBar | undefined = $state();
+  let PreviewPaneComp = $state.raw<Component<any> | null>(null);
+  let SearchPanelComp = $state.raw<Component<any> | null>(null);
 
   async function runOp(task: () => Promise<void>) { rawOpError = null; try { await task(); } catch (err) { rawOpError = err; } }
   const actions = createFileActions({ explorer, selection, sizes, runOp });
@@ -76,6 +76,8 @@
     explorer, sizes, selection, settings, tabManager, autoResort,
     getRenamingIndex: () => actions.renamingIndex, cancelRename: () => actions.cancelRename(),
   });
+  $effect(() => { if (settings.previewOpen && !PreviewPaneComp) void import('./components/PreviewPane.svelte').then((m) => (PreviewPaneComp = m.default)); });
+  $effect(() => { if (search.open && !SearchPanelComp) void import('./components/SearchPanel.svelte').then((m) => (SearchPanelComp = m.default)); });
 
   async function loadDrives(navigateInitial: boolean) {
     drivesLoading = true; rawDrivesError = null;
@@ -89,9 +91,13 @@
 
   onMount(() => {
     void settings.load(); void pins.loadQuickAccess();
-    void tabManager.initFromSession().then((restored) => loadDrives(!restored));
+    void Promise.all([tabManager.initFromSession(), takeInitialOpenPath().catch(() => null)]).then(([restored, initDir]) => {
+      if (initDir) void (restored ? tabManager.openTab(initDir) : explorer.navigate(initDir));
+      return loadDrives(!restored && !initDir);
+    });
     return bindWorkspaceListeners({
       explorer, sizes, onDragging: (over) => actions.setDraggingOver(over), onDropFiles: (paths) => actions.dropFilesIntoCurrent(paths),
+      onOpenFolderTab: (dir) => void tabManager.openTab(dir),
       onDispose: () => { autoResort.cancel(); icons.dispose(); thumbnails.dispose(); settings.dispose(); tabManager.dispose(); search.dispose(); },
     });
   });
@@ -108,7 +114,7 @@
 <div class="app-shell">
   <TitleBar currentPath={explorer.path} {i18n} {theme} />
   <TabBar tabs={tabManager.tabs} activeTabId={tabManager.activeTabId} quickAccess={pins.quickAccess} {i18n}
-    onSelect={(id) => tabManager.selectTab(id)} onClose={(id) => tabManager.closeTab(id)} onNewTab={() => tabManager.openTab()} />
+    onSelect={(id) => tabManager.selectTab(id)} onClose={(id) => tabManager.closeTab(id)} onNewTab={() => tabManager.openTab()} onReorder={(fromId, toIdx) => tabManager.moveTab(fromId, toIdx)} />
   <AddressBar bind:this={addressBar} path={explorer.path} {i18n} loading={explorer.status === 'loading' || explorer.refreshing}
     {columns} {settings} viewMode={settings.viewMode} previewOpen={settings.previewOpen}
     canGoBack={explorer.canGoBack} canGoForward={explorer.canGoForward} canGoUp={explorer.canGoUp}
@@ -116,9 +122,7 @@
     onNavigate={(t) => explorer.navigate(t)} onToggleSearch={() => search.togglePanel(explorer.path)} onNewFile={() => actions.openNewFile()} onNewFolder={() => actions.openNewFolder()}
     onCycleViewMode={() => settings.cycleViewMode()} onTogglePreview={() => settings.togglePreview()} />
   <div class="workspace" class:sidebar-closed={!pins.sidebarOpen} class:preview-open={settings.previewOpen}>
-    {#if pins.sidebarOpen}
-      <button type="button" class="sidebar-scrim" aria-label={i18n.t('toggleSidebar')} onclick={() => pins.setSidebarOpen(false)}></button>
-    {/if}
+    {#if pins.sidebarOpen}<button type="button" class="sidebar-scrim" aria-label={i18n.t('toggleSidebar')} onclick={() => pins.setSidebarOpen(false)}></button>{/if}
     <Sidebar {drives} {drivesLoading} {drivesError} quickAccess={pins.quickAccess} quickLoading={pins.quickLoading} {quickError}
       pinned={pins.pinned} currentPath={explorer.path} open={pins.sidebarOpen} {i18n}
       onSelectPath={(t) => explorer.navigate(t)} onToggleSidebar={() => pins.toggleSidebar()} onUnpin={(p) => pins.unpin(p)}
@@ -127,13 +131,10 @@
       <h1 class="visually-hidden">{i18n.t('appTitle')}</h1>
       {#if opError}<div class="op-error-banner" role="alert"><span>{opError}</span><button type="button" class="banner-close" aria-label={i18n.t('closeNotice')} onclick={() => (rawOpError = null)}>✕</button></div>{/if}
       {#if settings.viewMode === 'details'}
-        <FileList {...viewProps} sortKey={explorer.sortKey} sortDir={explorer.sortDir} {columns} {sizes}
-          onSort={(k) => explorer.setSort(k, sizes.snapshot())} onOpenColumnPicker={() => addressBar?.toggleColumnPicker()} />
-      {:else}
-        <FileGrid {...viewProps} thumbSize={settings.viewMode === 'grid192' ? 192 : 96} {thumbnails} />
-      {/if}
+        <FileList {...viewProps} sortKey={explorer.sortKey} sortDir={explorer.sortDir} {columns} {sizes} onSort={(k) => explorer.setSort(k, sizes.snapshot())} onOpenColumnPicker={() => addressBar?.toggleColumnPicker()} />
+      {:else}<FileGrid {...viewProps} thumbSize={settings.viewMode === 'grid192' ? 192 : 96} {thumbnails} />{/if}
     </main>
-    {#if settings.previewOpen}<PreviewPane path={explorer.path} entry={previewEntry} {i18n} onOpenExternal={(e) => actions.openEntry(e)} />{/if}
+    {#if settings.previewOpen && PreviewPaneComp}<PreviewPaneComp path={explorer.path} entry={previewEntry} {i18n} onOpenExternal={(e: FileEntry) => actions.openEntry(e)} />{/if}
   </div>
   <footer class="status-bar">
     <span class="status-main">{i18n.t('summaryItems', { count: explorer.loadedCount })}{selection.count > 0 ? ` · ${i18n.t('summarySelected', { count: selection.count })}` : ''}{sizes.scanning ? ` · ${i18n.t('scanning')}` : ''}</span>
@@ -141,6 +142,6 @@
   </footer>
   <ConfirmDialog open={actions.pendingPermanentPaths.length > 0} title={i18n.t('confirmDeleteTitle')} message={i18n.t('confirmDeleteMessage', { count: actions.pendingPermanentPaths.length })} cancelText={i18n.t('cancel')} confirmText={i18n.t('deleteForever')} onConfirm={() => actions.executeDelete(actions.pendingPermanentPaths, true)} onCancel={() => actions.cancelDelete()} />
   <CreateItemDialog mode={actions.createDialogMode} existingNames={explorer.entries.map((e) => e.name)} {i18n} onConfirm={(n) => actions.createItem(n)} onCancel={() => actions.cancelCreate()} />
-  <SearchPanel {search} currentPath={explorer.path} {i18n} onOpenHit={(h) => (h.isDir ? void explorer.navigate(h.path) : void runOp(() => openPath(h.path)))} onRevealDir={(d) => void explorer.navigate(d)} />
+  {#if SearchPanelComp}<SearchPanelComp {search} currentPath={explorer.path} {i18n} onOpenHit={(h: { isDir: boolean; path: string }) => (h.isDir ? void explorer.navigate(h.path) : void runOp(() => openPath(h.path)))} onRevealDir={(d: string) => void explorer.navigate(d)} />{/if}
   <ContextMenu menu={actions.contextMenu} shellItems={actions.shellItems} shellLoading={actions.shellLoading} shellError={actions.shellError} {i18n} onAction={(id) => actions.runContextAction(id, { pins, i18n, onOpenInNewTab: (t) => tabManager.openTab(t) })} onRequestShellAddons={() => actions.requestShellAddons()} onShellAction={(id) => actions.runShellAction(id)} onClose={() => actions.closeContextMenu()} />
 </div>

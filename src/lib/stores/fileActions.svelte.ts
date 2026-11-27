@@ -5,6 +5,7 @@ import {
   copyText,
   fileOp,
   onDirChanged,
+  onOpenFolderTab,
   openPath,
   openProperties,
   openTerminal,
@@ -333,11 +334,13 @@ export function bindWorkspaceListeners(opts: {
   sizes: SizeStore;
   onDragging: (over: boolean) => void;
   onDropFiles: (paths: string[]) => void;
+  onOpenFolderTab?: (dir: string) => void;
   onDispose: () => void;
 }): () => void {
   let disposed = false;
   let unlistenWatch: (() => void) | undefined;
   let unlistenDrag: (() => void) | undefined;
+  let unlistenOpenTab: (() => void) | undefined;
   const onUnload = () => {
     void opts.sizes.stop();
     void unwatchDir();
@@ -352,6 +355,13 @@ export function bindWorkspaceListeners(opts: {
     .then((fn) => (disposed ? fn() : (unlistenWatch = fn)))
     .catch(() => {});
 
+  if (opts.onOpenFolderTab) {
+    const handler = opts.onOpenFolderTab;
+    void onOpenFolderTab((dir) => handler(dir))
+      .then((fn) => (disposed ? fn() : (unlistenOpenTab = fn)))
+      .catch(() => {});
+  }
+
   void getCurrentWindow()
     .onDragDropEvent((ev) => {
       if (ev.payload.type === 'enter' || ev.payload.type === 'over') opts.onDragging(true);
@@ -365,6 +375,7 @@ export function bindWorkspaceListeners(opts: {
     disposed = true;
     unlistenWatch?.();
     unlistenDrag?.();
+    unlistenOpenTab?.();
     window.removeEventListener('beforeunload', onUnload);
     opts.onDispose();
     void opts.sizes.stop();

@@ -131,6 +131,17 @@ export function createTabManager(
       persistSession();
     },
     selectTab: switchTo,
+    /** Reorders `fromId` tab to `toIndex`, preserving `activeTabId` and persisting session order. */
+    moveTab(fromId: string, toIndex: number) {
+      const fromIdx = tabs.findIndex((t) => t.id === fromId);
+      const target = Math.max(0, Math.min(toIndex, tabs.length - 1));
+      if (fromIdx < 0 || fromIdx === target) return;
+      const next = [...tabs];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(target, 0, moved);
+      tabs = next;
+      persistSession();
+    },
     nextTab() {
       if (tabs.length <= 1) return;
       const idx = tabs.findIndex((t) => t.id === activeTabId);

@@ -1,7 +1,10 @@
 pub mod clipboard;
 pub mod context_menu;
 mod context_menu_win;
+pub mod default_explorer;
+mod default_explorer_reg;
 pub mod icon;
+pub mod launch_args;
 pub mod open;
 pub mod shell_menu;
 mod shell_menu_parse;

@@ -1,11 +1,11 @@
+use crate::commands_tokens::{cancel_token, register_token, ActiveTokenGuard, TokenMap};
 use crate::error::AppError;
 use crate::fs;
 use crate::fs::size::SizeEngine;
 use crate::fs::watch::DirWatcher;
 use crate::model::{
-    AppSession, AppSettings, CancelToken, ContextMenuLabels, ContextMenuResult, DirBatch,
-    DirSizeBatch, DriveInfo, FileOpKind, PreviewData, QuickAccessItem, SearchResponse,
-    ShellMenuResponse,
+    AppSession, AppSettings, ContextMenuLabels, ContextMenuResult, DirBatch, DirSizeBatch,
+    DriveInfo, FileOpKind, PreviewData, QuickAccessItem, SearchResponse, ShellMenuResponse,
 };
 use crate::search::usn::MftManager;
 use crate::settings;
@@ -15,12 +15,10 @@ use crate::shell::shell_menu::ShellMenuManager;
 use crate::shell::sta::StaRunner;
 use crate::shell::thumb::ThumbEngine;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use tauri::ipc::Channel;
 use tauri::{Emitter, Manager, State};
-
-type TokenMap = Mutex<HashMap<u64, (u64, CancelToken)>>;
 
 /// Shared application state tracking active requests, COM STA workers, icon cache, size engine, and watcher.
 pub struct AppState {
@@ -35,11 +33,13 @@ pub struct AppState {
     mft: Arc<MftManager>,
     size_engine: SizeEngine,
     watcher: DirWatcher,
+    initial_open_path: Mutex<Option<String>>,
 }
 
 impl Default for AppState {
     fn default() -> Self {
         let mft = Arc::new(MftManager::new());
+        let initial = shell::launch_args::extract_launch_dir_from_args(std::env::args());
         Self {
             next_gen: AtomicU64::new(0),
             active_lists: Mutex::new(HashMap::new()),
@@ -52,42 +52,8 @@ impl Default for AppState {
             size_engine: SizeEngine::with_mft(Arc::clone(&mft)),
             mft,
             watcher: DirWatcher::default(),
+            initial_open_path: Mutex::new(initial),
         }
-    }
-}
-
-fn register_token(map: &TokenMap, next_gen: &AtomicU64, request_id: u64) -> (u64, CancelToken) {
-    let token = CancelToken::new();
-    let gen = next_gen.fetch_add(1, Ordering::Relaxed) + 1;
-    let mut guard = map.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    for (_, existing) in guard.values() {
-        existing.cancel();
-    }
-    guard.insert(gen, (request_id, token.clone()));
-    (gen, token)
-}
-
-fn cancel_token(map: &TokenMap, request_id: u64) {
-    let guard = map.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    for (req_id, token) in guard.values() {
-        if *req_id == request_id {
-            token.cancel();
-        }
-    }
-}
-
-fn remove_token(map: &TokenMap, gen: u64) {
-    let _ = map.lock().unwrap_or_else(|p| p.into_inner()).remove(&gen);
-}
-
-struct ActiveTokenGuard<'a> {
-    map: &'a TokenMap,
-    gen: u64,
-}
-
-impl Drop for ActiveTokenGuard<'_> {
-    fn drop(&mut self) {
-        remove_token(self.map, self.gen);
     }
 }
 
@@ -364,20 +330,26 @@ pub async fn show_context_menu(
     Ok(res)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Returns HKCU `Directory` & `Drive` default-explorer registration status for this executable.
+#[tauri::command]
+pub fn get_default_explorer_status() -> shell::default_explorer::DefaultExplorerStatus {
+    shell::default_explorer::get_default_explorer_status()
+}
 
-    #[test]
-    fn old_guard_drop_does_not_remove_reused_request_id_token() {
-        let (map, next_gen) = (Mutex::new(HashMap::new()), AtomicU64::new(0));
-        let (g1, t1) = register_token(&map, &next_gen, 1);
-        let guard1 = ActiveTokenGuard { map: &map, gen: g1 };
-        let (g2, t2) = register_token(&map, &next_gen, 1);
-        let _guard2 = ActiveTokenGuard { map: &map, gen: g2 };
-        assert!(t1.is_cancelled() && !t2.is_cancelled());
-        drop(guard1);
-        cancel_token(&map, 1);
-        assert!(t2.is_cancelled());
-    }
+/// Registers (release only) or restores previous HKCU `Directory` & `Drive` handlers.
+#[tauri::command]
+pub fn set_default_explorer(
+    enabled: bool,
+) -> Result<shell::default_explorer::DefaultExplorerStatus, AppError> {
+    shell::default_explorer::set_default_explorer(enabled)
+}
+
+/// Returns and clears any initial directory path passed when launching Luna Explorer.
+#[tauri::command]
+pub fn take_initial_open_path(state: State<'_, AppState>) -> Option<String> {
+    state
+        .initial_open_path
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take()
 }

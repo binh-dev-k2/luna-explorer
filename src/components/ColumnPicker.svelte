@@ -2,6 +2,7 @@
   import type { createI18nStore } from '../lib/i18n/index.svelte';
   import type { ColumnsStore } from '../lib/stores/columns.svelte';
   import type { SettingsStore } from '../lib/stores/settings.svelte';
+  import DefaultExplorerControl from './DefaultExplorerControl.svelte';
 
   type I18nStore = ReturnType<typeof createI18nStore>;
 
@@ -62,6 +63,8 @@
       </label>
     </div>
   {/if}
+  <hr class="col-picker-sep" />
+  <DefaultExplorerControl {i18n} />
   <hr class="col-picker-sep" />
   <button type="button" class="col-picker-reset" onclick={() => columns.reset()}>
     {i18n.t('columnsReset')}

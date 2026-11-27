@@ -1,7 +1,30 @@
-import { describe, expect, it } from 'vitest';
-import { extractErrorMessage, parseAppError } from './api';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@tauri-apps/api/core', () => ({
+  Channel: vi.fn(),
+  invoke: vi.fn(),
+}));
+
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: vi.fn(),
+}));
+
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import {
+  extractErrorMessage,
+  getDefaultExplorerStatus,
+  onOpenFolderTab,
+  parseAppError,
+  setDefaultExplorer,
+  takeInitialOpenPath,
+} from './api';
 
 describe('parseAppError and extractErrorMessage', () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
   it('parses string errors with UNKNOWN code', () => {
     expect(parseAppError('Permission denied')).toEqual({
       code: 'UNKNOWN',
@@ -31,5 +54,37 @@ describe('parseAppError and extractErrorMessage', () => {
     const parsedEmptyMsg = parseAppError({ code: 'TIMEOUT', message: '' });
     expect(parsedEmptyMsg.code).toBe('TIMEOUT');
     expect(parsedEmptyMsg.message).toBe(extractErrorMessage({}));
+  });
+
+  it('invokes Phase 7 default-explorer status, toggle, launch-path, and single-instance APIs', async () => {
+    const statusOff = {
+      enabled: false,
+      debugBlocked: false,
+      stalePathDetected: false,
+      registeredCommand: null,
+      currentExe: 'C:\\Apps\\luna-explorer.exe',
+    };
+    const statusOn = { ...statusOff, enabled: true, registeredCommand: '"C:\\Apps\\luna-explorer.exe" "%1"' };
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(statusOff)
+      .mockResolvedValueOnce(statusOn)
+      .mockResolvedValueOnce('D:\\Work');
+    vi.mocked(listen).mockResolvedValueOnce(() => {});
+
+    expect(await getDefaultExplorerStatus()).toEqual(statusOff);
+    expect(await setDefaultExplorer(true)).toEqual(statusOn);
+    expect(await takeInitialOpenPath()).toBe('D:\\Work');
+
+    expect(invoke).toHaveBeenNthCalledWith(1, 'get_default_explorer_status');
+    expect(invoke).toHaveBeenNthCalledWith(2, 'set_default_explorer', { enabled: true });
+    expect(invoke).toHaveBeenNthCalledWith(3, 'take_initial_open_path');
+
+    const cb = vi.fn();
+    await onOpenFolderTab(cb);
+    expect(listen).toHaveBeenCalledTimes(1);
+    const [eventName, handler] = vi.mocked(listen).mock.calls[0];
+    expect(eventName).toBe('open-folder-tab');
+    (handler as (ev: { payload: string }) => void)({ payload: 'C:\\Users' });
+    expect(cb).toHaveBeenCalledWith('C:\\Users');
   });
 });
