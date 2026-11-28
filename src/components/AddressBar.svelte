@@ -4,6 +4,7 @@
   import type { createI18nStore } from '../lib/i18n/index.svelte';
   import type { ColumnsStore } from '../lib/stores/columns.svelte';
   import type { SettingsStore } from '../lib/stores/settings.svelte';
+  import { compactBreadcrumbs, createLabelMeasurer } from '../lib/utils/breadcrumbs';
   import { splitBreadcrumbs } from '../lib/utils/format';
   import ColumnPicker from './ColumnPicker.svelte';
 
@@ -34,15 +35,45 @@
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
   let inputEl: HTMLInputElement | undefined = $state();
   let colPicker: ColumnPicker | undefined = $state();
+  let crumbsEl: HTMLElement | undefined = $state();
+  let overflowEl: HTMLDivElement | undefined = $state();
+  let crumbsWidth = $state(0);
+  const measurer = createLabelMeasurer();
   const crumbs = $derived(splitBreadcrumbs(path));
+  const compact = $derived(compactBreadcrumbs(crumbs, crumbsWidth, { measureLabel: measurer.measure }));
+
+  function hideOverflow() {
+    if (overflowEl?.matches?.(':popover-open') && typeof overflowEl.hidePopover === 'function') {
+      overflowEl.hidePopover();
+    }
+  }
+
+  $effect(() => {
+    const el = crumbsEl;
+    if (!el) return;
+    const sample = el.querySelector('.crumb-btn');
+    if (sample) measurer.setFont(getComputedStyle(sample).font);
+    const sync = () => (crumbsWidth = el.clientWidth);
+    sync();
+    const obs = new ResizeObserver(sync);
+    obs.observe(el);
+    return () => obs.disconnect();
+  });
+  $effect(() => { void path; if (compact.hidden.length === 0) hideOverflow(); else hideOverflow(); });
 
   onDestroy(() => { if (copiedTimer !== undefined) clearTimeout(copiedTimer); });
   export function toggleColumnPicker() { colPicker?.toggle(); }
 
   export function focusEdit() {
+    hideOverflow();
     draft = path;
     editing = true;
     queueMicrotask(() => { inputEl?.focus(); inputEl?.select(); });
+  }
+
+  function pickHiddenCrumb(target: string) {
+    hideOverflow();
+    onNavigate(target);
   }
 
   async function handleCopyPath() {
@@ -96,12 +127,33 @@
       </form>
     {:else}
       <div class="breadcrumb-box">
-        <nav aria-label={i18n.t('currentPathAria')} class="crumbs">
-          {#each crumbs as crumb, idx (crumb.path)}
-            {#if idx > 0}<span class="sep" aria-hidden="true">›</span>{/if}
-            <button type="button" class="crumb-btn" onclick={() => onNavigate(crumb.path)}>{crumb.label}</button>
+        <nav bind:this={crumbsEl} aria-label={i18n.t('currentPathAria')} class="crumbs">
+          {#if compact.root}
+            <button type="button" class="crumb-btn" class:crumb-current={compact.tail.length === 0}
+              title={compact.root.path} onclick={() => onNavigate(compact.root!.path)}>{compact.root.label}</button>
+          {/if}
+          {#if compact.hidden.length > 0}
+            {#if compact.root}<span class="sep" aria-hidden="true">›</span>{/if}
+            <button type="button" class="crumb-btn crumb-ellipsis" popovertarget="luna-crumb-overflow"
+              aria-label={i18n.t('breadcrumbMoreAria')} title={compact.hidden.map((c) => c.label).join(' › ')}>…</button>
+          {/if}
+          {#each compact.tail as crumb, idx (crumb.path)}
+            {#if compact.root || compact.hidden.length > 0 || idx > 0}<span class="sep" aria-hidden="true">›</span>{/if}
+            <button type="button" class="crumb-btn" class:crumb-current={idx === compact.tail.length - 1}
+              title={crumb.path} onclick={() => onNavigate(crumb.path)}>{crumb.label}</button>
           {/each}
+          <button type="button" class="crumbs-spacer" aria-label={i18n.t('editPath')} tabindex="-1" onclick={focusEdit}></button>
         </nav>
+        <div bind:this={overflowEl} id="luna-crumb-overflow" popover="auto" class="crumb-overflow-popover">
+          {#each compact.hidden as seg (seg.path)}
+            <button type="button" class="crumb-overflow-item" title={seg.path} onclick={() => pickHiddenCrumb(seg.path)}>
+              <svg aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5">
+                <path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" />
+              </svg>
+              <span>{seg.label}</span>
+            </button>
+          {/each}
+        </div>
         <kbd class="kbd-hint" aria-hidden="true">Ctrl L</kbd>
         <button type="button" class="edit-btn" class:copied aria-label={i18n.t('ctxCopyPath')}
           title={copied ? i18n.t('pathCopied') : i18n.t('ctxCopyPath')} disabled={!path} onclick={handleCopyPath}>
@@ -142,3 +194,28 @@
     </div>
   </div>
 </div>
+
+<style>
+  .crumb-btn.crumb-current { color: var(--text-primary); font-weight: 500; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .crumb-ellipsis { anchor-name: --luna-crumb-overflow; font-weight: 600; letter-spacing: 0.04em; }
+  .crumbs-spacer { flex: 1 0 10px; min-width: 10px; height: 24px; border: 0; padding: 0; background: transparent; cursor: text; }
+  .crumb-overflow-popover[popover] {
+    min-inline-size: 180px; max-inline-size: min(340px, 80vw); max-height: 280px; overflow-y: auto; padding: 6px;
+    border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg-chrome);
+    color: var(--text-primary); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  }
+  @supports (position-area: block-end) {
+    .crumb-overflow-popover[popover] {
+      position-anchor: --luna-crumb-overflow; inset: auto; margin: 6px 0 0;
+      position-area: block-end span-inline-end; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    }
+  }
+  .crumb-overflow-item {
+    width: 100%; min-block-size: 28px; padding: 4px 8px; border: 0; border-radius: 6px; background: transparent;
+    color: var(--text-primary); font-size: 12.5px; text-align: left; cursor: pointer;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .crumb-overflow-item:hover { background: var(--bg-surface); }
+  .crumb-overflow-item svg { flex-shrink: 0; color: var(--folder-color); }
+  .crumb-overflow-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+</style>

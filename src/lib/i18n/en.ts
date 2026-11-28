@@ -92,6 +92,7 @@ export const en: Translations = {
   pathCopied: 'Path copied',
   addressLabel: 'Folder path',
   currentPathAria: 'Current path',
+  breadcrumbMoreAria: 'Show hidden parent folders',
   drivesAria: 'Drive list',
   fileListAria: 'File list',
   fileListBoxAria: 'Files and folders',

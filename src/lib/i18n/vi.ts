@@ -90,6 +90,7 @@ export const vi = {
   pathCopied: 'Đã sao chép đường dẫn',
   addressLabel: 'Đường dẫn thư mục',
   currentPathAria: 'Đường dẫn hiện tại',
+  breadcrumbMoreAria: 'Hiện các thư mục cha bị ẩn',
   drivesAria: 'Danh sách ổ đĩa',
   fileListAria: 'Danh sách tập tin',
   fileListBoxAria: 'Danh sách tệp và thư mục',
