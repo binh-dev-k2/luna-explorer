@@ -5,15 +5,7 @@ import type { ThemeMode } from './stores/theme.svelte';
 
 export type FileOpPhase = 'preparing' | 'running' | 'done' | 'cancelled';
 
-export type DefaultExplorerPolicy = 'userChoice' | 'forceEnabled' | 'forceDisabled';
-
-export type DefaultExplorerState =
-  | 'enabled'
-  | 'disabled'
-  | 'hijacked'
-  | 'stalePath'
-  | 'policyDisabled'
-  | 'policyEnabled';
+export type DefaultExplorerState = 'enabled' | 'disabled' | 'hijacked' | 'stalePath';
 
 export interface DefaultExplorerStatus {
   enabled: boolean;
@@ -22,7 +14,6 @@ export interface DefaultExplorerStatus {
   registeredCommand: string | null;
   currentExe: string;
   state: DefaultExplorerState;
-  policy: DefaultExplorerPolicy;
 }
 
 /** Checks HKCU Directory, Drive & Win+E CLSID registration state plus active policy. */

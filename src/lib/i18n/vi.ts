@@ -121,7 +121,6 @@ export const vi = {
   defaultExplorerStateDisabled: 'Đã tắt',
   defaultExplorerStateHijacked: 'Bị app khác chiếm',
   defaultExplorerStateStalePath: 'Đường dẫn exe cũ',
-  defaultExplorerStatePolicyLocked: 'Bị quản trị viên khóa',
   defaultExplorerLoading: 'Đang kiểm tra đăng ký...',
   defaultExplorerDebugBlocked: 'Không thể bật trong bản debug (hãy dùng bản phát hành).',
   defaultExplorerStale: 'Đường dẫn cài đặt trước đó đã đổi; bấm để cập nhật.',

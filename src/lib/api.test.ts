@@ -64,7 +64,6 @@ describe('parseAppError and extractErrorMessage', () => {
       registeredCommand: null,
       currentExe: 'C:\\Apps\\luna-explorer.exe',
       state: 'disabled' as const,
-      policy: 'userChoice' as const,
     };
     const statusOn = {
       ...statusOff,

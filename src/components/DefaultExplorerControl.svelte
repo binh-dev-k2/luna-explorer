@@ -8,9 +8,8 @@
 
   const status = $derived(defaultExplorerStore.status);
   const state = $derived<DefaultExplorerState>(status?.state ?? 'disabled');
-  const policyLocked = $derived(state === 'policyDisabled' || state === 'policyEnabled');
   const needsRepair = $derived(state === 'hijacked' || state === 'stalePath');
-  const debugBlocked = $derived(Boolean(status?.debugBlocked && state !== 'enabled' && !policyLocked));
+  const debugBlocked = $derived(Boolean(status?.debugBlocked && state !== 'enabled'));
   const errorMessage = $derived(
     defaultExplorerStore.rawError !== null ? i18n.tError(defaultExplorerStore.rawError) : null,
   );
@@ -20,8 +19,6 @@
       case 'enabled': return i18n.t('defaultExplorerStateEnabled');
       case 'hijacked': return i18n.t('defaultExplorerStateHijacked');
       case 'stalePath': return i18n.t('defaultExplorerStateStalePath');
-      case 'policyDisabled':
-      case 'policyEnabled': return i18n.t('defaultExplorerStatePolicyLocked');
       default: return i18n.t('defaultExplorerStateDisabled');
     }
   }
@@ -36,20 +33,18 @@
   {#if defaultExplorerStore.loading && !status}
     <p class="def-exp-note">{i18n.t('defaultExplorerLoading')}</p>
   {:else}
-    <p class="def-exp-state" class:active={state === 'enabled'} class:warn={needsRepair} class:locked={policyLocked}>
+    <p class="def-exp-state" class:active={state === 'enabled'} class:warn={needsRepair}>
       {stateLabel(state)}
     </p>
-    {#if !policyLocked}
-      <button
-        type="button"
-        class="def-exp-btn"
-        class:revert={state === 'enabled'}
-        disabled={defaultExplorerStore.busy || debugBlocked}
-        onclick={() => void defaultExplorerStore.apply(state !== 'enabled')}
-      >
-        {state === 'enabled' ? i18n.t('defaultExplorerRevert') : needsRepair ? i18n.t('defaultExplorerRepair') : i18n.t('defaultExplorerEnable')}
-      </button>
-    {/if}
+    <button
+      type="button"
+      class="def-exp-btn"
+      class:revert={state === 'enabled'}
+      disabled={defaultExplorerStore.busy || debugBlocked}
+      onclick={() => void defaultExplorerStore.apply(state !== 'enabled')}
+    >
+      {state === 'enabled' ? i18n.t('defaultExplorerRevert') : needsRepair ? i18n.t('defaultExplorerRepair') : i18n.t('defaultExplorerEnable')}
+    </button>
     {#if debugBlocked}
       <p class="def-exp-warn">{i18n.t('defaultExplorerDebugBlocked')}</p>
     {/if}
@@ -67,7 +62,6 @@
   .def-exp-state { margin: 0 6px; font-size: 11.5px; font-weight: 600; color: var(--text-muted); }
   .def-exp-state.active { color: var(--accent-strong); }
   .def-exp-state.warn { color: var(--danger); }
-  .def-exp-state.locked { color: var(--text-secondary); }
   .def-exp-warn { margin: 0 6px; font-size: 11px; color: var(--text-secondary); }
   .def-exp-btn {
     width: 100%; min-block-size: 28px; padding: 4px 8px; border: 1px solid var(--border-subtle);

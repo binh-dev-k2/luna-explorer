@@ -6,9 +6,17 @@ param(
 $FilePath = ($FileParts -join ' ').Trim('"')
 $ErrorActionPreference = 'Stop'
 
-if ($env:LUNA_SIGN_CMD) {
-  $cmd = $env:LUNA_SIGN_CMD.Replace('%1', $FilePath)
-  Invoke-Expression $cmd
+if ($env:LUNA_SIGN_EXE) {
+  $customArgs = @()
+  if ($env:LUNA_SIGN_ARGS) {
+    $parsed = $env:LUNA_SIGN_ARGS | ConvertFrom-Json
+    if ($parsed -is [System.Array]) {
+      $customArgs = @($parsed | ForEach-Object { [string]$_ })
+    } elseif ($null -ne $parsed) {
+      $customArgs = @([string]$parsed)
+    }
+  }
+  & $env:LUNA_SIGN_EXE @customArgs $FilePath
   exit $LASTEXITCODE
 }
 

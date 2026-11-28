@@ -353,7 +353,6 @@ export async function searchFiles(
 export {
   getDefaultExplorerStatus,
   setDefaultExplorer,
-  type DefaultExplorerPolicy,
   type DefaultExplorerState,
   type DefaultExplorerStatus,
 } from './apiOps';

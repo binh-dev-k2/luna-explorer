@@ -15,14 +15,6 @@ export function shouldShowDefaultExplorerBanner(
   if (!prompt.loaded || !status || status.enabled || status.debugBlocked) {
     return false;
   }
-  if (
-    status.policy === 'forceDisabled' ||
-    status.policy === 'forceEnabled' ||
-    status.state === 'policyDisabled' ||
-    status.state === 'policyEnabled'
-  ) {
-    return false;
-  }
   if (prompt.defaultExplorerPrompt === 'unasked') {
     return true;
   }

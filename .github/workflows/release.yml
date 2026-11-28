@@ -1,0 +1,72 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: npm run check
+      - run: npm run test
+
+  release:
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      - name: Build NSIS installer
+        run: npm run tauri build
+        env:
+          LUNA_SIGN_EXE: ${{ secrets.LUNA_SIGN_EXE }}
+          LUNA_SIGN_ARGS: ${{ secrets.LUNA_SIGN_ARGS }}
+          LUNA_SIGN_THUMBPRINT: ${{ secrets.LUNA_SIGN_THUMBPRINT }}
+          LUNA_SIGN_PFX: ${{ secrets.LUNA_SIGN_PFX }}
+          LUNA_SIGN_PASSWORD: ${{ secrets.LUNA_SIGN_PASSWORD }}
+          LUNA_SIGN_TIMESTAMP_URL: ${{ secrets.LUNA_SIGN_TIMESTAMP_URL }}
+
+      - name: Upload installer to draft GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          prerelease: false
+          files: |
+            src-tauri/target/release/bundle/nsis/*-setup.exe

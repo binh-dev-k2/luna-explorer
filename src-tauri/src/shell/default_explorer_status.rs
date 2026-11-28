@@ -3,18 +3,8 @@ use crate::shell::default_explorer_clsid::inspect_win_e_details;
 use crate::shell::default_explorer_reg::{
     command_subkey_for, read_string_value_hkcu, shell_subkey,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::path::Path;
-
-/// Administrative policy state read from `HKLM\Software\Policies\LunaExplorer`.
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum DefaultExplorerPolicy {
-    #[default]
-    UserChoice,
-    ForceEnabled,
-    ForceDisabled,
-}
 
 /// Detailed HKCU default-explorer classification shown in Settings UI.
 #[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
@@ -24,8 +14,6 @@ pub enum DefaultExplorerState {
     Disabled,
     Hijacked,
     StalePath,
-    PolicyDisabled,
-    PolicyEnabled,
 }
 
 /// Current HKCU registration state reported to the UI settings panel.
@@ -38,7 +26,6 @@ pub struct DefaultExplorerStatus {
     pub registered_command: Option<String>,
     pub current_exe: String,
     pub state: DefaultExplorerState,
-    pub policy: DefaultExplorerPolicy,
 }
 
 fn matches_cmd(cmd: &Option<String>, expected: &str) -> bool {
@@ -77,12 +64,11 @@ fn compute_user_state(all_ok: bool, hijacked: bool, has_luna: bool) -> DefaultEx
     }
 }
 
-/// Computes `DefaultExplorerStatus` under `classes_base` combined with `policy`.
+/// Computes `DefaultExplorerStatus` under `classes_base`.
 pub(crate) fn build_status_under(
     classes_base: &str,
     exe_path: &Path,
     is_debug: bool,
-    policy: DefaultExplorerPolicy,
 ) -> DefaultExplorerStatus {
     let expected = format_open_command(exe_path);
     let dir_cmd =
@@ -111,34 +97,20 @@ pub(crate) fn build_status_under(
             .map(str::trim)
             .is_some_and(|v| !v.is_empty());
 
-    let state = match policy {
-        DefaultExplorerPolicy::ForceDisabled => DefaultExplorerState::PolicyDisabled,
-        DefaultExplorerPolicy::ForceEnabled => DefaultExplorerState::PolicyEnabled,
-        DefaultExplorerPolicy::UserChoice => compute_user_state(all_ok, hijacked, has_luna),
-    };
-    let enabled = match policy {
-        DefaultExplorerPolicy::ForceDisabled => false,
-        _ => all_ok,
-    };
-
+    let state = compute_user_state(all_ok, hijacked, has_luna);
     DefaultExplorerStatus {
-        enabled,
+        enabled: all_ok,
         debug_blocked: is_debug,
-        stale_path_detected: match policy {
-            DefaultExplorerPolicy::ForceDisabled => false,
-            DefaultExplorerPolicy::ForceEnabled => !all_ok && has_luna,
-            DefaultExplorerPolicy::UserChoice => matches!(state, DefaultExplorerState::StalePath),
-        },
+        stale_path_detected: matches!(state, DefaultExplorerState::StalePath),
         registered_command: dir_cmd.or(drv_cmd).or(clsid_cmd),
         current_exe: exe_path.to_string_lossy().into_owned(),
         state,
-        policy,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{build_status_under, DefaultExplorerPolicy, DefaultExplorerState};
+    use super::{build_status_under, DefaultExplorerState};
     use crate::shell::default_explorer::set_default_explorer_under;
     use crate::shell::default_explorer_clsid::{WIN_E_CLASS_SUBKEY, WIN_E_VERB};
     use crate::shell::default_explorer_reg::{
@@ -154,33 +126,23 @@ mod tests {
     }
 
     #[test]
-    fn classifies_disabled_enabled_stale_and_policy_states() {
+    fn classifies_disabled_enabled_and_stale_states() {
         let (_guard, classes, backup) = status_test_paths("states_basic");
         let exe = Path::new(r"C:\LunaTest\luna-explorer.exe");
         let moved = Path::new(r"D:\Moved\luna-explorer.exe");
 
-        let off = build_status_under(&classes, exe, false, DefaultExplorerPolicy::UserChoice);
+        let off = build_status_under(&classes, exe, false);
         assert_eq!(off.state, DefaultExplorerState::Disabled);
         assert!(!off.enabled && !off.stale_path_detected);
 
         set_default_explorer_under(&classes, &backup, exe, true, false).expect("enable");
-        let on = build_status_under(&classes, exe, false, DefaultExplorerPolicy::UserChoice);
+        let on = build_status_under(&classes, exe, false);
         assert_eq!(on.state, DefaultExplorerState::Enabled);
         assert!(on.enabled);
 
-        let stale = build_status_under(&classes, moved, false, DefaultExplorerPolicy::UserChoice);
+        let stale = build_status_under(&classes, moved, false);
         assert_eq!(stale.state, DefaultExplorerState::StalePath);
         assert!(stale.stale_path_detected && !stale.enabled);
-
-        let locked_off =
-            build_status_under(&classes, exe, false, DefaultExplorerPolicy::ForceDisabled);
-        assert_eq!(locked_off.state, DefaultExplorerState::PolicyDisabled);
-        assert!(!locked_off.enabled && !locked_off.stale_path_detected);
-
-        let locked_on =
-            build_status_under(&classes, exe, false, DefaultExplorerPolicy::ForceEnabled);
-        assert_eq!(locked_on.state, DefaultExplorerState::PolicyEnabled);
-        assert!(locked_on.enabled);
     }
 
     #[test]
@@ -194,7 +156,7 @@ mod tests {
             let h = create_key_write_hkcu(&dir_cmd).expect("seed dir hijack");
             write_reg_sz(h.0, None, r#"C:\Other\files.exe "%1""#, &dir_cmd).expect("write");
         }
-        let st1 = build_status_under(&classes, exe, false, DefaultExplorerPolicy::UserChoice);
+        let st1 = build_status_under(&classes, exe, false);
         assert_eq!(st1.state, DefaultExplorerState::Hijacked);
         assert!(!st1.stale_path_detected);
 
@@ -206,7 +168,7 @@ mod tests {
             write_reg_sz(h.0, Some("DelegateExecute"), "{other-delegate}", &clsid_cmd)
                 .expect("write delegate");
         }
-        let st2 = build_status_under(&classes, exe, false, DefaultExplorerPolicy::UserChoice);
+        let st2 = build_status_under(&classes, exe, false);
         assert_eq!(st2.state, DefaultExplorerState::Hijacked);
 
         // Case 3: Restore DelegateExecute, hijack Directory\shell default verb.
@@ -219,7 +181,7 @@ mod tests {
             let h = create_key_write_hkcu(&dir_shell).expect("dir shell");
             write_reg_sz(h.0, None, "other_verb", &dir_shell).expect("override verb");
         }
-        let st3 = build_status_under(&classes, exe, false, DefaultExplorerPolicy::UserChoice);
+        let st3 = build_status_under(&classes, exe, false);
         assert_eq!(st3.state, DefaultExplorerState::Hijacked);
     }
 }

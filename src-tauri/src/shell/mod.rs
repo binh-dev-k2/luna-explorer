@@ -3,7 +3,6 @@ pub mod context_menu;
 mod context_menu_win;
 pub mod default_explorer;
 pub mod default_explorer_clsid;
-pub mod default_explorer_policy;
 mod default_explorer_reg;
 pub mod default_explorer_status;
 pub mod icon;

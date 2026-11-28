@@ -29,18 +29,15 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
+    "targets": ["nsis"],
     "windows": {
       "webviewInstallMode": {
         "type": "embedBootstrapper"
       },
       "signCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/sign.ps1 %1",
       "nsis": {
+        "installMode": "currentUser",
         "installerHooks": "./windows/hooks.nsh"
-      },
-      "wix": {
-        "fragmentPaths": ["./windows/uninstall.wxs"],
-        "componentGroupRefs": ["LunaUninstallCleanupGroup"]
       }
     },
     "icon": [

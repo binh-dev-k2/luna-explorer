@@ -123,7 +123,6 @@ export const en: Translations = {
   defaultExplorerStateDisabled: 'Disabled',
   defaultExplorerStateHijacked: 'Taken over by another app',
   defaultExplorerStateStalePath: 'Outdated executable path',
-  defaultExplorerStatePolicyLocked: 'Locked by administrator',
   defaultExplorerLoading: 'Checking registration...',
   defaultExplorerDebugBlocked: 'Disabled in debug builds; use a release build.',
   defaultExplorerStale: 'Registered exe path changed; click to update.',

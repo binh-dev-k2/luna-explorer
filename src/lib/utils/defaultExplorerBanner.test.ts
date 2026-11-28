@@ -10,7 +10,6 @@ function makeStatus(overrides: Partial<DefaultExplorerStatus> = {}): DefaultExpl
     registeredCommand: null,
     currentExe: 'C:\\Apps\\luna-explorer.exe',
     state: 'disabled',
-    policy: 'userChoice',
     ...overrides,
   };
 }
@@ -22,22 +21,6 @@ describe('shouldShowDefaultExplorerBanner', () => {
     expect(shouldShowDefaultExplorerBanner(null, unasked)).toBe(false);
     expect(shouldShowDefaultExplorerBanner(makeStatus({ enabled: true, state: 'enabled' }), unasked)).toBe(false);
     expect(shouldShowDefaultExplorerBanner(makeStatus({ debugBlocked: true }), unasked)).toBe(false);
-  });
-
-  it('hides banner whenever administrator policy forbids or forces default explorer', () => {
-    const unasked = { loaded: true, defaultExplorerPrompt: 'unasked' as const, defaultExplorerSnoozeUntil: 0 };
-    expect(
-      shouldShowDefaultExplorerBanner(
-        makeStatus({ policy: 'forceDisabled', state: 'policyDisabled' }),
-        unasked,
-      ),
-    ).toBe(false);
-    expect(
-      shouldShowDefaultExplorerBanner(
-        makeStatus({ policy: 'forceEnabled', state: 'policyEnabled' }),
-        unasked,
-      ),
-    ).toBe(false);
   });
 
   it('respects unasked, dismissed, and 7-day snooze expiration window', () => {
