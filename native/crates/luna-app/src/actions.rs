@@ -23,6 +23,8 @@ pub struct Restore {
     pub offset: f32,
     pub names: Vec<String>,
     pub focus: Option<String>,
+    /// Scroll the focused row into view (reloads yes, watcher refreshes no).
+    pub reveal: bool,
 }
 
 pub type OpResult = Result<OpOutcome, CoreError>;
@@ -40,7 +42,7 @@ impl App {
             .collect()
     }
 
-    fn selected_names(&self) -> Vec<String> {
+    pub(super) fn selected_names(&self) -> Vec<String> {
         self.sel
             .indices()
             .into_iter()
@@ -65,6 +67,7 @@ impl App {
             offset: self.vp.offset,
             names,
             focus,
+            reveal: true,
         };
         let cur = self.model.path.clone();
         self.navigate(cur, false);
@@ -93,7 +96,7 @@ impl App {
         self.vp.row_h = self.row_height();
         self.vp.count = self.virtual_rows();
         self.vp.jump_to(r.offset);
-        if let Some(f) = focus {
+        if let Some(f) = focus.filter(|_| r.reveal) {
             self.vp.ensure_visible(self.row_of(f));
             self.vp.jump_to(self.vp.target);
         }

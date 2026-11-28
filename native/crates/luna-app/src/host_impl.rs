@@ -59,10 +59,10 @@ impl HostApp for App {
                 self.render()?;
             }
             WM_LISTING => {
-                let was_loading = self.model.state == LoadState::Loading;
+                let was_busy = self.model.is_busy();
                 if self.model.drain() {
                     // Completing a listing re-sorts entries, so indices may have moved.
-                    if was_loading && self.model.state != LoadState::Loading {
+                    if was_busy && !self.model.is_busy() {
                         self.sel.reset(self.model.entries.len());
                         self.apply_restore();
                         self.update_preview();
@@ -101,6 +101,7 @@ impl HostApp for App {
                     self.render()?;
                 }
             }
+            watch_ctl::WM_DIRCHANGED => self.on_dir_changed(),
             dnd_ctl::WM_DROPQUERY => self.on_drop_query(lparam)?,
             dnd_ctl::WM_DROPPED => self.on_dropped(true)?,
             WM_TIMER if wparam.0 == dnd_ctl::DROP_REFRESH_TIMER => self.on_dropped(false)?,

@@ -26,6 +26,8 @@ mod split;
 mod tabs;
 #[path = "view.rs"]
 mod view;
+#[path = "watch_ctl.rs"]
+mod watch_ctl;
 
 use crate::grid::GridGeom;
 use crate::home::{self, HOME};
@@ -94,6 +96,7 @@ pub struct App {
     hover: Option<usize>,
     drag_grab: Option<f32>,
     drag: dnd_ctl::DragState,
+    watch: watch_ctl::Watching,
     last_tick: Option<Instant>,
     typed: String,
     typed_at: Instant,
@@ -169,6 +172,7 @@ impl App {
             hover: None,
             drag_grab: None,
             drag: dnd_ctl::DragState::default(),
+            watch: watch_ctl::Watching::new(),
             last_tick: None,
             typed: String::new(),
             typed_at: Instant::now(),
@@ -297,6 +301,7 @@ impl App {
     }
 
     fn render(&mut self) -> Result<()> {
+        self.sync_watchers();
         if self.dirty_list {
             self.vp.row_h = self.row_height();
             self.vp.count = self.virtual_rows();
@@ -385,12 +390,4 @@ fn row_style(
 /// Number of rows a selection is sized for (used to clear while keeping capacity).
 fn sel_len(sel: &Selection) -> usize {
     sel.capacity()
-}
-
-/// Up from a folder goes to its parent; up from a drive or share root goes to Home.
-fn up_target(cur: &str) -> Option<String> {
-    if cur == HOME {
-        return None;
-    }
-    path::parent(cur).or_else(|| Some(HOME.to_owned()))
 }

@@ -12,6 +12,7 @@ pub mod preview;
 pub mod recent;
 pub mod shellmenu;
 pub mod sort;
+pub mod watch;
 
 pub use error::CoreError;
 pub use list::{stream_dir, CancelToken, FileEntry};

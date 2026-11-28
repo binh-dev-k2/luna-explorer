@@ -205,3 +205,11 @@ impl App {
         self.dirty_chrome = true;
     }
 }
+
+/// Up from a folder goes to its parent; up from a drive or share root goes to Home.
+fn up_target(cur: &str) -> Option<String> {
+    if cur == HOME {
+        return None;
+    }
+    path::parent(cur).or_else(|| Some(HOME.to_owned()))
+}

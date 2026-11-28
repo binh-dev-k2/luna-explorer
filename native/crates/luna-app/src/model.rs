@@ -39,6 +39,9 @@ pub struct DirModel {
     pub show_hidden: bool,
     generation: u64,
     cancel: Option<CancelToken>,
+    /// Background re-list in progress: results collect here and replace `all` when complete,
+    /// so the visible list never empties or flickers.
+    staging: Option<Vec<FileEntry>>,
     tx: Sender<Event>,
     rx: Receiver<Event>,
 }
@@ -57,6 +60,7 @@ impl DirModel {
             show_hidden: false,
             generation: 0,
             cancel: None,
+            staging: None,
             tx,
             rx,
         }
@@ -67,15 +71,41 @@ impl DirModel {
     where
         N: Fn() + Send + 'static,
     {
-        if let Some(old) = self.cancel.take() {
-            old.cancel();
-        }
-        self.generation += 1;
         self.path = path.clone();
         self.entries.clear();
         self.all.clear();
         self.filter.clear();
         self.state = LoadState::Loading;
+        self.spawn_listing(path, notify);
+    }
+
+    /// Re-lists the current folder in the background, keeping entries, filter and sort on
+    /// screen until the new listing is complete (folder watcher refreshes).
+    pub fn refresh<N>(&mut self, notify: N)
+    where
+        N: Fn() + Send + 'static,
+    {
+        if self.state == LoadState::Loading {
+            // A full listing is already on its way and will include the change.
+            return;
+        }
+        self.staging = Some(Vec::new());
+        self.spawn_listing(self.path.clone(), notify);
+    }
+
+    /// `true` while a listing or background refresh is running.
+    pub fn is_busy(&self) -> bool {
+        self.state == LoadState::Loading || self.staging.is_some()
+    }
+
+    fn spawn_listing<N>(&mut self, path: String, notify: N)
+    where
+        N: Fn() + Send + 'static,
+    {
+        if let Some(old) = self.cancel.take() {
+            old.cancel();
+        }
+        self.generation += 1;
         let token = CancelToken::default();
         self.cancel = Some(token.clone());
         let tx = self.tx.clone();
@@ -106,6 +136,7 @@ impl DirModel {
             old.cancel();
         }
         self.generation += 1;
+        self.staging = None;
         self.path = home.to_owned();
         self.entries.clear();
         self.all.clear();
@@ -123,13 +154,29 @@ impl DirModel {
             changed = true;
             match ev.payload {
                 Payload::Batch(batch, done) => self.apply_batch(batch, done),
-                Payload::Error(e) => self.state = LoadState::Failed(e.to_string()),
+                Payload::Error(e) => {
+                    self.staging = None;
+                    self.state = LoadState::Failed(e.to_string());
+                }
             }
         }
         changed
     }
 
     fn apply_batch(&mut self, batch: Vec<FileEntry>, done: bool) {
+        if let Some(staging) = self.staging.as_mut() {
+            staging.extend(batch);
+            if done {
+                let show_hidden = self.show_hidden;
+                let mut fresh = self.staging.take().unwrap_or_default();
+                fresh.retain(|e| show_hidden || !e.is_hidden());
+                self.all = fresh;
+                self.resort();
+                self.state = LoadState::Ready;
+                self.cancel = None;
+            }
+            return;
+        }
         let first = self.all.is_empty();
         let show_hidden = self.show_hidden;
         let start = self.all.len();
@@ -224,6 +271,38 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn refresh_keeps_entries_and_filter_until_complete() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("apple.txt"), b"x").unwrap();
+        std::fs::write(dir.path().join("pear.txt"), b"x").unwrap();
+        let mut m = DirModel::new();
+        m.open(dir.path().to_string_lossy().into_owned(), || {});
+        wait_ready(&mut m);
+        m.set_filter("app");
+        std::fs::write(dir.path().join("apricot.txt"), b"x").unwrap();
+        std::fs::write(dir.path().join("application.txt"), b"x").unwrap();
+        m.refresh(|| {});
+        assert!(m.is_busy());
+        assert_eq!(
+            m.entries.len(),
+            1,
+            "old entries stay visible while refreshing"
+        );
+        let start = Instant::now();
+        while m.is_busy() {
+            m.drain();
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "refresh timed out"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let names: Vec<&str> = m.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["apple.txt", "application.txt"], "filter kept");
+        assert_eq!(m.total(), 4);
     }
 
     #[test]

@@ -11,17 +11,42 @@ pub(super) struct TabState {
     sel: Selection,
     view: crate::layout::View,
     offset: f32,
+    /// Selected names to re-select when a background refresh completes.
+    pending: Option<Vec<String>>,
 }
 
 impl TabState {
     /// Applies listing results that arrived while parked. Returns `true` when entries changed.
     pub(super) fn drain(&mut self) -> bool {
-        let was_loading = self.model.state == LoadState::Loading;
+        let was_busy = self.model.is_busy();
         let changed = self.model.drain();
-        if changed && was_loading && self.model.state != LoadState::Loading {
+        if changed && was_busy && !self.model.is_busy() {
             self.sel.reset(self.model.entries.len());
+            for name in self.pending.take().unwrap_or_default() {
+                let hit = self
+                    .model
+                    .entries
+                    .iter()
+                    .position(|e| e.name.eq_ignore_ascii_case(&name));
+                if let Some(i) = hit {
+                    self.sel.toggle(i);
+                }
+            }
         }
         changed
+    }
+
+    /// Re-lists this parked pane in the background, keeping its selection by name.
+    pub(super) fn refresh(&mut self, notify: impl Fn() + Send + 'static) {
+        let names = self
+            .sel
+            .indices()
+            .into_iter()
+            .filter_map(|i| self.model.entries.get(i))
+            .map(|e| e.name.clone())
+            .collect();
+        self.pending = Some(names);
+        self.model.refresh(notify);
     }
 
     pub(super) fn path(&self) -> &str {
@@ -36,6 +61,7 @@ impl TabState {
             sel: Selection::default(),
             view,
             offset: 0.0,
+            pending: None,
         }
     }
 }
@@ -51,6 +77,7 @@ impl App {
             sel: std::mem::take(&mut self.sel),
             view: self.view,
             offset: self.vp.offset,
+            pending: self.restore.take().map(|r| r.names),
         }
     }
 
@@ -64,7 +91,13 @@ impl App {
         self.hover = None;
         self.search_active = false;
         self.flash = None;
-        self.restore = None;
+        // A background refresh started while parked re-selects by name when it lands.
+        self.restore = state.pending.map(|names| Restore {
+            offset: state.offset,
+            names,
+            focus: None,
+            reveal: false,
+        });
         self.preview_for = None;
         self.preview = luna_core::preview::Preview::None;
         self.apply_preview_layout()?;
@@ -107,6 +140,7 @@ impl App {
                 sel: Selection::default(),
                 view: self.view,
                 offset: 0.0,
+                pending: None,
             })?;
             self.navigate(path, false);
         } else {
@@ -122,6 +156,7 @@ impl App {
                 sel: Selection::default(),
                 view: self.view,
                 offset: 0.0,
+                pending: None,
             }));
             self.flash = Some("Opened in new tab".to_owned());
         }
