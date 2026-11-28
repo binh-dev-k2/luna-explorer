@@ -9,8 +9,9 @@ use std::sync::mpsc::Sender;
 
 use super::{App, WM_OPDONE};
 use luna_core::ops::{self, OpKind, OpOutcome, OpRequest};
-use luna_core::{clipboard, path, CoreError};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use luna_core::{clipboard, path, shellmenu, CoreError};
+use luna_ui::host::{set_msg_hook, MsgHook};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -194,6 +195,39 @@ impl App {
     pub(super) fn create_folder(&mut self) {
         match ops::new_folder(&self.model.path) {
             Ok(name) => self.reload(Some(name)),
+            Err(e) => {
+                self.flash = Some(e.to_string());
+                self.dirty_chrome = true;
+            }
+        }
+    }
+
+    /// Shows the native shell menu at screen point `at` for the selection, or the folder
+    /// background when `on_items` is false. `extended` adds Shift-only verbs.
+    pub(super) fn context_menu(&mut self, at: POINT, on_items: bool, extended: bool) {
+        let names = if on_items {
+            self.selected_names()
+        } else {
+            Vec::new()
+        };
+        let dir = self.model.path.clone();
+        let menu = if names.is_empty() {
+            shellmenu::for_background(self.hwnd, &dir)
+        } else {
+            shellmenu::for_items(self.hwnd, &dir, &names)
+        };
+        let result = menu.and_then(|m| {
+            shellmenu::show(self.hwnd, &m, at, extended, |active| {
+                set_msg_hook(active.map(|m| {
+                    let m = m.clone();
+                    Box::new(move |msg, w, l| shellmenu::handle_menu_msg(&m, msg, w, l)) as MsgHook
+                }))
+            })
+        });
+        match result {
+            // Shell verbs (rename, delete, new, paste, …) may change the folder.
+            Ok(true) => self.reload(None),
+            Ok(false) => {}
             Err(e) => {
                 self.flash = Some(e.to_string());
                 self.dirty_chrome = true;

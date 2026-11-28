@@ -39,9 +39,27 @@ pub trait HostApp {
     fn message(&mut self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Result<bool>;
 }
 
+/// Pre-dispatch hook for menu messages (owner-drawn shell submenus) while a popup menu tracks.
+pub type MsgHook = Box<dyn Fn(u32, WPARAM, LPARAM) -> Option<LRESULT>>;
+
 thread_local! {
+    static MSG_HOOK: RefCell<Option<MsgHook>> = RefCell::new(None);
     static APP: RefCell<Option<Box<dyn HostApp>>> = RefCell::new(None);
     static TRACKING_LEAVE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Installs or removes the menu-message hook (see [`MsgHook`]).
+pub fn set_msg_hook(hook: Option<MsgHook>) {
+    MSG_HOOK.with(|h| {
+        if let Ok(mut slot) = h.try_borrow_mut() {
+            *slot = hook;
+        }
+    });
+}
+
+/// Menu messages forwarded to [`MsgHook`]: INITMENUPOPUP, DRAWITEM, MEASUREITEM, MENUCHAR.
+fn is_menu_msg(msg: u32) -> bool {
+    matches!(msg, 0x0117 | 0x002B | 0x002C | 0x0120)
 }
 
 /// Creates the window, builds the app with `make(hwnd, dpi)`, and runs until the window closes.
@@ -207,6 +225,16 @@ fn track_leave(hwnd: HWND) {
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if is_menu_msg(msg) {
+        let hooked = MSG_HOOK.with(|h| {
+            h.try_borrow()
+                .ok()
+                .and_then(|g| g.as_ref().and_then(|f| f(msg, wparam, lparam)))
+        });
+        if let Some(r) = hooked {
+            return r;
+        }
+    }
     match msg {
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();

@@ -1,0 +1,195 @@
+//! Native shell context menus (`IContextMenu`): every verb and shell extension Explorer shows
+//! (Open with, Send to, 7-Zip, Git, …). Must run on the UI thread with COM (STA) initialized.
+//!
+//! Owner-drawn submenus need `WM_INITMENUPOPUP`/`WM_DRAWITEM`/`WM_MEASUREITEM`/`WM_MENUCHAR`
+//! forwarded to [`handle_menu_msg`] while the menu is tracking; [`show`] reports the active menu
+//! through a callback so the window can install that forwarding.
+
+use crate::path::to_wide_z;
+use crate::CoreError;
+use windows::core::{Interface, PCSTR, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+use windows::Win32::UI::Shell::{
+    IContextMenu, IContextMenu3, ILFindLastID, ILFree, IShellFolder, SHBindToParent,
+    SHGetDesktopFolder, SHParseDisplayName, CMF_EXPLORE, CMF_EXTENDEDVERBS, CMF_NORMAL,
+    CMIC_MASK_PTINVOKE, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreatePopupMenu, DestroyMenu, GetMenuItemCount, TrackPopupMenuEx, HMENU, SW_SHOWNORMAL,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON,
+};
+
+/// `CMIC_MASK_UNICODE` (shobjidl.h): `lpVerbW` and friends are valid.
+const CMIC_MASK_UNICODE: u32 = 0x0000_4000;
+const FIRST_CMD: u32 = 1;
+const LAST_CMD: u32 = 0x7FFF;
+
+/// Owned absolute PIDL, freed on drop.
+struct Pidl(*mut ITEMIDLIST);
+
+impl Drop for Pidl {
+    fn drop(&mut self) {
+        // SAFETY: Allocated by SHParseDisplayName and freed exactly once.
+        unsafe { ILFree(Some(self.0)) };
+    }
+}
+
+fn win(e: &windows::core::Error, what: &str) -> CoreError {
+    CoreError::Win32 {
+        code: e.code().0 as u32,
+        path: what.to_owned(),
+    }
+}
+
+fn parse(path: &str) -> Result<Pidl, CoreError> {
+    let wide = to_wide_z(path);
+    let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+    // SAFETY: `wide` is NUL-terminated; `pidl` receives a shell allocation we own.
+    unsafe { SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &raw mut pidl, 0, None) }
+        .map_err(|e| win(&e, path))?;
+    Ok(Pidl(pidl))
+}
+
+/// Context menu for `names` inside folder `dir` (all items share that parent).
+pub fn for_items(owner: HWND, dir: &str, names: &[String]) -> Result<IContextMenu, CoreError> {
+    let pidls: Vec<Pidl> = names
+        .iter()
+        .map(|n| parse(&crate::path::join(dir, n)))
+        .collect::<Result<_, _>>()?;
+    let first = pidls
+        .first()
+        .ok_or_else(|| CoreError::InvalidPath(dir.to_owned()))?;
+    // SAFETY: `first.0` is a valid absolute PIDL; the parent folder is returned as IShellFolder.
+    let parent: IShellFolder =
+        unsafe { SHBindToParent(first.0, None) }.map_err(|e| win(&e, dir))?;
+    // SAFETY: Child IDs point into PIDLs that stay alive (in `pidls`) for this call.
+    let children: Vec<*const ITEMIDLIST> = pidls
+        .iter()
+        .map(|p| unsafe { ILFindLastID(p.0) }.cast_const())
+        .collect();
+    // SAFETY: `children` are relative to `parent` and outlive the call.
+    unsafe { parent.GetUIObjectOf(owner, &children, None) }.map_err(|e| win(&e, dir))
+}
+
+/// Folder background menu (New, Paste, View, Properties, …) for `dir`.
+pub fn for_background(owner: HWND, dir: &str) -> Result<IContextMenu, CoreError> {
+    let pidl = parse(dir)?;
+    // SAFETY: Desktop folder is the root; binding to an absolute PIDL yields the folder.
+    unsafe {
+        let desktop = SHGetDesktopFolder().map_err(|e| win(&e, dir))?;
+        let folder: IShellFolder = desktop
+            .BindToObject(pidl.0, None)
+            .map_err(|e| win(&e, dir))?;
+        folder.CreateViewObject(owner).map_err(|e| win(&e, dir))
+    }
+}
+
+struct Menu(HMENU);
+
+impl Drop for Menu {
+    fn drop(&mut self) {
+        // SAFETY: Destroying the popup menu we created, once.
+        let _ = unsafe { DestroyMenu(self.0) };
+    }
+}
+
+fn populate(menu: &IContextMenu, extended: bool) -> Result<Menu, CoreError> {
+    // SAFETY: Creating an empty popup menu owned by `Menu`.
+    let hmenu = Menu(unsafe { CreatePopupMenu() }.map_err(|e| win(&e, "menu"))?);
+    let flags = CMF_NORMAL | CMF_EXPLORE | if extended { CMF_EXTENDEDVERBS } else { 0 };
+    // SAFETY: Handler fills our menu with command ids in FIRST_CMD..=LAST_CMD.
+    unsafe { menu.QueryContextMenu(hmenu.0, 0, FIRST_CMD, LAST_CMD, flags) }
+        .ok()
+        .map_err(|e| win(&e, "QueryContextMenu"))?;
+    Ok(hmenu)
+}
+
+/// Number of top-level entries a menu produces (diagnostics/tests).
+pub fn item_count(menu: &IContextMenu) -> Result<i32, CoreError> {
+    let hmenu = populate(menu, false)?;
+    // SAFETY: Reading our own populated menu.
+    Ok(unsafe { GetMenuItemCount(Some(hmenu.0)) })
+}
+
+/// Shows `menu` at screen point `at` and runs the chosen command. Returns `true` when a command
+/// ran. `tracking` receives the menu before tracking starts and `None` once it ends.
+pub fn show(
+    owner: HWND,
+    menu: &IContextMenu,
+    at: POINT,
+    extended: bool,
+    tracking: impl Fn(Option<&IContextMenu>),
+) -> Result<bool, CoreError> {
+    let hmenu = populate(menu, extended)?;
+    tracking(Some(menu));
+    // SAFETY: Modal menu loop on the owner thread; returns the chosen id (0 = cancelled).
+    let cmd = unsafe {
+        TrackPopupMenuEx(
+            hmenu.0,
+            (TPM_RETURNCMD | TPM_RIGHTBUTTON).0,
+            at.x,
+            at.y,
+            owner,
+            None,
+        )
+    }
+    .0 as u32;
+    tracking(None);
+    if cmd < FIRST_CMD {
+        return Ok(false);
+    }
+    let offset = (cmd - FIRST_CMD) as usize;
+    let info = CMINVOKECOMMANDINFOEX {
+        cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
+        fMask: CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE,
+        hwnd: owner,
+        // MAKEINTRESOURCE: the verb is passed as an integer offset in the pointer field.
+        lpVerb: PCSTR(offset as *const u8),
+        lpVerbW: PCWSTR(offset as *const u16),
+        nShow: SW_SHOWNORMAL.0,
+        ptInvoke: at,
+        ..Default::default()
+    };
+    // SAFETY: `info` is a correctly sized EX struct passed through the base pointer type.
+    unsafe { menu.InvokeCommand((&raw const info).cast::<CMINVOKECOMMANDINFO>()) }
+        .map_err(|e| win(&e, "InvokeCommand"))?;
+    Ok(true)
+}
+
+/// Forwards menu messages to owner-drawn shell submenus. Returns the result when handled.
+pub fn handle_menu_msg(
+    menu: &IContextMenu,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<LRESULT> {
+    let menu3: IContextMenu3 = menu.cast().ok()?;
+    let mut result = LRESULT(0);
+    // SAFETY: Forwarding a message received by the owner window during tracking.
+    unsafe { menu3.HandleMenuMsg2(msg, wparam, lparam, Some(&raw mut result)) }.ok()?;
+    Some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{for_background, for_items, item_count};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+
+    #[test]
+    fn builds_item_and_background_menus() {
+        // SAFETY: Test thread initializes its own STA.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), b"x").unwrap();
+        std::fs::write(dir.path().join("b.txt"), b"y").unwrap();
+        let d = dir.path().to_string_lossy().into_owned();
+        let items =
+            for_items(HWND::default(), &d, &["a.txt".into(), "b.txt".into()]).expect("item menu");
+        assert!(item_count(&items).unwrap() > 0);
+        let bg = for_background(HWND::default(), &d).expect("background menu");
+        assert!(item_count(&bg).unwrap() > 0);
+        assert!(for_items(HWND::default(), &d, &[]).is_err());
+    }
+}

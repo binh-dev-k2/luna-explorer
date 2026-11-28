@@ -25,7 +25,8 @@ use luna_ui::host::{mouse_point, HostApp, WM_MOUSELEAVE};
 use luna_ui::theme::Fonts;
 use luna_ui::viewport::{thumb_geometry, Viewport};
 use windows::core::{w, Result, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
     VK_END, VK_F5, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
@@ -48,6 +49,8 @@ const MK_SHIFT: usize = 0x0004;
 const MK_CONTROL: usize = 0x0008;
 /// `WM_DEVICECHANGE` (dbt.h): sent when drives are added or removed.
 const WM_DEVICECHANGE: u32 = 0x0219;
+const WM_RBUTTONDOWN: u32 = 0x0204;
+const WM_CONTEXTMENU: u32 = 0x007B;
 
 pub struct App {
     hwnd: HWND,
@@ -321,6 +324,8 @@ impl HostApp for App {
                 self.render()?;
                 return Ok(false);
             }
+            WM_RBUTTONDOWN => self.on_right_down(x, y)?,
+            WM_CONTEXTMENU => return self.on_context_menu(lparam),
             WM_OPDONE => {
                 self.on_ops_done();
                 self.render()?;
