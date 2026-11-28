@@ -8,6 +8,7 @@ mod model;
 mod nav;
 mod paint;
 mod scene;
+mod selection;
 mod sidebar;
 
 use windows::core::w;

@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use crate::icons::IconCache;
 use crate::layout::{button_x, columns, BUTTONS};
+use crate::selection::Selection;
 use luna_core::format;
 use luna_core::sort::SortKey;
 use luna_core::FileEntry;
@@ -123,10 +124,10 @@ pub fn header(p: &mut Painter, width: f32, height: f32, sort: SortKey, descendin
     }
 }
 
-pub struct RowStyle {
+pub struct RowStyle<'a> {
     pub row_h: f32,
     pub width: f32,
-    pub selected: Option<usize>,
+    pub selection: &'a Selection,
     pub hover: Option<usize>,
 }
 
@@ -145,13 +146,15 @@ pub fn rows(
         let top = i as f32 * st.row_h;
         let bottom = top + st.row_h;
         let band = px_rect(4.0 * s, top + 1.0, st.width - 4.0 * s, bottom - 1.0);
-        if st.selected == Some(i) {
+        if st.selection.contains(i) {
             p.fill_round(band, 5.0 * s, PALETTE.selected);
-            p.fill_round(
-                px_rect(4.0 * s, top + 6.0 * s, 7.0 * s, bottom - 6.0 * s),
-                1.5 * s,
-                PALETTE.selected_edge,
-            );
+            if st.selection.focus == Some(i) {
+                p.fill_round(
+                    px_rect(4.0 * s, top + 6.0 * s, 7.0 * s, bottom - 6.0 * s),
+                    1.5 * s,
+                    PALETTE.selected_edge,
+                );
+            }
         } else if st.hover == Some(i) {
             p.fill_round(band, 5.0 * s, PALETTE.hover);
         } else if i % 2 == 1 {

@@ -9,6 +9,7 @@ use crate::model::{DirModel, LoadState};
 use crate::nav::History;
 use crate::paint::RowStyle;
 use crate::scene::Scene;
+use crate::selection::Selection;
 use crate::sidebar;
 use luna_core::path;
 use luna_core::places::{self, Drive, Place};
@@ -20,7 +21,7 @@ use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DOWN, VK_END,
-    VK_F5, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_UP,
+    VK_F5, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -33,6 +34,9 @@ const WM_LISTING: u32 = WM_APP + 1;
 const WHEEL_ROWS: f32 = 3.0;
 const TYPE_RESET: Duration = Duration::from_millis(900);
 const XBUTTON1: u16 = 1;
+/// Mouse-message key-state flags (winuser.h).
+const MK_SHIFT: usize = 0x0004;
+const MK_CONTROL: usize = 0x0008;
 /// `WM_DEVICECHANGE` (dbt.h): sent when drives are added or removed.
 const WM_DEVICECHANGE: u32 = 0x0219;
 
@@ -45,7 +49,7 @@ pub struct App {
     vp: Viewport,
     model: DirModel,
     history: History,
-    selected: Option<usize>,
+    sel: Selection,
     hover: Option<usize>,
     drag_grab: Option<f32>,
     last_tick: Option<Instant>,
@@ -74,7 +78,7 @@ impl App {
             vp: Viewport::new((ROW_DIP * scale).round(), 0, 1.0),
             model: DirModel::new(),
             history: History::default(),
-            selected: None,
+            sel: Selection::default(),
             hover: None,
             drag_grab: None,
             last_tick: None,
@@ -107,7 +111,7 @@ impl App {
                 )
             };
         });
-        self.selected = None;
+        self.sel.reset(0);
         self.hover = None;
         self.vp.count = 0;
         self.vp.jump_to(0.0);
@@ -116,7 +120,8 @@ impl App {
     }
 
     fn open_selected(&mut self) {
-        let Some(e) = self.selected.and_then(|i| self.model.entries.get(i)) else {
+        let target = self.sel.single().or(self.sel.focus);
+        let Some(e) = target.and_then(|i| self.model.entries.get(i)) else {
             return;
         };
         let full = path::join(&self.model.path, &e.name);
@@ -160,25 +165,22 @@ impl App {
         }
     }
 
-    fn style(&self) -> RowStyle {
-        RowStyle {
-            row_h: self.vp.row_h,
-            width: self.scene.list_w() as f32,
-            selected: self.selected,
-            hover: self.hover,
-        }
-    }
-
-    fn select(&mut self, row: Option<usize>, reveal: bool) -> Result<()> {
-        let old = std::mem::replace(&mut self.selected, row);
-        let rows: Vec<usize> = [old, row].into_iter().flatten().collect();
-        let style = self.style();
+    /// Applies a selection change, repaints visible rows and optionally scrolls `reveal` into view.
+    fn change_selection(
+        &mut self,
+        f: impl FnOnce(&mut Selection),
+        reveal: Option<usize>,
+    ) -> Result<()> {
+        self.sel.grow(self.model.entries.len());
+        f(&mut self.sel);
+        let style = row_style(&self.sel, self.vp.row_h, self.scene.list_w(), self.hover);
         self.scene
-            .repaint_rows(&self.fonts, &self.icons, &self.model.entries, &rows, &style)?;
-        if let (Some(r), true) = (row, reveal) {
+            .repaint_visible(&self.fonts, &self.icons, &self.model.entries, &style)?;
+        if let Some(r) = reveal {
             self.start_animation();
             self.vp.ensure_visible(r);
         }
+        self.dirty_chrome = true;
         self.render()
     }
 
@@ -192,6 +194,9 @@ impl App {
         let n = self.model.entries.len();
         match &self.model.state {
             LoadState::Loading => format!("Loading\u{2026} {n}"),
+            LoadState::Ready if self.sel.count() > 0 => {
+                format!("{} of {n} selected", self.sel.count())
+            }
             LoadState::Ready if n == 1 => "1 item".to_owned(),
             LoadState::Ready => format!("{n} items"),
             LoadState::Failed(_) => String::new(),
@@ -239,7 +244,7 @@ impl App {
             self.paint_sidebar()?;
             self.dirty_chrome = false;
         }
-        let style = self.style();
+        let style = row_style(&self.sel, self.vp.row_h, self.scene.list_w(), self.hover);
         self.scene.sync_list(
             &self.fonts,
             &self.icons,
@@ -265,8 +270,10 @@ impl App {
         }
         // SAFETY: Reads the current keyboard state of this thread.
         let ctrl = unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0;
+        // SAFETY: As above.
+        let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
         let last = self.vp.count.saturating_sub(1);
-        let cur = self.selected;
+        let cur = self.sel.focus;
         let page = self.vp.page_rows();
         let next = match vk {
             VK_RETURN => return self.act(|a| a.open_selected()),
@@ -279,6 +286,11 @@ impl App {
                 })
             }
             _ if self.vp.count == 0 => return Ok(false),
+            _ if ctrl && vk.0 == u16::from(b'A') => {
+                return self
+                    .change_selection(Selection::select_all, None)
+                    .map(|()| true)
+            }
             VK_DOWN => cur.map_or(0, |c| (c + 1).min(last)),
             VK_UP => cur.map_or(0, |c| c.saturating_sub(1)),
             VK_NEXT => cur.map_or(0, |c| (c + page).min(last)),
@@ -287,7 +299,14 @@ impl App {
             VK_END => last,
             _ => return Ok(false),
         };
-        self.select(Some(next), true).map(|()| true)
+        let apply = move |s: &mut Selection| {
+            if shift {
+                s.extend_to(next, ctrl)
+            } else {
+                s.click(next)
+            }
+        };
+        self.change_selection(apply, Some(next)).map(|()| true)
     }
 
     fn act(&mut self, f: impl FnOnce(&mut Self)) -> Result<bool> {
@@ -305,12 +324,14 @@ impl App {
         self.typed_at = Instant::now();
         self.typed.push(ch);
         let from = if self.typed.chars().count() == 1 {
-            self.selected.unwrap_or(usize::MAX)
+            self.sel.focus.unwrap_or(usize::MAX)
         } else {
-            self.selected.map_or(0, |s| s.wrapping_sub(1))
+            self.sel.focus.map_or(0, |s| s.wrapping_sub(1))
         };
         match self.model.find_prefix(&self.typed, from) {
-            Some(i) => self.select(Some(i), true).map(|()| true),
+            Some(i) => self
+                .change_selection(|s| s.click(i), Some(i))
+                .map(|()| true),
             None => Ok(true),
         }
     }
@@ -352,7 +373,7 @@ impl App {
         hit_test(lx, y, self.scene.list_w() as f32, s, &[])
     }
 
-    fn on_left_down(&mut self, x: f32, y: f32, double: bool) -> Result<()> {
+    fn on_left_down(&mut self, x: f32, y: f32, double: bool, keys: usize) -> Result<()> {
         let s = self.scene.scale;
         if let Some(path) = self
             .sidebar_hit(x, y)
@@ -374,7 +395,7 @@ impl App {
             }
             Hit::Header(key) => {
                 self.model.set_sort(key);
-                self.selected = None;
+                self.sel.reset(self.model.entries.len());
                 self.dirty_list = true;
                 self.dirty_chrome = true;
                 self.render()
@@ -395,8 +416,18 @@ impl App {
             }
             Hit::List => {
                 let row = self.vp.row_at(y - self.scene.list_top() as f32);
-                self.select(row, false)?;
-                if double && row.is_some() {
+                let (ctrl, shift) = (keys & MK_CONTROL != 0, keys & MK_SHIFT != 0);
+                self.change_selection(
+                    |sel| match row {
+                        Some(r) if shift => sel.extend_to(r, ctrl),
+                        Some(r) if ctrl => sel.toggle(r),
+                        Some(r) => sel.click(r),
+                        None if !ctrl && !shift => sel.reset(sel_len(sel)),
+                        None => {}
+                    },
+                    None,
+                )?;
+                if double && row.is_some() && !ctrl && !shift {
                     self.open_selected();
                     return self.render();
                 }
@@ -436,7 +467,7 @@ impl App {
         }
         let old = std::mem::replace(&mut self.hover, row);
         let rows: Vec<usize> = [old, row].into_iter().flatten().collect();
-        let style = self.style();
+        let style = row_style(&self.sel, self.vp.row_h, self.scene.list_w(), self.hover);
         self.scene
             .repaint_rows(&self.fonts, &self.icons, &self.model.entries, &rows, &style)?;
         self.render()
@@ -485,7 +516,12 @@ impl HostApp for App {
                 return Ok(false);
             }
             WM_LISTING => {
+                let was_loading = self.model.state == LoadState::Loading;
                 if self.model.drain() {
+                    // Completing a listing re-sorts entries, so indices may have moved.
+                    if was_loading && self.model.state != LoadState::Loading {
+                        self.sel.reset(self.model.entries.len());
+                    }
                     self.dirty_list = true;
                     self.dirty_chrome = true;
                     self.render()?;
@@ -502,8 +538,8 @@ impl HostApp for App {
             WM_CHAR => return self.on_char(char::from_u32(wparam.0 as u32).unwrap_or('\0')),
             WM_MOUSEMOVE => self.on_mouse_move(x, y)?,
             WM_MOUSELEAVE => self.on_mouse_move(-1.0, -1.0)?,
-            WM_LBUTTONDOWN => self.on_left_down(x, y, false)?,
-            WM_LBUTTONDBLCLK => self.on_left_down(x, y, true)?,
+            WM_LBUTTONDOWN => self.on_left_down(x, y, false, wparam.0)?,
+            WM_LBUTTONDBLCLK => self.on_left_down(x, y, true, wparam.0)?,
             WM_LBUTTONUP => {
                 if self.drag_grab.take().is_some() {
                     // SAFETY: Releasing the capture taken on mouse down.
@@ -523,4 +559,19 @@ impl HostApp for App {
         }
         Ok(true)
     }
+}
+
+/// Row painting style borrowing only the selection (keeps other `App` fields free to mutate).
+fn row_style(sel: &Selection, row_h: f32, list_w: u32, hover: Option<usize>) -> RowStyle<'_> {
+    RowStyle {
+        row_h,
+        width: list_w as f32,
+        selection: sel,
+        hover,
+    }
+}
+
+/// Number of rows a selection is sized for (used to clear while keeping capacity).
+fn sel_len(sel: &Selection) -> usize {
+    sel.capacity()
 }

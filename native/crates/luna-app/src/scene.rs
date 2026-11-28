@@ -330,6 +330,20 @@ impl Scene {
         Ok(())
     }
 
+    /// Repaints every materialized row in one update (bulk selection changes).
+    pub fn repaint_visible(
+        &mut self,
+        fonts: &Fonts,
+        icons: &IconCache,
+        entries: &[FileEntry],
+        style: &RowStyle,
+    ) -> Result<()> {
+        if self.valid.is_empty() {
+            return Ok(());
+        }
+        self.paint_rows(fonts, icons, entries, self.valid.clone(), style)
+    }
+
     fn rows_rect(&self, row_h: f32, range: &Range<usize>) -> RECT {
         RECT {
             left: 0,
