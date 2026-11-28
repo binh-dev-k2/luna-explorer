@@ -17,6 +17,7 @@
     i18n: I18nStore;
     selected: boolean;
     focused: boolean;
+    highlighted?: boolean;
     renaming: boolean;
     cut?: boolean;
     pending?: boolean;
@@ -31,7 +32,7 @@
   const FILE_ATTRIBUTE_HIDDEN = 0x2;
 
   let {
-    entry, index, iconUrl, sizeInfo, percent, visibleCols, i18n, selected, focused, renaming, cut = false, pending = false, showExtensions = true,
+    entry, index, iconUrl, sizeInfo, percent, visibleCols, i18n, selected, focused, highlighted = false, renaming, cut = false, pending = false, showExtensions = true,
     onPointerDownRow, onDblClickRow, onContextMenuRow, onCommitRename, onCancelRename,
   }: Props = $props();
 
@@ -82,6 +83,7 @@
   class="file-row"
   class:selected
   class:focused
+  class:highlighted
   class:cut-item={cut}
   class:pending-op={pending}
   class:hidden-item={(entry.attrs & FILE_ATTRIBUTE_HIDDEN) !== 0}

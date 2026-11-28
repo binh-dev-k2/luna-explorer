@@ -9,7 +9,7 @@ import type { SelectionStore } from './selection.svelte';
 import type { SizeStore } from './sizes.svelte';
 import type { ExplorerStore } from './tabs.svelte';
 import { createShellMenuStore } from './shellMenu.svelte';
-import { joinPath } from '../utils/format';
+import { joinPath, normalizeDisplayPath } from '../utils/format';
 
 export type ContextMenuActionId =
   | 'open'
@@ -56,6 +56,8 @@ export interface ContextDeps {
 export interface RevealRequest {
   seq: number;
   index: number;
+  center?: boolean;
+  highlight?: boolean;
 }
 
 export interface FileActionsDeps {
@@ -85,9 +87,10 @@ export function createFileActions({ explorer, selection, sizes, fileOps, runOp }
   let revealSeq = 0;
   let nextMenuId = 0;
 
-  function revealNames(names: readonly string[]) {
+  function revealNames(names: readonly string[], opts?: { center?: boolean; highlight?: boolean }): number {
     const idx = selection.selectByNames(names, explorer.entries);
-    if (idx >= 0) revealRequest = { seq: ++revealSeq, index: idx };
+    if (idx >= 0) revealRequest = { seq: ++revealSeq, index: idx, center: opts?.center, highlight: opts?.highlight };
+    return idx;
   }
 
   async function refreshAndRevealNew(before: ReadonlySet<string>, fallbackNames?: readonly string[]) {
@@ -239,6 +242,21 @@ export function createFileActions({ explorer, selection, sizes, fileOps, runOp }
     openEntry(entry: FileEntry) {
       const full = joinPath(explorer.path, entry.name);
       return entry.isDir ? explorer.navigate(full) : runOp(() => openPath(full));
+    },
+    async revealInFolder(dir: string, name: string) {
+      const normalizedDir = normalizeDisplayPath(dir);
+      if (!normalizedDir || !name) return;
+      const alreadyHere = explorer.status === 'ready' && explorer.path.toLowerCase() === normalizedDir.toLowerCase();
+      if (alreadyHere) {
+        if (revealNames([name], { center: true, highlight: true }) >= 0) return;
+        await explorer.refresh({ silent: true });
+        if (explorer.status !== 'ready' || explorer.path.toLowerCase() !== normalizedDir.toLowerCase()) return;
+        revealNames([name], { center: true, highlight: true });
+        return;
+      }
+      await explorer.navigate(normalizedDir);
+      if (explorer.status !== 'ready' || explorer.path.toLowerCase() !== normalizedDir.toLowerCase()) return;
+      revealNames([name], { center: true, highlight: true });
     },
     commitRename(entry: FileEntry, newName: string) {
       renamingIndex = null;

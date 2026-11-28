@@ -36,6 +36,14 @@
   let scrollTop = $state(0);
   let viewportHeight = $state(520);
   let viewportWidth = $state(860);
+  let highlightedIndex = $state(-1);
+  let lastRevealSeq = 0;
+  let highlightTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearHighlight() {
+    if (highlightTimer !== undefined) { clearTimeout(highlightTimer); highlightTimer = undefined; }
+    highlightedIndex = -1;
+  }
 
   const cellW = $derived(thumbSize === 192 ? 220 : 132);
   const cellH = $derived(thumbSize === 192 ? 236 : 148);
@@ -45,13 +53,28 @@
   let prevPath = '';
   $effect(() => {
     const p = path;
-    if (p !== prevPath) { prevPath = p; scrollTop = 0; untrack(() => { if (viewportEl) viewportEl.scrollTop = 0; }); }
+    if (p !== prevPath) { prevPath = p; scrollTop = 0; untrack(() => { clearHighlight(); if (viewportEl) viewportEl.scrollTop = 0; }); }
   });
-  $effect(() => { const req = revealRequest; if (req && req.index >= 0) untrack(() => scrollGridIntoView(req.index)); });
   $effect(() => {
     const el = viewportEl; if (!el) return;
     const sync = () => { viewportHeight = el.clientHeight || 520; viewportWidth = el.clientWidth || 860; };
     sync(); const obs = new ResizeObserver(sync); obs.observe(el); return () => obs.disconnect();
+  });
+  $effect(() => () => clearHighlight());
+  $effect(() => {
+    const req = revealRequest;
+    const el = viewportEl;
+    if (!req || req.index < 0 || !el || req.seq === lastRevealSeq) return;
+    lastRevealSeq = req.seq;
+    untrack(() => {
+      scrollGridIntoView(req.index, Boolean(req.center));
+      if (req.highlight) {
+        clearHighlight();
+        highlightedIndex = req.index;
+        highlightTimer = setTimeout(() => { highlightedIndex = -1; highlightTimer = undefined; }, 1600);
+        el.focus({ preventScroll: true });
+      }
+    });
   });
   $effect(() => {
     const dir = untrack(() => path);
@@ -71,11 +94,22 @@
     });
   });
 
-  function scrollGridIntoView(idx: number) {
+  function scrollGridIntoView(idx: number, center = false) {
     if (!viewportEl || idx < 0) return;
-    const top = Math.floor(idx / win.cols) * cellH;
-    if (top < viewportEl.scrollTop) viewportEl.scrollTop = top;
-    else if (top + cellH > viewportEl.scrollTop + viewportEl.clientHeight) viewportEl.scrollTop = top + cellH - viewportEl.clientHeight;
+    const cols = Math.max(1, win.cols);
+    const h = viewportEl.clientHeight || viewportHeight;
+    const top = Math.floor(idx / cols) * cellH;
+    let nextTop: number | null = null;
+    if (center) {
+      const totalRows = Math.ceil(entries.length / cols);
+      const maxTop = Math.max(0, totalRows * cellH - h);
+      nextTop = Math.max(0, Math.min(maxTop, Math.round(top - (h - cellH) / 2)));
+    } else if (top < viewportEl.scrollTop) {
+      nextTop = top;
+    } else if (top + cellH > viewportEl.scrollTop + h) {
+      nextTop = top + cellH - h;
+    }
+    if (nextTop !== null) { viewportEl.scrollTop = nextTop; scrollTop = nextTop; }
   }
 
   function handleItemContextMenu(i: number, ev: MouseEvent) {
@@ -105,7 +139,7 @@
             {@const thumb = entry.isDir ? undefined : thumbnails.get(full, thumbSize, entry.modified, entry.size)}
             {@const icon = icons.getIcon(iconKeyForEntry(path, entry))}
             <div role="option" tabindex={selection.focusedIndex === idx ? 0 : -1} aria-selected={selection.isSelected(idx)}
-              class="grid-card" class:selected={selection.isSelected(idx)} class:cut-item={Boolean(cutPaths?.has(full.toLowerCase()))}
+              class="grid-card" class:selected={selection.isSelected(idx)} class:highlighted={highlightedIndex === idx} class:cut-item={Boolean(cutPaths?.has(full.toLowerCase()))}
               class:pending-op={Boolean(pendingPaths?.has(full.toLowerCase()))} class:hidden-item={(entry.attrs & 0x2) !== 0} style="height: {cellH - 8}px"
               onpointerdown={(e) => e.button === 0 && renamingIndex === null && selection.click(idx, { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey }, entries.length)}
               ondblclick={() => renamingIndex === null && onOpenEntry(entry)} oncontextmenu={(e) => handleItemContextMenu(idx, e)}>
@@ -138,6 +172,9 @@
   .grid-card { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 6px; border: 1px solid transparent; border-radius: 9px; cursor: default; user-select: none; transition: background var(--dur-fast) var(--ease-orca), border-color var(--dur-fast) var(--ease-orca); }
   .grid-card:hover { background: var(--bg-hover); }
   .grid-card.selected { background: var(--accent-tint); border-color: var(--accent-border); }
+  .grid-card.highlighted { border-color: var(--accent); animation: grid-reveal-pulse 1.5s var(--ease-orca); }
+  @keyframes grid-reveal-pulse { 0%, 40% { background: color-mix(in srgb, var(--accent) 32%, transparent); } 100% { background: var(--accent-tint); } }
+  @media (prefers-reduced-motion: reduce) { .grid-card.highlighted { animation: none; background: color-mix(in srgb, var(--accent) 26%, transparent); } }
   .grid-card.cut-item, .grid-card.hidden-item { opacity: 0.56; } .grid-card.pending-op { opacity: 0.34; pointer-events: none; }
   .grid-thumb { display: grid; place-items: center; overflow: hidden; border-radius: 7px; background: var(--bg-panel); }
   .thumb-img { width: 100%; height: 100%; object-fit: cover; display: block; } .thumb-fallback { width: 36px; height: 36px; object-fit: contain; }

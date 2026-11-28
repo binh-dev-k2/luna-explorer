@@ -42,6 +42,14 @@
   let viewportHeight = $state(520);
   let sortStatusText = $state('');
   let rubberBand = $state<RubberBandRect | null>(null);
+  let highlightedIndex = $state(-1);
+  let lastRevealSeq = 0;
+  let highlightTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearHighlight() {
+    if (highlightTimer !== undefined) { clearTimeout(highlightTimer); highlightTimer = undefined; }
+    highlightedIndex = -1;
+  }
 
   const band = createRubberBandController({
     rowHeight: ROW_HEIGHT, canStart: () => renamingIndex === null, getViewport: () => viewportEl,
@@ -54,9 +62,8 @@
   let prevPath = '';
   $effect(() => {
     const p = path;
-    if (p !== prevPath) { prevPath = p; scrollTop = 0; untrack(() => { if (viewportEl) viewportEl.scrollTop = 0; }); }
+    if (p !== prevPath) { prevPath = p; scrollTop = 0; untrack(() => { clearHighlight(); if (viewportEl) viewportEl.scrollTop = 0; }); }
   });
-  $effect(() => { const req = revealRequest; if (req && req.index >= 0) untrack(() => scrollIntoViewIfNeeded(req.index)); });
   $effect(() => {
     const pane = listPaneEl; if (!pane) return;
     const sync = () => (paneWidth = pane.clientWidth || 960);
@@ -67,14 +74,39 @@
     const sync = () => (viewportHeight = el.clientHeight || 520);
     sync(); const obs = new ResizeObserver(sync); obs.observe(el); return () => obs.disconnect();
   });
+  $effect(() => () => clearHighlight());
+  $effect(() => {
+    const req = revealRequest;
+    const el = viewportEl;
+    if (!req || req.index < 0 || !el || req.seq === lastRevealSeq) return;
+    lastRevealSeq = req.seq;
+    untrack(() => {
+      scrollIntoViewIfNeeded(req.index, Boolean(req.center));
+      if (req.highlight) {
+        clearHighlight();
+        highlightedIndex = req.index;
+        highlightTimer = setTimeout(() => { highlightedIndex = -1; highlightTimer = undefined; }, 1600);
+        el.focus({ preventScroll: true });
+      }
+    });
+  });
   $effect(() => { icons.requestVisible(visibleRows.map((e) => iconKeyForEntry(untrack(() => path), e))); });
 
-  function scrollIntoViewIfNeeded(idx: number) {
+  function scrollIntoViewIfNeeded(idx: number, center = false) {
     if (!viewportEl || idx < 0) return;
+    const h = viewportEl.clientHeight || viewportHeight;
     const top = idx * ROW_HEIGHT;
     const bottom = top + ROW_HEIGHT;
-    if (top < viewportEl.scrollTop) viewportEl.scrollTop = top;
-    else if (bottom > viewportEl.scrollTop + viewportEl.clientHeight) viewportEl.scrollTop = bottom - viewportEl.clientHeight;
+    let nextTop: number | null = null;
+    if (center) {
+      const maxTop = Math.max(0, entries.length * ROW_HEIGHT - h);
+      nextTop = Math.max(0, Math.min(maxTop, Math.round(top - (h - ROW_HEIGHT) / 2)));
+    } else if (top < viewportEl.scrollTop) {
+      nextTop = top;
+    } else if (bottom > viewportEl.scrollTop + h) {
+      nextTop = bottom - h;
+    }
+    if (nextTop !== null) { viewportEl.scrollTop = nextTop; scrollTop = nextTop; }
   }
 
   function handleRowContextMenu(i: number, ev: MouseEvent) {
@@ -132,7 +164,7 @@
             <FileRow
               {entry} index={rowIndex} iconUrl={icons.getIcon(iconKeyForEntry(path, entry))} {showExtensions}
               sizeInfo={sizes.get(entry.name)} percent={sizes.percentOf(entry.name, entry.size, entry.isDir)} visibleCols={layout.visibleSet} {i18n}
-              selected={selection.isSelected(rowIndex)} focused={selection.focusedIndex === rowIndex}
+              selected={selection.isSelected(rowIndex)} focused={selection.focusedIndex === rowIndex} highlighted={highlightedIndex === rowIndex}
               renaming={renamingIndex === rowIndex} cut={Boolean(cutPaths?.has(fullLower))} pending={Boolean(pendingPaths?.has(fullLower))}
               onPointerDownRow={(i, ev) => ev.button === 0 && renamingIndex === null && selection.click(i, { ctrl: ev.ctrlKey || ev.metaKey, shift: ev.shiftKey }, entries.length)}
               onDblClickRow={onOpenEntry} onContextMenuRow={handleRowContextMenu} {onCommitRename} {onCancelRename}

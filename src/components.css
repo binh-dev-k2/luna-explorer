@@ -214,6 +214,9 @@
 .file-row:hover { background: var(--bg-hover); }
 .file-row.selected { background: var(--bg-active); }
 .file-row.focused { border-color: var(--accent-border); }
+.file-row.highlighted { border-color: var(--accent); animation: reveal-pulse 1.5s var(--ease-orca); }
+@keyframes reveal-pulse { 0%, 40% { background: color-mix(in srgb, var(--accent) 32%, transparent); } 100% { background: var(--bg-active); } }
+@media (prefers-reduced-motion: reduce) { .file-row.highlighted { animation: none; background: color-mix(in srgb, var(--accent) 26%, transparent); } }
 .cut-item { opacity: 0.48; }
 .hidden-item { opacity: 0.62; }
 .pending-op { opacity: 0.34; pointer-events: none; }

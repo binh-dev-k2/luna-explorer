@@ -6,7 +6,7 @@
 
   let { search, currentPath, i18n, onOpenHit, onRevealDir }: {
     search: SearchStore; currentPath: string; i18n: ReturnType<typeof createI18nStore>;
-    onOpenHit: (hit: SearchHit) => void; onRevealDir: (dir: string) => void;
+    onOpenHit: (hit: SearchHit) => void; onRevealDir: (dir: string, name: string) => void;
   } = $props();
 
   let dialogEl: HTMLDialogElement | undefined = $state();
@@ -41,7 +41,7 @@
 
   function pickHit(hit: SearchHit, revealOnly: boolean) {
     search.closePanel();
-    if (revealOnly) onRevealDir(hit.parentDir);
+    if (revealOnly) onRevealDir(hit.parentDir, hit.name);
     else onOpenHit(hit);
   }
 </script>

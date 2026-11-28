@@ -143,7 +143,7 @@
   </footer>
   <ConfirmDialog open={actions.pendingPermanentPaths.length > 0} title={i18n.t('confirmDeleteTitle')} message={i18n.t('confirmDeleteMessage', { count: actions.pendingPermanentPaths.length })} cancelText={i18n.t('cancel')} confirmText={i18n.t('deleteForever')} onConfirm={() => actions.executeDelete(actions.pendingPermanentPaths, true)} onCancel={() => actions.cancelDelete()} />
   <CreateItemDialog mode={actions.createDialogMode} existingNames={explorer.entries.map((e) => e.name)} {i18n} onConfirm={(n) => actions.createItem(n)} onCancel={() => actions.cancelCreate()} />
-  {#if SearchPanelComp}<SearchPanelComp {search} currentPath={explorer.path} {i18n} onOpenHit={(h: { isDir: boolean; path: string }) => (h.isDir ? void explorer.navigate(h.path) : void runOp(() => openPath(h.path)))} onRevealDir={(d: string) => void explorer.navigate(d)} />{/if}
+  {#if SearchPanelComp}<SearchPanelComp {search} currentPath={explorer.path} {i18n} onOpenHit={(h: { isDir: boolean; path: string }) => (h.isDir ? void explorer.navigate(h.path) : void runOp(() => openPath(h.path)))} onRevealDir={(d: string, n: string) => void actions.revealInFolder(d, n)} />{/if}
   <FileOpToast tasks={fileOps.tasks} {i18n} onCancel={(id) => fileOps.requestCancel(id)} onDismiss={(id) => fileOps.dismiss(id)} />
   <ContextMenu menu={actions.contextMenu} shellItems={actions.shellItems} shellLoading={actions.shellLoading} shellError={actions.shellError} {i18n} onAction={(id) => actions.runContextAction(id, { pins, i18n, onOpenInNewTab: (t) => tabManager.openTab(t) })} onRequestShellAddons={() => actions.requestShellAddons()} onShellAction={(id) => actions.runShellAction(id)} onClose={() => actions.closeContextMenu()} />
 </div>
