@@ -71,6 +71,10 @@ impl HostApp for App {
                     self.dirty_chrome = true;
                     self.render()?;
                 }
+                let other_changed = self.split_other.as_mut().is_some_and(|o| o.drain());
+                if other_changed {
+                    self.refresh_other_pane()?;
+                }
             }
             WM_MOUSEWHEEL => {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;

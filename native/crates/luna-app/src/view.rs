@@ -5,10 +5,14 @@ use super::*;
 impl App {
     /// Title and "size, files, folders" line for the current folder.
     pub(super) fn summary(&self) -> paint::Summary {
-        let title = path::segments(&self.model.path)
-            .last()
-            .map(|(l, _)| l.clone())
-            .unwrap_or_default();
+        let title = if self.scene.split {
+            self.model.path.clone()
+        } else {
+            path::segments(&self.model.path)
+                .last()
+                .map(|(l, _)| l.clone())
+                .unwrap_or_default()
+        };
         let (mut files, mut folders, mut bytes) = (0usize, 0usize, 0u64);
         for e in &self.model.entries {
             if e.is_dir {

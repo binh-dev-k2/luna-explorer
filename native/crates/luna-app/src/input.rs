@@ -47,7 +47,7 @@ impl App {
                 .and_then(|()| self.render())
                 .map(|()| true);
         }
-        if vk == VK_F6 && self.scene.split {
+        if (vk == VK_F6 || (vk == VK_TAB && !ctrl)) && self.scene.split {
             return self
                 .focus_other()
                 .and_then(|()| self.render())
@@ -75,7 +75,13 @@ impl App {
         let next = match vk {
             VK_RETURN => return self.act(|a| a.open_selected()),
             VK_BACK => return self.act(|a| a.press(Button::Up)),
+            VK_F5 if self.scene.split => {
+                // SAFETY: Reads the keyboard state of this thread.
+                let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
+                return self.act(|a| a.transfer_to_other(shift));
+            }
             VK_F5 => return self.act(|a| a.press(Button::Refresh)),
+            _ if ctrl && vk.0 == u16::from(b'R') => return self.act(|a| a.press(Button::Refresh)),
             _ if ctrl && vk.0 == u16::from(b'H') => {
                 return self.act(|a| {
                     a.model.show_hidden = !a.model.show_hidden;

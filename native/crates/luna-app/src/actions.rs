@@ -136,6 +136,13 @@ impl App {
         if any {
             // Reload clears the status message, so set the result afterwards.
             self.reload(None);
+            if self.scene.split {
+                // The other pane may be the source or destination: reload it too.
+                let _ = self
+                    .focus_other()
+                    .map(|()| self.reload(None))
+                    .and_then(|()| self.focus_other());
+            }
             self.flash = message;
         }
     }
@@ -269,5 +276,28 @@ impl App {
                 )
             };
         }
+    }
+
+    /// Split view: copy (or move) the selection into the other pane's folder.
+    pub(super) fn transfer_to_other(&mut self, move_items: bool) {
+        let Some(dest) = self.split_other.as_ref().map(|o| o.path().to_owned()) else {
+            return;
+        };
+        if dest == crate::home::HOME || dest.eq_ignore_ascii_case(&self.model.path) {
+            self.flash = Some("Open a different folder in the other pane".to_owned());
+            self.dirty_status = true;
+            return;
+        }
+        let kind = if move_items {
+            OpKind::Move
+        } else {
+            OpKind::Copy
+        };
+        let sources = self.selected_paths();
+        self.run_op(OpRequest {
+            kind,
+            sources,
+            dest: Some(dest),
+        });
     }
 }

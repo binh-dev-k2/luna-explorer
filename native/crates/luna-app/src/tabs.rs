@@ -14,6 +14,20 @@ pub(super) struct TabState {
 }
 
 impl TabState {
+    /// Applies listing results that arrived while parked. Returns `true` when entries changed.
+    pub(super) fn drain(&mut self) -> bool {
+        let was_loading = self.model.state == LoadState::Loading;
+        let changed = self.model.drain();
+        if changed && was_loading && self.model.state != LoadState::Loading {
+            self.sel.reset(self.model.entries.len());
+        }
+        changed
+    }
+
+    pub(super) fn path(&self) -> &str {
+        &self.model.path
+    }
+
     /// A new pane/tab state around an already opened model.
     pub(super) fn fresh(model: DirModel, view: crate::layout::View) -> Self {
         Self {

@@ -118,17 +118,24 @@ pub struct Columns {
 }
 
 pub fn columns(width: f32, s: f32) -> Columns {
+    // Narrow panes (split view) drop Type, then Date, so names stay readable.
+    let compact = width < 640.0 * s;
+    let tiny = width < 470.0 * s;
+    let size_w = if tiny { 80.0 } else { 100.0 } * s;
+    let kind_w = if compact { 0.0 } else { 130.0 * s };
+    let date_w = if tiny { 0.0 } else { 150.0 * s };
     let size_end = width - 22.0 * s;
-    let size_start = size_end - 100.0 * s;
-    let kind_start = size_start - 130.0 * s;
-    let date_start = kind_start - 150.0 * s;
+    let size_start = size_end - size_w;
+    let kind_start = size_start - kind_w;
+    let date_start = kind_start - date_w;
     let name_start = 42.0 * s;
     let clampx = |x: f32| x.max(name_start);
+    let gap = |w: f32, g: f32| if w > 0.0 { g * s } else { 0.0 };
     Columns {
         icon_x: 14.0 * s,
         name: (name_start, clampx(date_start - 12.0 * s)),
-        date: (clampx(date_start), clampx(kind_start - 10.0 * s)),
-        kind: (clampx(kind_start), clampx(size_start - 10.0 * s)),
+        date: (clampx(date_start), clampx(kind_start - gap(date_w, 10.0))),
+        kind: (clampx(kind_start), clampx(size_start - gap(kind_w, 10.0))),
         size: (clampx(size_start), clampx(size_end)),
     }
 }
@@ -238,6 +245,21 @@ pub fn hit_test(x: f32, y: f32, width: f32, s: f32, crumbs: &[(f32, f32)]) -> Hi
 mod tests {
     use super::{button_x, columns, header_column, hit_test, Button, Hit};
     use luna_core::sort::SortKey;
+
+    #[test]
+    fn narrow_panes_drop_type_then_date() {
+        let wide = columns(1000.0, 1.0);
+        assert!(wide.kind.1 > wide.kind.0 && wide.date.1 > wide.date.0);
+        let mid = columns(560.0, 1.0);
+        assert!(mid.kind.1 <= mid.kind.0, "type hidden");
+        assert!(mid.date.1 > mid.date.0, "date kept");
+        let narrow = columns(420.0, 1.0);
+        assert!(narrow.date.1 <= narrow.date.0, "date hidden");
+        assert!(
+            narrow.name.1 - narrow.name.0 > 200.0,
+            "name keeps most of the width"
+        );
+    }
 
     #[test]
     fn sort_chips_are_ordered_and_hit() {
