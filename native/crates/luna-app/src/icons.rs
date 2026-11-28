@@ -1,0 +1,190 @@
+//! Real Windows shell icons, rendered as Direct2D bitmaps and cached per file type.
+//!
+//! Icons are looked up by *type* (folder, extension) with `SHGFI_USEFILEATTRIBUTES`, so the
+//! lookup never touches the disk and is cheap enough for the UI thread. Per-file icons
+//! (`.exe`, `.lnk`, `.ico`) need disk access and will move to the preview broker later.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use luna_core::FileEntry;
+use windows::core::{Result, PCWSTR};
+use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap1, ID2D1DeviceContext};
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+    WICBitmapDitherTypeNone, WICBitmapPaletteTypeMedianCut,
+};
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
+use windows::Win32::UI::Shell::{
+    SHGetFileInfoW, SHGetImageList, SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES,
+    SHIL_LARGE,
+};
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
+
+/// Extensions whose icon differs per file; they get a generic type icon for now.
+const PER_FILE_EXTS: [&str; 5] = ["exe", "lnk", "ico", "url", "cur"];
+
+/// Cache key for an entry's icon.
+pub fn icon_key(entry: &FileEntry) -> String {
+    if entry.is_dir {
+        return "<dir>".to_owned();
+    }
+    let ext = entry.ext();
+    if ext.is_empty() {
+        "<file>".to_owned()
+    } else {
+        ext
+    }
+}
+
+/// Pseudo file name handed to the shell for a key (only the extension matters).
+fn probe_name(key: &str) -> String {
+    match key {
+        "<dir>" => "folder".to_owned(),
+        "<file>" => "file".to_owned(),
+        ext if PER_FILE_EXTS.contains(&ext) => format!("generic.{ext}"),
+        ext => format!("x.{ext}"),
+    }
+}
+
+pub struct IconCache {
+    wic: IWICImagingFactory,
+    list: IImageList,
+    bitmaps: RefCell<HashMap<String, Option<ID2D1Bitmap1>>>,
+}
+
+impl IconCache {
+    /// Requires COM to be initialized on this thread.
+    pub fn new() -> Result<Self> {
+        // SAFETY: Standard in-proc WIC factory creation on a COM-initialized thread.
+        let wic: IWICImagingFactory =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }?;
+        // SAFETY: Returns the shell's shared 32x32 (at 96 DPI) system image list.
+        let list: IImageList = unsafe { SHGetImageList(SHIL_LARGE as i32) }?;
+        Ok(Self {
+            wic,
+            list,
+            bitmaps: RefCell::new(HashMap::new()),
+        })
+    }
+
+    /// Bitmap for `entry`, created on first use with `dc`'s device. `None` if the shell has none.
+    pub fn get(&self, dc: &ID2D1DeviceContext, entry: &FileEntry) -> Option<ID2D1Bitmap1> {
+        let key = icon_key(entry);
+        if let Some(hit) = self.bitmaps.borrow().get(&key) {
+            return hit.clone();
+        }
+        let bitmap = self.create(dc, &key, entry.is_dir).ok();
+        self.bitmaps.borrow_mut().insert(key, bitmap.clone());
+        bitmap
+    }
+
+    fn create(&self, dc: &ID2D1DeviceContext, key: &str, is_dir: bool) -> Result<ID2D1Bitmap1> {
+        let hicon = self.shell_icon(key, is_dir)?;
+        let result = self.to_bitmap(dc, hicon);
+        // SAFETY: Destroying the icon we received from the image list, exactly once.
+        let _ = unsafe { DestroyIcon(hicon) };
+        result
+    }
+
+    /// Large (32 px at 96 DPI) shell icon for a type key. Caller must `DestroyIcon` it.
+    fn shell_icon(&self, key: &str, is_dir: bool) -> Result<HICON> {
+        let name = luna_core::path::to_wide_z(&probe_name(key));
+        let attrs = if is_dir {
+            FILE_ATTRIBUTE_DIRECTORY
+        } else {
+            FILE_ATTRIBUTE_NORMAL
+        };
+        let mut info = SHFILEINFOW::default();
+        // SAFETY: `name` is NUL-terminated, `info` is a correctly sized out struct; with
+        // USEFILEATTRIBUTES the shell does not access the file system.
+        let ok = unsafe {
+            SHGetFileInfoW(
+                PCWSTR(name.as_ptr()),
+                attrs,
+                Some(&raw mut info),
+                size_of::<SHFILEINFOW>() as u32,
+                SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES,
+            )
+        };
+        if ok == 0 {
+            return Err(windows::core::Error::from(
+                windows::Win32::Foundation::E_FAIL,
+            ));
+        }
+        // SAFETY: Index came from the same system image list.
+        unsafe { self.list.GetIcon(info.iIcon, ILD_TRANSPARENT.0) }
+    }
+
+    fn to_bitmap(&self, dc: &ID2D1DeviceContext, hicon: HICON) -> Result<ID2D1Bitmap1> {
+        // SAFETY: WIC objects are used on the creating thread; the HICON is valid for the call.
+        unsafe {
+            let source = self.wic.CreateBitmapFromHICON(hicon)?;
+            let converter = self.wic.CreateFormatConverter()?;
+            converter.Initialize(
+                &source,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeMedianCut,
+            )?;
+            dc.CreateBitmapFromWicBitmap(&converter, None)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{icon_key, probe_name};
+    use luna_core::FileEntry;
+
+    fn e(name: &str, is_dir: bool) -> FileEntry {
+        FileEntry {
+            name: name.into(),
+            is_dir,
+            size: 0,
+            modified: 0,
+            attrs: 0,
+        }
+    }
+
+    #[test]
+    fn shell_returns_icons_for_folders_and_types() {
+        use super::IconCache;
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
+        // SAFETY: Test thread initializes its own STA.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let cache = IconCache::new().expect("WIC + system image list");
+        for (key, is_dir) in [
+            ("<dir>", true),
+            ("txt", false),
+            ("<file>", false),
+            ("exe", false),
+        ] {
+            let icon = cache.shell_icon(key, is_dir).expect("shell icon");
+            assert!(!icon.is_invalid());
+            // SAFETY: WIC conversion of a valid icon, then destroy it once.
+            unsafe {
+                let wic = cache.wic.CreateBitmapFromHICON(icon).expect("wic bitmap");
+                let (mut w, mut h) = (0, 0);
+                wic.GetSize(&raw mut w, &raw mut h).expect("size");
+                assert!(w >= 16 && h >= 16);
+                let _ = DestroyIcon(icon);
+            }
+        }
+    }
+
+    #[test]
+    fn keys_group_by_type() {
+        assert_eq!(icon_key(&e("Photos", true)), "<dir>");
+        assert_eq!(icon_key(&e("a.PNG", false)), "png");
+        assert_eq!(icon_key(&e("Makefile", false)), "<file>");
+        assert_eq!(probe_name("png"), "x.png");
+        assert_eq!(probe_name("exe"), "generic.exe");
+        assert_eq!(probe_name("<dir>"), "folder");
+    }
+}

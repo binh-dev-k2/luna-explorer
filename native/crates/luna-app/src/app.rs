@@ -3,6 +3,7 @@
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
+use crate::icons::IconCache;
 use crate::layout::{hit_test, Button, Hit, ROW_DIP};
 use crate::model::{DirModel, LoadState};
 use crate::nav::History;
@@ -36,6 +37,7 @@ pub struct App {
     gpu: GpuDevice,
     scene: Scene,
     fonts: Fonts,
+    icons: IconCache,
     vp: Viewport,
     model: DirModel,
     history: History,
@@ -60,6 +62,7 @@ impl App {
             gpu,
             scene,
             fonts,
+            icons: IconCache::new()?,
             vp: Viewport::new((ROW_DIP * scale).round(), 0, 1.0),
             model: DirModel::new(),
             history: History::default(),
@@ -159,7 +162,7 @@ impl App {
         let rows: Vec<usize> = [old, row].into_iter().flatten().collect();
         let style = self.style();
         self.scene
-            .repaint_rows(&self.fonts, &self.model.entries, &rows, &style)?;
+            .repaint_rows(&self.fonts, &self.icons, &self.model.entries, &rows, &style)?;
         if let (Some(r), true) = (row, reveal) {
             self.start_animation();
             self.vp.ensure_visible(r);
@@ -224,8 +227,13 @@ impl App {
             self.dirty_chrome = false;
         }
         let style = self.style();
-        self.scene
-            .sync_list(&self.fonts, &self.model.entries, &self.vp, &style)?;
+        self.scene.sync_list(
+            &self.fonts,
+            &self.icons,
+            &self.model.entries,
+            &self.vp,
+            &style,
+        )?;
         self.scene.sync_thumb(&self.gpu, &self.fonts, &self.vp)?;
         // SAFETY: Commits this thread's pending composition changes.
         unsafe { self.gpu.dcomp.Commit() }
@@ -371,7 +379,7 @@ impl App {
         let rows: Vec<usize> = [old, row].into_iter().flatten().collect();
         let style = self.style();
         self.scene
-            .repaint_rows(&self.fonts, &self.model.entries, &rows, &style)?;
+            .repaint_rows(&self.fonts, &self.icons, &self.model.entries, &rows, &style)?;
         self.render()
     }
 }

@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use crate::icons::IconCache;
 use crate::layout::{button_x, columns, BUTTONS};
 use luna_core::format;
 use luna_core::sort::SortKey;
@@ -9,6 +10,7 @@ use luna_core::FileEntry;
 use luna_render::{px_rect, rgba, Color};
 use luna_ui::theme::PALETTE;
 use luna_ui::Painter;
+use windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
 
 /// One breadcrumb segment already positioned by the scene.
 pub struct Crumb {
@@ -128,7 +130,13 @@ pub struct RowStyle {
     pub hover: Option<usize>,
 }
 
-pub fn rows(p: &mut Painter, entries: &[FileEntry], range: Range<usize>, st: &RowStyle) {
+pub fn rows(
+    p: &mut Painter,
+    icons: &IconCache,
+    entries: &[FileEntry],
+    range: Range<usize>,
+    st: &RowStyle,
+) {
     let s = p.scale;
     let c = columns(st.width, s);
     let fonts = p.fonts;
@@ -151,12 +159,24 @@ pub fn rows(p: &mut Painter, entries: &[FileEntry], range: Range<usize>, st: &Ro
         }
         let icon = 16.0 * s;
         let iy = top + (st.row_h - icon) / 2.0;
-        let radius = if e.is_dir { 3.0 * s } else { 2.0 * s };
-        p.fill_round(
-            px_rect(c.icon_x, iy, c.icon_x + icon, iy + icon),
-            radius,
-            icon_color(e),
-        );
+        let dest = px_rect(c.icon_x, iy, c.icon_x + icon, iy + icon);
+        match icons.get(p.dc, e) {
+            // SAFETY: Bitmap was created on this context's device; `dest` is a local.
+            Some(bmp) => unsafe {
+                p.dc.DrawBitmap(
+                    &bmp,
+                    Some(&raw const dest),
+                    1.0,
+                    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                    None,
+                    None,
+                );
+            },
+            None => {
+                let radius = if e.is_dir { 3.0 * s } else { 2.0 * s };
+                p.fill_round(dest, radius, icon_color(e));
+            }
+        }
         let name_color = if e.is_hidden() {
             PALETTE.text_muted
         } else {

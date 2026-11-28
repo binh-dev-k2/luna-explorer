@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 
+use crate::icons::IconCache;
 use crate::layout::{crumbs_x, HEADER_DIP, TOOLBAR_DIP};
 use crate::paint::{self, Crumb, RowStyle, ToolbarState};
 use luna_core::path;
@@ -252,6 +253,7 @@ impl Scene {
     pub fn sync_list(
         &mut self,
         fonts: &Fonts,
+        icons: &IconCache,
         entries: &[FileEntry],
         vp: &Viewport,
         style: &RowStyle,
@@ -260,7 +262,7 @@ impl Scene {
         let mut painted = 0;
         for range in missing_ranges(&self.valid, &want) {
             painted += range.len();
-            self.paint_rows(fonts, entries, range, style)?;
+            self.paint_rows(fonts, icons, entries, range, style)?;
         }
         if self.valid != want {
             self.valid = want.clone();
@@ -278,12 +280,13 @@ impl Scene {
     pub fn repaint_rows(
         &mut self,
         fonts: &Fonts,
+        icons: &IconCache,
         entries: &[FileEntry],
         rows: &[usize],
         style: &RowStyle,
     ) -> Result<()> {
         for &row in rows.iter().filter(|r| self.valid.contains(r)) {
-            self.paint_rows(fonts, entries, row..row + 1, style)?;
+            self.paint_rows(fonts, icons, entries, row..row + 1, style)?;
         }
         Ok(())
     }
@@ -300,6 +303,7 @@ impl Scene {
     fn paint_rows(
         &self,
         fonts: &Fonts,
+        icons: &IconCache,
         entries: &[FileEntry],
         range: Range<usize>,
         style: &RowStyle,
@@ -313,7 +317,7 @@ impl Scene {
         };
         draw_surface(&self.list_surface, area, PALETTE.base, |dc| {
             let mut p = Painter::new(dc, fonts, self.scale)?;
-            paint::rows(&mut p, entries, range, style);
+            paint::rows(&mut p, icons, entries, range, style);
             Ok(())
         })
     }

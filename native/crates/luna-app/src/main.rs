@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod icons;
 mod layout;
 mod model;
 mod nav;
@@ -9,8 +10,11 @@ mod paint;
 mod scene;
 
 use windows::core::w;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 
 fn main() {
+    // SAFETY: Initializes COM (STA) once on the UI thread for shell icons and WIC.
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     let start = start_folder(std::env::args().nth(1), std::env::var("USERPROFILE").ok());
     let result = luna_ui::host::run(
         w!("LunaExplorerMain"),
