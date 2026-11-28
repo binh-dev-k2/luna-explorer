@@ -12,8 +12,14 @@ impl App {
             true,
         ];
         let cur = self.model.path.clone();
-        self.scene
-            .paint_toolbar(&self.gpu, &self.fonts, &cur, enabled, "", self.hot)
+        self.scene.paint_toolbar(
+            &self.gpu,
+            &self.fonts,
+            &cur,
+            enabled,
+            (self.model.filter(), self.search_active),
+            self.hot,
+        )
     }
 
     /// Home page, or the folder summary + column header.
@@ -99,5 +105,49 @@ impl App {
             return None;
         }
         home::hit(&self.home_cards, lx, ly)
+    }
+
+    pub(super) fn status(&self) -> String {
+        let n = self.model.entries.len();
+        if self.is_home() {
+            return format!("{} drives", self.drives.len());
+        }
+        match &self.model.state {
+            LoadState::Loading => format!("Loading\u{2026} {n}"),
+            LoadState::Ready if self.flash.is_some() => self.flash.clone().unwrap_or_default(),
+            LoadState::Ready if !self.model.filter().is_empty() => {
+                format!("{n} of {} items match", self.model.total())
+            }
+            LoadState::Ready if self.sel.count() > 0 => {
+                format!("{} of {n} selected", self.sel.count())
+            }
+            LoadState::Ready if n == 1 => "1 item".to_owned(),
+            LoadState::Ready => format!("{n} items"),
+            LoadState::Failed(_) => String::new(),
+        }
+    }
+
+    pub(super) fn notice(&self) -> Option<String> {
+        if self.is_home() {
+            return None;
+        }
+        match &self.model.state {
+            LoadState::Failed(msg) => Some(msg.clone()),
+            LoadState::Loading if self.model.entries.is_empty() => {
+                Some("Loading\u{2026}".to_owned())
+            }
+            LoadState::Ready
+                if self.model.entries.is_empty() && !self.model.filter().is_empty() =>
+            {
+                Some(format!(
+                    "No items match \u{201C}{}\u{201D}",
+                    self.model.filter()
+                ))
+            }
+            LoadState::Ready if self.model.entries.is_empty() => {
+                Some("This folder is empty".to_owned())
+            }
+            _ => None,
+        }
     }
 }

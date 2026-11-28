@@ -18,6 +18,18 @@ impl App {
         let ctrl = unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0;
         // SAFETY: As above.
         let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
+        if self.search_active {
+            // While typing, file shortcuts (Delete, Ctrl+C, …) must not act on the selection.
+            return self.search_key(vk, ctrl).unwrap_or(Ok(false));
+        }
+        if ctrl && (vk.0 == u16::from(b'F') || vk.0 == u16::from(b'E')) {
+            self.focus_search(true);
+            return self.render().map(|()| true);
+        }
+        if vk == VK_ESCAPE && !self.model.filter().is_empty() {
+            self.focus_search(true);
+            return self.search_key(VK_ESCAPE, false).unwrap_or(Ok(true));
+        }
         let last = self.vp.count.saturating_sub(1);
         let cur = self.sel.focus;
         let step = if self.view == crate::layout::View::Grid {
@@ -80,6 +92,9 @@ impl App {
     }
 
     pub(super) fn on_char(&mut self, ch: char) -> Result<bool> {
+        if self.search_active {
+            return self.search_char(ch);
+        }
         if ch.is_control() || self.model.entries.is_empty() {
             return Ok(false);
         }
@@ -187,7 +202,10 @@ impl App {
             self.navigate(path, true);
             return self.render();
         }
-        match self.hit(x, y) {
+        let hit = self.hit(x, y);
+        self.focus_search(hit == Hit::Search);
+        match hit {
+            Hit::Search => self.render(),
             Hit::Button(b) => {
                 self.press(b);
                 self.render()

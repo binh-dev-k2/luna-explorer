@@ -12,6 +12,8 @@ mod chrome;
 mod host_impl;
 #[path = "input.rs"]
 mod input;
+#[path = "search.rs"]
+mod search;
 #[path = "view.rs"]
 mod view;
 
@@ -39,7 +41,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
-    VK_END, VK_F5, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
+    VK_END, VK_ESCAPE, VK_F5, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT,
+    VK_UP,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -85,6 +88,8 @@ pub struct App {
     dirty_toolbar: bool,
     dirty_header: bool,
     dirty_status: bool,
+    /// Search box has keyboard focus.
+    search_active: bool,
     view: crate::layout::View,
     status_hot: Option<crate::layout::View>,
     /// Hovered/pressed toolbar control.
@@ -135,6 +140,7 @@ impl App {
             dirty_toolbar: false,
             dirty_header: false,
             dirty_status: false,
+            search_active: false,
             view: crate::layout::View::Details,
             status_hot: None,
             hot: paint::Hot::default(),
@@ -182,6 +188,7 @@ impl App {
             });
         }
         self.sel.reset(0);
+        self.search_active = false;
         self.flash = None;
         self.restore = None;
         self.hover = None;
@@ -276,39 +283,6 @@ impl App {
 
     fn is_home(&self) -> bool {
         self.model.path == HOME
-    }
-
-    fn status(&self) -> String {
-        let n = self.model.entries.len();
-        if self.is_home() {
-            return format!("{} drives", self.drives.len());
-        }
-        match &self.model.state {
-            LoadState::Loading => format!("Loading\u{2026} {n}"),
-            LoadState::Ready if self.flash.is_some() => self.flash.clone().unwrap_or_default(),
-            LoadState::Ready if self.sel.count() > 0 => {
-                format!("{} of {n} selected", self.sel.count())
-            }
-            LoadState::Ready if n == 1 => "1 item".to_owned(),
-            LoadState::Ready => format!("{n} items"),
-            LoadState::Failed(_) => String::new(),
-        }
-    }
-
-    fn notice(&self) -> Option<String> {
-        if self.is_home() {
-            return None;
-        }
-        match &self.model.state {
-            LoadState::Failed(msg) => Some(msg.clone()),
-            LoadState::Loading if self.model.entries.is_empty() => {
-                Some("Loading\u{2026}".to_owned())
-            }
-            LoadState::Ready if self.model.entries.is_empty() => {
-                Some("This folder is empty".to_owned())
-            }
-            _ => None,
-        }
     }
 
     fn render(&mut self) -> Result<()> {

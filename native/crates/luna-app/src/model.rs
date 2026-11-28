@@ -27,7 +27,12 @@ struct Event {
 
 pub struct DirModel {
     pub path: String,
+    /// Visible entries: `all` filtered by `filter`, in sort order.
     pub entries: Vec<FileEntry>,
+    /// Every listed entry (after the hidden-file rule), in sort order.
+    all: Vec<FileEntry>,
+    /// Case-insensitive name filter from the search box (empty = no filter).
+    filter: String,
     pub state: LoadState,
     pub sort: SortKey,
     pub descending: bool,
@@ -44,6 +49,8 @@ impl DirModel {
         Self {
             path: String::new(),
             entries: Vec::new(),
+            all: Vec::new(),
+            filter: String::new(),
             state: LoadState::Ready,
             sort: SortKey::Name,
             descending: false,
@@ -66,6 +73,8 @@ impl DirModel {
         self.generation += 1;
         self.path = path.clone();
         self.entries.clear();
+        self.all.clear();
+        self.filter.clear();
         self.state = LoadState::Loading;
         let token = CancelToken::default();
         self.cancel = Some(token.clone());
@@ -99,6 +108,8 @@ impl DirModel {
         self.generation += 1;
         self.path = home.to_owned();
         self.entries.clear();
+        self.all.clear();
+        self.filter.clear();
         self.state = LoadState::Ready;
     }
 
@@ -119,14 +130,22 @@ impl DirModel {
     }
 
     fn apply_batch(&mut self, batch: Vec<FileEntry>, done: bool) {
-        let first = self.entries.is_empty();
+        let first = self.all.is_empty();
         let show_hidden = self.show_hidden;
-        self.entries
+        let start = self.all.len();
+        self.all
             .extend(batch.into_iter().filter(|e| show_hidden || !e.is_hidden()));
         // Sort the first screenful immediately and everything once complete; intermediate
         // batches are appended to keep huge folders responsive.
         if first || done {
             self.resort();
+        } else {
+            let needle = self.filter.to_lowercase();
+            let added = self.all[start..]
+                .iter()
+                .filter(|e| matches(e, &needle))
+                .cloned();
+            self.entries.extend(added);
         }
         if done {
             self.state = LoadState::Ready;
@@ -135,7 +154,33 @@ impl DirModel {
     }
 
     pub fn resort(&mut self) {
-        sort_entries(&mut self.entries, self.sort, self.descending);
+        sort_entries(&mut self.all, self.sort, self.descending);
+        self.refilter();
+    }
+
+    /// Sets the search filter and recomputes the visible entries.
+    pub fn set_filter(&mut self, query: &str) {
+        self.filter = query.to_owned();
+        self.refilter();
+    }
+
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    /// Entries listed before filtering.
+    pub fn total(&self) -> usize {
+        self.all.len()
+    }
+
+    fn refilter(&mut self) {
+        let needle = self.filter.to_lowercase();
+        self.entries = self
+            .all
+            .iter()
+            .filter(|e| matches(e, &needle))
+            .cloned()
+            .collect();
     }
 
     /// Clicking the same column flips direction; another column sorts ascending.
@@ -157,6 +202,11 @@ impl DirModel {
             .map(|k| (from + k) % n.max(1))
             .find(|&i| self.entries[i].name.to_lowercase().starts_with(&prefix))
     }
+}
+
+/// Name contains `needle` (already lowercase); an empty needle matches everything.
+fn matches(e: &FileEntry, needle: &str) -> bool {
+    needle.is_empty() || e.name.to_lowercase().contains(needle)
 }
 
 #[cfg(test)]
@@ -192,6 +242,11 @@ mod tests {
         assert_eq!(names, vec!["zdir", "a.txt", "b2.txt", "b10.txt"]);
         assert_eq!(m.find_prefix("b", 0), Some(2));
         assert_eq!(m.find_prefix("Z", 3), Some(0));
+        m.set_filter("B1");
+        assert_eq!(m.entries.len(), 1);
+        assert_eq!((m.entries[0].name.as_str(), m.total()), ("b10.txt", 4));
+        m.set_filter("");
+        assert_eq!(m.entries.len(), 4);
         m.set_sort(luna_core::sort::SortKey::Name);
         assert!(m.descending);
         assert_eq!(m.entries[1].name, "b10.txt");

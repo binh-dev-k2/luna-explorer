@@ -75,6 +75,12 @@ pub fn theme_button_x(width: f32, s: f32) -> (f32, f32) {
     (width - 48.0 * s, width - 12.0 * s)
 }
 
+/// `(left, right)` of the search box, left of the theme toggle.
+pub fn search_box_x(width: f32, s: f32) -> (f32, f32) {
+    let right = theme_button_x(width, s).0 - 10.0 * s;
+    ((right - 260.0 * s).max(crumbs_x(s) + 120.0 * s), right)
+}
+
 /// Where the breadcrumb starts.
 pub fn crumbs_x(s: f32) -> f32 {
     button_x(BUTTONS.len() - 1, s).1 + 14.0 * s
@@ -154,6 +160,8 @@ pub enum Hit {
     Header(SortKey),
     Scrollbar,
     List,
+    /// The search box in the toolbar.
+    Search,
     ViewButton(View),
     Nothing,
 }
@@ -173,6 +181,10 @@ pub fn hit_test(x: f32, y: f32, width: f32, s: f32, crumbs: &[(f32, f32)]) -> Hi
         let (ta, tb) = theme_button_x(width, s);
         if x >= ta && x < tb {
             return Hit::Button(Button::Theme);
+        }
+        let (sa, sb) = search_box_x(width, s);
+        if x >= sa && x < sb {
+            return Hit::Search;
         }
         return crumbs
             .iter()
@@ -219,9 +231,15 @@ mod tests {
             Hit::Crumb(0)
         );
         assert_eq!(
-            hit_test(900.0, 20.0, 1200.0, 1.0, &[(250.0, 320.0)]),
+            hit_test(600.0, 20.0, 1200.0, 1.0, &[(250.0, 320.0)]),
             Hit::Nothing
         );
+        let (sa, sb) = super::search_box_x(1200.0, 1.0);
+        assert_eq!(
+            hit_test((sa + sb) / 2.0, 20.0, 1200.0, 1.0, &[]),
+            Hit::Search
+        );
+        assert!(sb < super::theme_button_x(1200.0, 1.0).0);
     }
 
     #[test]

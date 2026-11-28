@@ -78,3 +78,53 @@ pub(super) fn sort_chips(
         );
     }
 }
+
+pub(super) fn search_box(p: &mut Painter, width: f32, top: f32, bottom: f32, sb: &SearchBox) {
+    let s = p.scale;
+    let pal = palette();
+    let fonts = p.fonts;
+    let (x0, x1) = crate::layout::search_box_x(width, s);
+    let r = px_rect(x0, top, x1, bottom);
+    p.fill_round(
+        r,
+        6.0 * s,
+        if sb.active { pal.card_hover } else { pal.card },
+    );
+    if sb.active {
+        // Accent underline marks keyboard focus (Fluent text box style).
+        p.fill_round(
+            px_rect(x0 + 2.0 * s, bottom - 2.0 * s, x1 - 2.0 * s, bottom),
+            1.0 * s,
+            pal.accent,
+        );
+    }
+    p.text(
+        "\u{E721}",
+        &fonts.icons,
+        px_rect(x0 + 6.0 * s, top, x0 + 32.0 * s, bottom),
+        pal.text_muted,
+    );
+    let tx = x0 + 36.0 * s;
+    if sb.query.is_empty() {
+        p.text(
+            "Search this folder",
+            &fonts.body,
+            px_rect(tx, top, x1 - 8.0 * s, bottom),
+            pal.text_disabled,
+        );
+    } else {
+        p.text(
+            sb.query,
+            &fonts.body,
+            px_rect(tx, top, x1 - 8.0 * s, bottom),
+            pal.text,
+        );
+    }
+    if sb.active {
+        let cx = (tx + sb.caret).min(x1 - 8.0 * s);
+        p.fill(
+            px_rect(cx, top + 8.0 * s, cx + 1.0 * s, bottom - 8.0 * s),
+            pal.text,
+        );
+    }
+}

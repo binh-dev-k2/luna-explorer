@@ -9,7 +9,7 @@ impl Scene {
         fonts: &Fonts,
         current: &str,
         enabled: [bool; 4],
-        status: &str,
+        search: (&str, bool),
         hot: paint::Hot,
     ) -> Result<()> {
         let (crumbs, truncated) = self.layout_crumbs(gpu, fonts, current)?;
@@ -21,7 +21,11 @@ impl Scene {
             enabled,
             crumbs: &crumbs,
             truncated,
-            status,
+            search: paint::SearchBox {
+                query: search.0,
+                active: search.1,
+                caret: measure(&gpu.dwrite, &fonts.body, search.0)?,
+            },
         };
         draw_surface(&surface, full(w, h), palette().transparent, |dc| {
             let mut p = Painter::new(dc, fonts, self.scale)?;
@@ -50,7 +54,7 @@ impl Scene {
             .map(|(l, _)| measure(&gpu.dwrite, &fonts.title, l))
             .collect::<Result<_>>()?;
         let gap = 22.0 * s;
-        let avail = self.width as f32 - 220.0 * s - crumbs_x(s) - 24.0 * s;
+        let avail = crate::layout::search_box_x(self.width as f32, s).0 - crumbs_x(s) - 34.0 * s;
         let mut first = 0;
         while first + 1 < segs.len()
             && widths[first..].iter().sum::<f32>() + gap * (segs.len() - first) as f32 > avail
