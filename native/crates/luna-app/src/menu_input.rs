@@ -1,0 +1,58 @@
+//! Right button and context-menu (mouse or keyboard) handling.
+
+use super::*;
+
+impl App {
+    /// Right button down: Explorer keeps a multi-selection when the row is already selected,
+    /// otherwise selects just that row (or clears on empty space).
+    pub(super) fn on_right_down(&mut self, x: f32, y: f32) -> Result<()> {
+        if !matches!(self.hit(x, y), Hit::List) {
+            return Ok(());
+        }
+        let row = self.item_at(x, y - self.scene.list_top() as f32);
+        match row {
+            Some(r) if self.sel.contains(r) => Ok(()),
+            Some(r) => self.change_selection(|s| s.click(r), None),
+            None => self.change_selection(|s| s.reset(sel_len(s)), None),
+        }
+    }
+
+    /// `WM_CONTEXTMENU`: mouse (screen coordinates) or keyboard (Shift+F10 / Menu key, -1).
+    pub(super) fn on_context_menu(&mut self, lparam: LPARAM) -> Result<bool> {
+        // SAFETY: Reading the keyboard state of this thread.
+        let extended = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
+        let keyboard = lparam.0 as i32 == -1;
+        let (at, on_items) = if keyboard {
+            let row = self.sel.focus.unwrap_or(0);
+            let y = self.scene.list_top() as f32 + self.row_of(row) as f32 * self.vp.row_h
+                - self.vp.offset
+                + self.vp.row_h;
+            let mut pt = POINT {
+                x: (self.scene.sidebar_w as f32 + 48.0 * self.scene.scale) as i32,
+                y: y as i32,
+            };
+            // SAFETY: Converting a client point of our own window.
+            let _ = unsafe { ClientToScreen(self.hwnd, &raw mut pt) };
+            (pt, self.sel.count() > 0 || self.sel.focus.is_some())
+        } else {
+            let (sx, sy) = mouse_point(lparam);
+            let screen = POINT {
+                x: sx as i32,
+                y: sy as i32,
+            };
+            let mut client = screen;
+            // SAFETY: Converting a screen point relative to our own window.
+            let _ = unsafe { ScreenToClient(self.hwnd, &raw mut client) };
+            if !matches!(self.hit(client.x as f32, client.y as f32), Hit::List) {
+                return Ok(false);
+            }
+            let row = self.item_at(
+                client.x as f32,
+                client.y as f32 - self.scene.list_top() as f32,
+            );
+            (screen, row.is_some_and(|r| self.sel.contains(r)))
+        };
+        self.context_menu(at, on_items, extended);
+        self.render().map(|()| true)
+    }
+}

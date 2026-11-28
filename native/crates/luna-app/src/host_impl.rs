@@ -106,6 +106,7 @@ impl HostApp for App {
                     let _ = unsafe { ReleaseCapture() };
                 }
             }
+            WM_MBUTTONUP => self.on_middle_click(x, y)?,
             WM_XBUTTONUP => {
                 let which = ((wparam.0 >> 16) & 0xFFFF) as u16;
                 self.press(if which == XBUTTON1 {

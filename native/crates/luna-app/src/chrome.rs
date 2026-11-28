@@ -78,6 +78,14 @@ impl App {
             Hit::ViewButton(v) => Some(v),
             _ => None,
         };
+        let tab_hot = match hit {
+            Hit::Tab(t) => Some(t),
+            _ => None,
+        };
+        if tab_hot != self.tab_hot {
+            self.tab_hot = tab_hot;
+            self.dirty_tabs = true;
+        }
         let preview_hot = hit == Hit::PreviewToggle;
         if preview_hot != self.preview_hot {
             self.preview_hot = preview_hot;
@@ -91,7 +99,7 @@ impl App {
             self.header_hot = header;
             self.dirty_header = true;
         }
-        if self.dirty_toolbar || self.dirty_header || self.dirty_status {
+        if self.dirty_toolbar || self.dirty_header || self.dirty_status || self.dirty_tabs {
             self.render()?;
         }
         Ok(())

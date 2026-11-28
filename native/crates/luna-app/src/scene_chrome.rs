@@ -14,7 +14,7 @@ impl Scene {
     ) -> Result<()> {
         let (crumbs, truncated) = self.layout_crumbs(gpu, fonts, current)?;
         self.crumbs = crumbs.iter().map(|c| (c.x0, c.x1)).collect();
-        let (w, h) = (self.width, self.toolbar_h());
+        let (w, h) = (self.width, self.toolbar_row_h());
         let surface = new_surface(gpu, w, h)?;
         let st = ToolbarState {
             hot,
@@ -209,5 +209,23 @@ impl Scene {
         })?;
         // SAFETY: Attaching a surface from the same device to our own visual.
         unsafe { self.preview.SetContent(&surface) }
+    }
+
+    /// Paints the tab strip at the top of the window.
+    pub fn paint_tabs(
+        &self,
+        gpu: &GpuDevice,
+        fonts: &Fonts,
+        view: &crate::tabstrip::TabsView,
+    ) -> Result<()> {
+        let (w, h) = (self.width, self.tabs_h());
+        let surface = new_surface(gpu, w, h)?;
+        draw_surface(&surface, full(w, h), palette().transparent, |dc| {
+            let mut p = Painter::new(dc, fonts, self.scale)?;
+            crate::tabstrip::paint(&mut p, w as f32, h as f32, view);
+            Ok(())
+        })?;
+        // SAFETY: Attaching a surface from the same device to our own visual.
+        unsafe { self.tabs.SetContent(&surface) }
     }
 }

@@ -50,6 +50,7 @@ pub struct Scene {
     home: IDCompositionVisual2,
     status: IDCompositionVisual2,
     preview: IDCompositionVisual2,
+    tabs: IDCompositionVisual2,
     /// Preview pane requested (set by the app before `layout`).
     pub preview_open: bool,
     /// Preview pane width in pixels (0 when closed or too narrow).
@@ -94,7 +95,8 @@ impl Scene {
         unsafe {
             let target = dc.CreateTargetForHwnd(hwnd, true)?;
             let root = dc.CreateVisual()?;
-            let v: [IDCompositionVisual2; 10] = [
+            let v: [IDCompositionVisual2; 11] = [
+                dc.CreateVisual()?,
                 dc.CreateVisual()?,
                 dc.CreateVisual()?,
                 dc.CreateVisual()?,
@@ -112,12 +114,13 @@ impl Scene {
                 DXGI_FORMAT_B8G8R8A8_UNORM,
                 DXGI_ALPHA_MODE_PREMULTIPLIED,
             )?;
-            let [list_clip, list_content, toolbar, header, thumb, notice, sidebar, home, status, preview] =
+            let [list_clip, list_content, toolbar, header, thumb, notice, sidebar, home, status, preview, tabs] =
                 v;
             list_content.SetContent(&list_surface)?;
             list_clip.AddVisual(&list_content, true, None::<&IDCompositionVisual>)?;
             for child in [
-                &list_clip, &home, &header, &preview, &sidebar, &toolbar, &thumb, &notice, &status,
+                &list_clip, &home, &header, &preview, &sidebar, &tabs, &toolbar, &thumb, &notice,
+                &status,
             ] {
                 // insertAbove = false with no reference puts each child on top of the
                 // previous ones, so this list is bottom-to-top z-order.
@@ -137,6 +140,7 @@ impl Scene {
                 notice,
                 sidebar,
                 preview,
+                tabs,
                 preview_open: false,
                 preview_w: 0,
                 sidebar_w: 0,
@@ -152,8 +156,19 @@ impl Scene {
         }
     }
 
-    pub fn toolbar_h(&self) -> u32 {
+    /// Height of the tab strip.
+    pub fn tabs_h(&self) -> u32 {
+        (crate::tabstrip::TABS_DIP * self.scale).round() as u32
+    }
+
+    /// Height of the toolbar row (navigation, address, search).
+    pub fn toolbar_row_h(&self) -> u32 {
         (TOOLBAR_DIP * self.scale).round() as u32
+    }
+
+    /// Top of the content area: tab strip + toolbar row.
+    pub fn toolbar_h(&self) -> u32 {
+        self.tabs_h() + self.toolbar_row_h()
     }
 
     pub fn header_h(&self) -> u32 {
@@ -220,6 +235,7 @@ impl Scene {
         // SAFETY: Positioning our own visuals.
         unsafe {
             let x = self.sidebar_w as f32;
+            self.toolbar.SetOffsetY2(self.tabs_h() as f32)?;
             self.header.SetOffsetX2(x)?;
             self.header.SetOffsetY2(self.toolbar_h() as f32)?;
             self.list_clip.SetOffsetX2(x)?;

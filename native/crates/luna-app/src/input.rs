@@ -34,6 +34,9 @@ impl App {
                 .and_then(|()| self.render())
                 .map(|()| true);
         }
+        if let Some(r) = self.tab_key(vk, ctrl) {
+            return r;
+        }
         if ctrl && (vk.0 == u16::from(b'F') || vk.0 == u16::from(b'E')) {
             self.focus_search(true);
             return self.render().map(|()| true);
@@ -187,14 +190,25 @@ impl App {
                 })
                 .map_or(Hit::Nothing, |(_, v)| Hit::ViewButton(*v));
         }
+        let tabs_h = self.scene.tabs_h() as f32;
+        if y < tabs_h {
+            let strip = crate::tabstrip::layout(self.tabs.len(), self.scene.width as f32, s);
+            return crate::tabstrip::hit(&strip, x, s).map_or(Hit::Nothing, Hit::Tab);
+        }
         if y < self.scene.toolbar_h() as f32 {
-            return hit_test(x, y, self.scene.width as f32, s, &self.scene.crumbs);
+            return hit_test(
+                x,
+                y - tabs_h,
+                self.scene.width as f32,
+                s,
+                &self.scene.crumbs,
+            );
         }
         let lx = x - self.scene.sidebar_w as f32;
         if lx < 0.0 || lx >= self.scene.list_w() as f32 {
             return Hit::Nothing;
         }
-        match hit_test(lx, y, self.scene.list_w() as f32, s, &[]) {
+        match hit_test(lx, y - tabs_h, self.scene.list_w() as f32, s, &[]) {
             // The grid header shows sort chips, not columns.
             Hit::Header(_) if self.view == crate::layout::View::Grid => {
                 crate::layout::sort_chip_at(lx, s).map_or(Hit::Nothing, Hit::Header)
@@ -274,6 +288,10 @@ impl App {
                 }
                 Ok(())
             }
+            Hit::Tab(t) => {
+                self.on_tab_hit(t)?;
+                self.render()
+            }
             Hit::PreviewToggle => {
                 self.toggle_preview()?;
                 self.render()
@@ -337,58 +355,5 @@ impl App {
         self.scene
             .repaint_rows(&self.fonts, &self.icons, &self.model.entries, &rows, &style)?;
         self.render()
-    }
-
-    /// Right button down: Explorer keeps a multi-selection when the row is already selected,
-    /// otherwise selects just that row (or clears on empty space).
-    pub(super) fn on_right_down(&mut self, x: f32, y: f32) -> Result<()> {
-        if !matches!(self.hit(x, y), Hit::List) {
-            return Ok(());
-        }
-        let row = self.item_at(x, y - self.scene.list_top() as f32);
-        match row {
-            Some(r) if self.sel.contains(r) => Ok(()),
-            Some(r) => self.change_selection(|s| s.click(r), None),
-            None => self.change_selection(|s| s.reset(sel_len(s)), None),
-        }
-    }
-
-    /// `WM_CONTEXTMENU`: mouse (screen coordinates) or keyboard (Shift+F10 / Menu key, -1).
-    pub(super) fn on_context_menu(&mut self, lparam: LPARAM) -> Result<bool> {
-        // SAFETY: Reading the keyboard state of this thread.
-        let extended = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
-        let keyboard = lparam.0 as i32 == -1;
-        let (at, on_items) = if keyboard {
-            let row = self.sel.focus.unwrap_or(0);
-            let y = self.scene.list_top() as f32 + self.row_of(row) as f32 * self.vp.row_h
-                - self.vp.offset
-                + self.vp.row_h;
-            let mut pt = POINT {
-                x: (self.scene.sidebar_w as f32 + 48.0 * self.scene.scale) as i32,
-                y: y as i32,
-            };
-            // SAFETY: Converting a client point of our own window.
-            let _ = unsafe { ClientToScreen(self.hwnd, &raw mut pt) };
-            (pt, self.sel.count() > 0 || self.sel.focus.is_some())
-        } else {
-            let (sx, sy) = mouse_point(lparam);
-            let screen = POINT {
-                x: sx as i32,
-                y: sy as i32,
-            };
-            let mut client = screen;
-            // SAFETY: Converting a screen point relative to our own window.
-            let _ = unsafe { ScreenToClient(self.hwnd, &raw mut client) };
-            if !matches!(self.hit(client.x as f32, client.y as f32), Hit::List) {
-                return Ok(false);
-            }
-            let row = self.item_at(
-                client.x as f32,
-                client.y as f32 - self.scene.list_top() as f32,
-            );
-            (screen, row.is_some_and(|r| self.sel.contains(r)))
-        };
-        self.context_menu(at, on_items, extended);
-        self.render().map(|()| true)
     }
 }

@@ -13,6 +13,7 @@ mod preview_pane;
 mod scene;
 mod selection;
 mod sidebar;
+mod tabstrip;
 
 use windows::core::w;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};

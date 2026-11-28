@@ -169,6 +169,8 @@ pub enum Hit {
     /// The search box in the toolbar.
     Search,
     ViewButton(View),
+    /// Tab strip: a tab, its close button or the new-tab button.
+    Tab(crate::tabstrip::TabHit),
     /// Status bar toggle for the preview pane.
     PreviewToggle,
     Nothing,

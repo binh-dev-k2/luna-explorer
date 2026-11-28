@@ -12,10 +12,14 @@ mod chrome;
 mod host_impl;
 #[path = "input.rs"]
 mod input;
+#[path = "menu_input.rs"]
+mod menu_input;
 #[path = "preview_ctl.rs"]
 mod preview_ctl;
 #[path = "search.rs"]
 mod search;
+#[path = "tabs.rs"]
+mod tabs;
 #[path = "view.rs"]
 mod view;
 
@@ -44,7 +48,7 @@ use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
     VK_END, VK_ESCAPE, VK_F5, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT,
-    VK_SPACE, VK_UP,
+    VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -58,6 +62,7 @@ const WM_LISTING: u32 = WM_APP + 1;
 const WM_OPDONE: u32 = WM_APP + 2;
 /// Posted when the recent-items worker finished.
 const WM_RECENT: u32 = WM_APP + 3;
+const WM_MBUTTONUP: u32 = 0x0208;
 /// Posted when a preview load finished.
 const WM_PREVIEW: u32 = WM_APP + 4;
 const WHEEL_ROWS: f32 = 3.0;
@@ -93,6 +98,12 @@ pub struct App {
     dirty_header: bool,
     dirty_status: bool,
     dirty_preview: bool,
+    dirty_tabs: bool,
+    /// Parked tab states; the active slot is `None` (its state lives in the fields above).
+    tabs: Vec<Option<tabs::TabState>>,
+    active_tab: usize,
+    closed: Vec<String>,
+    tab_hot: Option<crate::tabstrip::TabHit>,
     preview_open: bool,
     preview_hot: bool,
     preview: luna_core::preview::Preview,
@@ -155,6 +166,11 @@ impl App {
             dirty_header: false,
             dirty_status: false,
             dirty_preview: false,
+            dirty_tabs: false,
+            tabs: vec![None],
+            active_tab: 0,
+            closed: Vec::new(),
+            tab_hot: None,
             preview_open: false,
             preview_hot: false,
             preview: luna_core::preview::Preview::None,
@@ -306,6 +322,7 @@ impl App {
             self.paint_sidebar()?;
             self.paint_status()?;
             self.paint_preview()?;
+            self.paint_tabs()?;
         } else {
             if self.dirty_toolbar {
                 self.paint_toolbar()?;
@@ -319,12 +336,16 @@ impl App {
             if self.dirty_preview {
                 self.paint_preview()?;
             }
+            if self.dirty_tabs {
+                self.paint_tabs()?;
+            }
         }
         self.dirty_chrome = false;
         self.dirty_toolbar = false;
         self.dirty_header = false;
         self.dirty_status = false;
         self.dirty_preview = false;
+        self.dirty_tabs = false;
         let style = row_style(
             &self.sel,
             self.view,
