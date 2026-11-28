@@ -3,14 +3,17 @@
 use super::*;
 
 /// Bottom status bar: item/selection text and view buttons.
-pub fn status(
-    p: &mut Painter,
-    width: f32,
-    height: f32,
-    text: &str,
-    view: crate::layout::View,
-    hot: Option<crate::layout::View>,
-) {
+/// Everything the status bar shows.
+pub struct StatusBar<'a> {
+    pub text: &'a str,
+    pub view: crate::layout::View,
+    pub hot: Option<crate::layout::View>,
+    pub preview_open: bool,
+    pub preview_hot: bool,
+}
+
+pub fn status(p: &mut Painter, width: f32, height: f32, bar: &StatusBar) {
+    let (text, view, hot) = (bar.text, bar.view, bar.hot);
     let s = p.scale;
     let pal = palette();
     let fonts = p.fonts;
@@ -33,6 +36,19 @@ pub fn status(
         let color = if *v == view { pal.text } else { pal.text_muted };
         p.text(v.glyph(), &fonts.icons, r, color);
     }
+    let (a, c) = crate::layout::preview_button_x(width, s);
+    let r = px_rect(a, 3.0 * s, c, height - 3.0 * s);
+    if bar.preview_open {
+        p.fill_round(r, 5.0 * s, pal.selected);
+    } else if bar.preview_hot {
+        p.fill_round(r, 5.0 * s, pal.hover);
+    }
+    let color = if bar.preview_open {
+        pal.text
+    } else {
+        pal.text_muted
+    };
+    p.text("\u{E8A1}", &fonts.icons, r, color);
 }
 
 /// Grid header: "Sort by" label followed by one chip per sort key.

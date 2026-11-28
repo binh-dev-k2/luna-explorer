@@ -11,9 +11,11 @@ use super::{App, WM_OPDONE};
 use luna_core::ops::{self, OpKind, OpOutcome, OpRequest};
 use luna_core::{clipboard, path, shellmenu, CoreError};
 use luna_ui::host::{set_msg_hook, MsgHook};
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL};
 
 /// What to restore after the current folder is listed again.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -242,6 +244,30 @@ impl App {
                 self.flash = Some(e.to_string());
                 self.dirty_chrome = true;
             }
+        }
+    }
+
+    pub(super) fn open_selected(&mut self) {
+        let target = self.sel.single().or(self.sel.focus);
+        let Some(e) = target.and_then(|i| self.model.entries.get(i)) else {
+            return;
+        };
+        let full = path::join(&self.model.path, &e.name);
+        if e.is_dir {
+            self.navigate(full, true);
+        } else {
+            let wide = path::to_wide_z(&full);
+            // SAFETY: `wide` is NUL-terminated; ShellExecute launches the default handler.
+            unsafe {
+                ShellExecuteW(
+                    Some(self.hwnd),
+                    w!("open"),
+                    PCWSTR(wide.as_ptr()),
+                    None,
+                    None,
+                    SW_SHOWNORMAL,
+                )
+            };
         }
     }
 }

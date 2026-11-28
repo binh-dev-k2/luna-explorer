@@ -170,7 +170,16 @@ impl App {
 
     pub(super) fn paint_status(&mut self) -> Result<()> {
         let text = self.status();
-        self.scene
-            .paint_status(&self.gpu, &self.fonts, &text, self.view, self.status_hot)
+        self.scene.paint_status(
+            &self.gpu,
+            &self.fonts,
+            &paint::StatusBar {
+                text: &text,
+                view: self.view,
+                hot: self.status_hot,
+                preview_open: self.scene.preview_open,
+                preview_hot: self.preview_hot,
+            },
+        )
     }
 }

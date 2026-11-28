@@ -63,6 +63,7 @@ impl HostApp for App {
                     if was_loading && self.model.state != LoadState::Loading {
                         self.sel.reset(self.model.entries.len());
                         self.apply_restore();
+                        self.update_preview();
                     }
                     self.dirty_list = true;
                     self.dirty_chrome = true;
@@ -82,6 +83,10 @@ impl HostApp for App {
             WM_MOUSELEAVE => self.on_mouse_move(-1.0, -1.0)?,
             WM_LBUTTONDOWN => self.on_left_down(x, y, false, wparam.0)?,
             WM_LBUTTONDBLCLK => self.on_left_down(x, y, true, wparam.0)?,
+            WM_PREVIEW => {
+                self.on_preview_loaded();
+                self.render()?;
+            }
             WM_RECENT => {
                 if let Some(items) = self.recent_rx.try_iter().last() {
                     self.recent = items;

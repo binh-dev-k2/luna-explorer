@@ -9,6 +9,12 @@ impl App {
                 VK_LEFT => Button::Back,
                 VK_RIGHT => Button::Forward,
                 VK_UP => Button::Up,
+                _ if vk.0 == u16::from(b'P') => {
+                    return self
+                        .toggle_preview()
+                        .and_then(|()| self.render())
+                        .map(|()| true)
+                }
                 _ => return Ok(false),
             };
             self.press(button);
@@ -21,6 +27,12 @@ impl App {
         if self.search_active {
             // While typing, file shortcuts (Delete, Ctrl+C, …) must not act on the selection.
             return self.search_key(vk, ctrl).unwrap_or(Ok(false));
+        }
+        if vk == VK_SPACE && !ctrl {
+            return self
+                .toggle_preview()
+                .and_then(|()| self.render())
+                .map(|()| true);
         }
         if ctrl && (vk.0 == u16::from(b'F') || vk.0 == u16::from(b'E')) {
             self.focus_search(true);
@@ -95,7 +107,9 @@ impl App {
         if self.search_active {
             return self.search_char(ch);
         }
-        if ch.is_control() || self.model.entries.is_empty() {
+        // Space toggles the preview pane (handled in on_key); only a running prefix may include it.
+        if ch.is_control() || self.model.entries.is_empty() || (ch == ' ' && self.typed.is_empty())
+        {
             return Ok(false);
         }
         if self.typed_at.elapsed() > TYPE_RESET {
@@ -160,6 +174,10 @@ impl App {
         let lx = x - self.scene.sidebar_w as f32;
         if y >= self.scene.height.saturating_sub(self.scene.status_h()) as f32 && lx >= 0.0 {
             let w = self.scene.list_w() as f32;
+            let (pa, pb) = crate::layout::preview_button_x(w, s);
+            if lx >= pa && lx < pb {
+                return Hit::PreviewToggle;
+            }
             return crate::layout::VIEWS
                 .iter()
                 .enumerate()
@@ -173,7 +191,7 @@ impl App {
             return hit_test(x, y, self.scene.width as f32, s, &self.scene.crumbs);
         }
         let lx = x - self.scene.sidebar_w as f32;
-        if lx < 0.0 {
+        if lx < 0.0 || lx >= self.scene.list_w() as f32 {
             return Hit::Nothing;
         }
         match hit_test(lx, y, self.scene.list_w() as f32, s, &[]) {
@@ -255,6 +273,10 @@ impl App {
                     return self.render();
                 }
                 Ok(())
+            }
+            Hit::PreviewToggle => {
+                self.toggle_preview()?;
+                self.render()
             }
             Hit::ViewButton(v) => {
                 self.set_view(v);

@@ -7,6 +7,7 @@ pub mod list;
 pub mod ops;
 pub mod path;
 pub mod places;
+pub mod preview;
 pub mod recent;
 pub mod shellmenu;
 pub mod sort;

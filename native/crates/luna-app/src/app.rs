@@ -12,6 +12,8 @@ mod chrome;
 mod host_impl;
 #[path = "input.rs"]
 mod input;
+#[path = "preview_ctl.rs"]
+mod preview_ctl;
 #[path = "search.rs"]
 mod search;
 #[path = "view.rs"]
@@ -42,7 +44,7 @@ use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
     VK_END, VK_ESCAPE, VK_F5, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT,
-    VK_UP,
+    VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -56,6 +58,8 @@ const WM_LISTING: u32 = WM_APP + 1;
 const WM_OPDONE: u32 = WM_APP + 2;
 /// Posted when the recent-items worker finished.
 const WM_RECENT: u32 = WM_APP + 3;
+/// Posted when a preview load finished.
+const WM_PREVIEW: u32 = WM_APP + 4;
 const WHEEL_ROWS: f32 = 3.0;
 const TYPE_RESET: Duration = Duration::from_millis(900);
 const XBUTTON1: u16 = 1;
@@ -88,6 +92,15 @@ pub struct App {
     dirty_toolbar: bool,
     dirty_header: bool,
     dirty_status: bool,
+    dirty_preview: bool,
+    preview_open: bool,
+    preview_hot: bool,
+    preview: luna_core::preview::Preview,
+    /// Path the pane currently describes.
+    preview_for: Option<String>,
+    preview_gen: u64,
+    preview_tx: Sender<(u64, luna_core::preview::Preview)>,
+    preview_rx: Receiver<(u64, luna_core::preview::Preview)>,
     /// Search box has keyboard focus.
     search_active: bool,
     view: crate::layout::View,
@@ -120,6 +133,7 @@ impl App {
         let fonts = Fonts::new(&gpu.dwrite, scale)?;
         let (ops_tx, ops_rx) = channel();
         let (recent_tx, recent_rx) = channel();
+        let (preview_tx, preview_rx) = channel();
         let mut app = Self {
             hwnd,
             gpu,
@@ -140,6 +154,14 @@ impl App {
             dirty_toolbar: false,
             dirty_header: false,
             dirty_status: false,
+            dirty_preview: false,
+            preview_open: false,
+            preview_hot: false,
+            preview: luna_core::preview::Preview::None,
+            preview_for: None,
+            preview_gen: 0,
+            preview_tx,
+            preview_rx,
             search_active: false,
             view: crate::layout::View::Details,
             status_hot: None,
@@ -188,6 +210,9 @@ impl App {
             });
         }
         self.sel.reset(0);
+        self.preview_for = None;
+        self.preview = luna_core::preview::Preview::None;
+        self.dirty_preview = true;
         self.search_active = false;
         self.flash = None;
         self.restore = None;
@@ -196,30 +221,8 @@ impl App {
         self.vp.jump_to(0.0);
         self.dirty_list = true;
         self.dirty_chrome = true;
-    }
-
-    fn open_selected(&mut self) {
-        let target = self.sel.single().or(self.sel.focus);
-        let Some(e) = target.and_then(|i| self.model.entries.get(i)) else {
-            return;
-        };
-        let full = path::join(&self.model.path, &e.name);
-        if e.is_dir {
-            self.navigate(full, true);
-        } else {
-            let wide = path::to_wide_z(&full);
-            // SAFETY: `wide` is NUL-terminated; ShellExecute launches the default handler.
-            unsafe {
-                ShellExecuteW(
-                    Some(self.hwnd),
-                    w!("open"),
-                    PCWSTR(wide.as_ptr()),
-                    None,
-                    None,
-                    SW_SHOWNORMAL,
-                )
-            };
-        }
+        // Errors here only affect layout; the next resize retries.
+        let _ = self.apply_preview_layout();
     }
 
     fn press(&mut self, button: Button) {
@@ -267,6 +270,7 @@ impl App {
         );
         self.scene
             .repaint_visible(&self.fonts, &self.icons, &self.model.entries, &style)?;
+        self.update_preview();
         if let Some(r) = reveal {
             self.start_animation();
             self.vp.ensure_visible(self.row_of(r));
@@ -301,6 +305,7 @@ impl App {
                 .set_notice(&self.gpu, &self.fonts, self.notice().as_deref())?;
             self.paint_sidebar()?;
             self.paint_status()?;
+            self.paint_preview()?;
         } else {
             if self.dirty_toolbar {
                 self.paint_toolbar()?;
@@ -311,11 +316,15 @@ impl App {
             if self.dirty_status {
                 self.paint_status()?;
             }
+            if self.dirty_preview {
+                self.paint_preview()?;
+            }
         }
         self.dirty_chrome = false;
         self.dirty_toolbar = false;
         self.dirty_header = false;
         self.dirty_status = false;
+        self.dirty_preview = false;
         let style = row_style(
             &self.sel,
             self.view,

@@ -148,15 +148,13 @@ impl Scene {
         &self,
         gpu: &GpuDevice,
         fonts: &Fonts,
-        text: &str,
-        view: crate::layout::View,
-        hot: Option<crate::layout::View>,
+        bar: &paint::StatusBar,
     ) -> Result<()> {
         let (w, h) = (self.list_w(), self.status_h());
         let surface = new_surface(gpu, w, h)?;
         draw_surface(&surface, full(w, h), palette().transparent, |dc| {
             let mut p = Painter::new(dc, fonts, self.scale)?;
-            paint::status(&mut p, w as f32, h as f32, text, view, hot);
+            paint::status(&mut p, w as f32, h as f32, bar);
             Ok(())
         })?;
         // SAFETY: Attaching and positioning our own visual.
@@ -189,5 +187,27 @@ impl Scene {
             self.notice.SetOffsetX2(self.sidebar_w as f32)?;
             self.notice.SetOffsetY2(self.list_top() as f32 + 40.0 * s)
         }
+    }
+
+    /// Paints the preview pane at the right edge of the window.
+    pub fn paint_preview(
+        &self,
+        gpu: &GpuDevice,
+        fonts: &Fonts,
+        icons: &IconCache,
+        info: &crate::preview_pane::PaneInfo,
+    ) -> Result<()> {
+        if self.preview_w == 0 {
+            return Ok(());
+        }
+        let (w, h) = (self.preview_w, self.height.saturating_sub(self.toolbar_h()));
+        let surface = new_surface(gpu, w, h)?;
+        draw_surface(&surface, full(w, h), palette().transparent, |dc| {
+            let mut p = Painter::new(dc, fonts, self.scale)?;
+            crate::preview_pane::paint(&mut p, icons, info, w as f32, h as f32);
+            Ok(())
+        })?;
+        // SAFETY: Attaching a surface from the same device to our own visual.
+        unsafe { self.preview.SetContent(&surface) }
     }
 }

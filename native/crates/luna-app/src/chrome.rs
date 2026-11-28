@@ -78,6 +78,11 @@ impl App {
             Hit::ViewButton(v) => Some(v),
             _ => None,
         };
+        let preview_hot = hit == Hit::PreviewToggle;
+        if preview_hot != self.preview_hot {
+            self.preview_hot = preview_hot;
+            self.dirty_status = true;
+        }
         if status != self.status_hot {
             self.status_hot = status;
             self.dirty_status = true;

@@ -146,8 +146,8 @@ pub fn toolbar(p: &mut Painter, width: f32, height: f32, st: &ToolbarState) {
 /// Folder title and "size • files • folders" line shown above the columns.
 #[path = "paint_bars.rs"]
 mod bars;
-pub use bars::status;
 use bars::{search_box, sort_chips};
+pub use bars::{status, StatusBar};
 
 pub struct Summary {
     pub title: String,

@@ -9,6 +9,7 @@ mod layout;
 mod model;
 mod nav;
 mod paint;
+mod preview_pane;
 mod scene;
 mod selection;
 mod sidebar;

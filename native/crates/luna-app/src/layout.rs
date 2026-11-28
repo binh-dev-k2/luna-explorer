@@ -32,6 +32,12 @@ impl View {
 
 pub const VIEWS: [View; 2] = [View::Details, View::Grid];
 
+/// `(left, right)` of the preview-pane toggle, left of the view buttons.
+pub fn preview_button_x(width: f32, s: f32) -> (f32, f32) {
+    let right = view_button_x(0, width, s).0 - 10.0 * s;
+    (right - 32.0 * s, right)
+}
+
 /// `(left, right)` of view button `i` at the right of a status bar `width` wide.
 pub fn view_button_x(i: usize, width: f32, s: f32) -> (f32, f32) {
     let w = 32.0 * s;
@@ -163,6 +169,8 @@ pub enum Hit {
     /// The search box in the toolbar.
     Search,
     ViewButton(View),
+    /// Status bar toggle for the preview pane.
+    PreviewToggle,
     Nothing,
 }
 

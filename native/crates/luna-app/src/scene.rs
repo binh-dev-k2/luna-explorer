@@ -49,6 +49,11 @@ pub struct Scene {
     sidebar: IDCompositionVisual2,
     home: IDCompositionVisual2,
     status: IDCompositionVisual2,
+    preview: IDCompositionVisual2,
+    /// Preview pane requested (set by the app before `layout`).
+    pub preview_open: bool,
+    /// Preview pane width in pixels (0 when closed or too narrow).
+    pub preview_w: u32,
     pub sidebar_w: u32,
     valid: Range<usize>,
     pub crumbs: Vec<(f32, f32)>,
@@ -89,7 +94,8 @@ impl Scene {
         unsafe {
             let target = dc.CreateTargetForHwnd(hwnd, true)?;
             let root = dc.CreateVisual()?;
-            let v: [IDCompositionVisual2; 9] = [
+            let v: [IDCompositionVisual2; 10] = [
+                dc.CreateVisual()?,
                 dc.CreateVisual()?,
                 dc.CreateVisual()?,
                 dc.CreateVisual()?,
@@ -106,12 +112,12 @@ impl Scene {
                 DXGI_FORMAT_B8G8R8A8_UNORM,
                 DXGI_ALPHA_MODE_PREMULTIPLIED,
             )?;
-            let [list_clip, list_content, toolbar, header, thumb, notice, sidebar, home, status] =
+            let [list_clip, list_content, toolbar, header, thumb, notice, sidebar, home, status, preview] =
                 v;
             list_content.SetContent(&list_surface)?;
             list_clip.AddVisual(&list_content, true, None::<&IDCompositionVisual>)?;
             for child in [
-                &list_clip, &home, &header, &sidebar, &toolbar, &thumb, &notice, &status,
+                &list_clip, &home, &header, &preview, &sidebar, &toolbar, &thumb, &notice, &status,
             ] {
                 // insertAbove = false with no reference puts each child on top of the
                 // previous ones, so this list is bottom-to-top z-order.
@@ -130,6 +136,9 @@ impl Scene {
                 thumb_h: 0,
                 notice,
                 sidebar,
+                preview,
+                preview_open: false,
+                preview_w: 0,
                 sidebar_w: 0,
                 home,
                 status,
@@ -167,7 +176,9 @@ impl Scene {
 
     /// Width of the list/header area to the right of the sidebar.
     pub fn list_w(&self) -> u32 {
-        self.width.saturating_sub(self.sidebar_w).max(1)
+        self.width
+            .saturating_sub(self.sidebar_w + self.preview_w)
+            .max(1)
     }
 
     pub fn crumb_path(&self, i: usize) -> Option<&str> {
@@ -184,6 +195,22 @@ impl Scene {
         self.height = height.max(1);
         self.scale = scale;
         self.sidebar_w = crate::sidebar::width_for(self.width as f32, scale) as u32;
+        let pane = (crate::preview_pane::PANE_DIP * scale).round() as u32;
+        let room = self.width.saturating_sub(self.sidebar_w);
+        self.preview_w = if self.preview_open && room >= pane + (360.0 * scale) as u32 {
+            pane
+        } else {
+            0
+        };
+        // SAFETY: Positioning our own visual (hidden off-screen when closed).
+        unsafe {
+            self.preview.SetOffsetX2(if self.preview_w > 0 {
+                (self.width - self.preview_w) as f32
+            } else {
+                -100_000.0
+            })?;
+            self.preview.SetOffsetY2(self.toolbar_h() as f32)?;
+        }
         let clip = D2D_RECT_F {
             left: 0.0,
             top: 0.0,
