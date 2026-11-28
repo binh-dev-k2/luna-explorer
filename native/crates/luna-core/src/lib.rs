@@ -4,6 +4,7 @@ mod error;
 pub mod format;
 pub mod list;
 pub mod path;
+pub mod places;
 pub mod sort;
 
 pub use error::CoreError;

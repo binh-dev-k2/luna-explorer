@@ -38,6 +38,8 @@ pub struct Scene {
     thumb: IDCompositionVisual2,
     thumb_h: u32,
     notice: IDCompositionVisual2,
+    sidebar: IDCompositionVisual2,
+    pub sidebar_w: u32,
     valid: Range<usize>,
     pub crumbs: Vec<(f32, f32)>,
     crumb_paths: Vec<String>,
@@ -74,7 +76,8 @@ impl Scene {
         unsafe {
             let target = dc.CreateTargetForHwnd(hwnd, true)?;
             let root = dc.CreateVisual()?;
-            let v: [IDCompositionVisual2; 6] = [
+            let v: [IDCompositionVisual2; 7] = [
+                dc.CreateVisual()?,
                 dc.CreateVisual()?,
                 dc.CreateVisual()?,
                 dc.CreateVisual()?,
@@ -88,10 +91,10 @@ impl Scene {
                 DXGI_FORMAT_B8G8R8A8_UNORM,
                 DXGI_ALPHA_MODE_PREMULTIPLIED,
             )?;
-            let [list_clip, list_content, toolbar, header, thumb, notice] = v;
+            let [list_clip, list_content, toolbar, header, thumb, notice, sidebar] = v;
             list_content.SetContent(&list_surface)?;
             list_clip.AddVisual(&list_content, true, None::<&IDCompositionVisual>)?;
-            for child in [&list_clip, &header, &toolbar, &thumb, &notice] {
+            for child in [&list_clip, &header, &sidebar, &toolbar, &thumb, &notice] {
                 root.AddVisual(child, true, None::<&IDCompositionVisual>)?;
             }
             target.SetRoot(&root)?;
@@ -106,6 +109,8 @@ impl Scene {
                 thumb,
                 thumb_h: 0,
                 notice,
+                sidebar,
+                sidebar_w: 0,
                 valid: 0..0,
                 crumbs: Vec::new(),
                 crumb_paths: Vec::new(),
@@ -133,6 +138,11 @@ impl Scene {
         self.height.saturating_sub(self.list_top()) as f32
     }
 
+    /// Width of the list/header area to the right of the sidebar.
+    pub fn list_w(&self) -> u32 {
+        self.width.saturating_sub(self.sidebar_w).max(1)
+    }
+
     pub fn crumb_path(&self, i: usize) -> Option<&str> {
         self.crumb_paths.get(i).map(String::as_str)
     }
@@ -141,16 +151,23 @@ impl Scene {
         self.width = width.max(1);
         self.height = height.max(1);
         self.scale = scale;
+        self.sidebar_w = crate::sidebar::width_for(self.width as f32, scale) as u32;
         let clip = D2D_RECT_F {
             left: 0.0,
             top: 0.0,
-            right: self.width as f32,
+            right: self.list_w() as f32,
             bottom: self.list_height(),
         };
         // SAFETY: Positioning our own visuals.
         unsafe {
+            let x = self.sidebar_w as f32;
+            self.header.SetOffsetX2(x)?;
             self.header.SetOffsetY2(self.toolbar_h() as f32)?;
+            self.list_clip.SetOffsetX2(x)?;
             self.list_clip.SetOffsetY2(self.list_top() as f32)?;
+            self.sidebar
+                .SetOffsetX2(if self.sidebar_w == 0 { -100_000.0 } else { 0.0 })?;
+            self.sidebar.SetOffsetY2(self.toolbar_h() as f32)?;
             self.list_clip.SetClip2(&raw const clip)?;
         }
         self.thumb_h = 0;
@@ -163,7 +180,7 @@ impl Scene {
         // SAFETY: Resizing our own virtual surface.
         unsafe {
             self.list_surface
-                .Resize(self.width, (content_h.ceil() as u32).max(1))
+                .Resize(self.list_w(), (content_h.ceil() as u32).max(1))
         }
     }
 
@@ -231,6 +248,28 @@ impl Scene {
         Ok((out, truncated))
     }
 
+    pub fn paint_sidebar(
+        &self,
+        gpu: &GpuDevice,
+        fonts: &Fonts,
+        items: &[crate::sidebar::Item],
+        current: &str,
+        hover: Option<usize>,
+    ) -> Result<()> {
+        if self.sidebar_w == 0 {
+            return Ok(());
+        }
+        let (w, h) = (self.sidebar_w, self.height.saturating_sub(self.toolbar_h()));
+        let surface = new_surface(gpu, w, h)?;
+        draw_surface(&surface, full(w, h), PALETTE.transparent, |dc| {
+            let mut p = Painter::new(dc, fonts, self.scale)?;
+            crate::sidebar::paint(&mut p, items, w as f32, h as f32, current, hover);
+            Ok(())
+        })?;
+        // SAFETY: Attaching a surface from the same device.
+        unsafe { self.sidebar.SetContent(&surface) }
+    }
+
     pub fn paint_header(
         &self,
         gpu: &GpuDevice,
@@ -238,7 +277,7 @@ impl Scene {
         sort: SortKey,
         descending: bool,
     ) -> Result<()> {
-        let (w, h) = (self.width, self.header_h());
+        let (w, h) = (self.list_w(), self.header_h());
         let surface = new_surface(gpu, w, h)?;
         draw_surface(&surface, full(w, h), PALETTE.transparent, |dc| {
             let mut p = Painter::new(dc, fonts, self.scale)?;
@@ -295,7 +334,7 @@ impl Scene {
         RECT {
             left: 0,
             top: (range.start as f32 * row_h).round() as i32,
-            right: self.width as i32,
+            right: self.list_w() as i32,
             bottom: (range.end as f32 * row_h).round() as i32,
         }
     }
@@ -357,7 +396,7 @@ impl Scene {
             return unsafe { self.notice.SetOffsetX2(-100_000.0) };
         };
         let s = self.scale;
-        let (w, h) = (self.width, (NOTICE_DIP * s) as u32);
+        let (w, h) = (self.list_w(), (NOTICE_DIP * s) as u32);
         let surface = new_surface(gpu, w, h)?;
         let tw = measure(&gpu.dwrite, &fonts.title, text)?;
         draw_surface(&surface, full(w, h), PALETTE.transparent, |dc| {
@@ -369,7 +408,7 @@ impl Scene {
         // SAFETY: Attaching and positioning our own visual.
         unsafe {
             self.notice.SetContent(&surface)?;
-            self.notice.SetOffsetX2(0.0)?;
+            self.notice.SetOffsetX2(self.sidebar_w as f32)?;
             self.notice.SetOffsetY2(self.list_top() as f32 + 40.0 * s)
         }
     }

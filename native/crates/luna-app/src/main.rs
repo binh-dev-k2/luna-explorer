@@ -8,6 +8,7 @@ mod model;
 mod nav;
 mod paint;
 mod scene;
+mod sidebar;
 
 use windows::core::w;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};

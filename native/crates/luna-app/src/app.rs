@@ -9,7 +9,9 @@ use crate::model::{DirModel, LoadState};
 use crate::nav::History;
 use crate::paint::RowStyle;
 use crate::scene::Scene;
+use crate::sidebar;
 use luna_core::path;
+use luna_core::places::{self, Drive, Place};
 use luna_render::GpuDevice;
 use luna_ui::host::{mouse_point, HostApp, WM_MOUSELEAVE};
 use luna_ui::theme::Fonts;
@@ -31,6 +33,8 @@ const WM_LISTING: u32 = WM_APP + 1;
 const WHEEL_ROWS: f32 = 3.0;
 const TYPE_RESET: Duration = Duration::from_millis(900);
 const XBUTTON1: u16 = 1;
+/// `WM_DEVICECHANGE` (dbt.h): sent when drives are added or removed.
+const WM_DEVICECHANGE: u32 = 0x0219;
 
 pub struct App {
     hwnd: HWND,
@@ -49,6 +53,10 @@ pub struct App {
     typed_at: Instant,
     dirty_list: bool,
     dirty_chrome: bool,
+    places: Vec<Place>,
+    drives: Vec<Drive>,
+    side_items: Vec<sidebar::Item>,
+    side_hover: Option<usize>,
 }
 
 impl App {
@@ -74,6 +82,10 @@ impl App {
             typed_at: Instant::now(),
             dirty_list: true,
             dirty_chrome: true,
+            places: places::known_folders(),
+            drives: places::drives(),
+            side_items: Vec::new(),
+            side_hover: None,
         };
         app.navigate(start, false);
         Ok(app)
@@ -151,7 +163,7 @@ impl App {
     fn style(&self) -> RowStyle {
         RowStyle {
             row_h: self.vp.row_h,
-            width: self.scene.width as f32,
+            width: self.scene.list_w() as f32,
             selected: self.selected,
             hover: self.hover,
         }
@@ -224,6 +236,7 @@ impl App {
             )?;
             self.scene
                 .set_notice(&self.gpu, &self.fonts, self.notice().as_deref())?;
+            self.paint_sidebar()?;
             self.dirty_chrome = false;
         }
         let style = self.style();
@@ -302,9 +315,53 @@ impl App {
         }
     }
 
+    fn paint_sidebar(&mut self) -> Result<()> {
+        let cur = self.model.path.clone();
+        self.scene.paint_sidebar(
+            &self.gpu,
+            &self.fonts,
+            &self.side_items,
+            &cur,
+            self.side_hover,
+        )
+    }
+
+    fn rebuild_sidebar(&mut self) {
+        self.side_items = sidebar::build(&self.places, &self.drives, self.scene.scale);
+    }
+
+    /// Clickable sidebar item under a window point.
+    fn sidebar_hit(&self, x: f32, y: f32) -> Option<usize> {
+        let top = self.scene.toolbar_h() as f32;
+        if y < top || x < 0.0 || x >= self.scene.sidebar_w as f32 {
+            return None;
+        }
+        sidebar::hit(&self.side_items, y - top)
+    }
+
+    /// Toolbar uses window coordinates; header/list use coordinates right of the sidebar.
+    fn hit(&self, x: f32, y: f32) -> Hit {
+        let s = self.scene.scale;
+        if y < self.scene.toolbar_h() as f32 {
+            return hit_test(x, y, self.scene.width as f32, s, &self.scene.crumbs);
+        }
+        let lx = x - self.scene.sidebar_w as f32;
+        if lx < 0.0 {
+            return Hit::Nothing;
+        }
+        hit_test(lx, y, self.scene.list_w() as f32, s, &[])
+    }
+
     fn on_left_down(&mut self, x: f32, y: f32, double: bool) -> Result<()> {
         let s = self.scene.scale;
-        match hit_test(x, y, self.scene.width as f32, s, &self.scene.crumbs) {
+        if let Some(path) = self
+            .sidebar_hit(x, y)
+            .and_then(|i| self.side_items[i].path.clone())
+        {
+            self.navigate(path, true);
+            return self.render();
+        }
+        match self.hit(x, y) {
             Hit::Button(b) => {
                 self.press(b);
                 self.render()
@@ -362,11 +419,13 @@ impl App {
             self.drag_to(y - top - grab);
             return self.render();
         }
-        let in_list = x >= 0.0
-            && matches!(
-                hit_test(x, y, self.scene.width as f32, self.scene.scale, &[]),
-                Hit::List
-            );
+        let side = self.sidebar_hit(x, y);
+        if side != self.side_hover {
+            self.side_hover = side;
+            self.paint_sidebar()?;
+            self.render()?;
+        }
+        let in_list = x >= 0.0 && matches!(self.hit(x, y), Hit::List);
         let row = if in_list {
             self.vp.row_at(y - top)
         } else {
@@ -407,6 +466,7 @@ impl HostApp for App {
             self.vp.jump_to(first * self.vp.row_h);
         }
         self.scene.layout(width, height, scale)?;
+        self.rebuild_sidebar();
         self.vp.height = self.scene.list_height();
         self.dirty_list = true;
         self.dirty_chrome = true;
@@ -416,6 +476,14 @@ impl HostApp for App {
     fn message(&mut self, _hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
         let (x, y) = mouse_point(lparam);
         match msg {
+            WM_DEVICECHANGE => {
+                // Drive plugged/unplugged or media changed: refresh This PC.
+                self.drives = places::drives();
+                self.rebuild_sidebar();
+                self.paint_sidebar()?;
+                self.render()?;
+                return Ok(false);
+            }
             WM_LISTING => {
                 if self.model.drain() {
                     self.dirty_list = true;
