@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod grid;
 mod home;
 mod icons;
 mod layout;

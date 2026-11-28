@@ -205,7 +205,7 @@ fn with_app<T>(f: impl FnOnce(&mut dyn HostApp) -> Result<T>) -> Option<T> {
     APP.with(|cell| {
         let mut guard = cell.try_borrow_mut().ok()?;
         let app = guard.as_mut()?;
-        f(app.as_mut()).map_err(|e| eprintln!("luna: {e}")).ok()
+        f(app.as_mut()).map_err(|e| trace_error(&e)).ok()
     })
 }
 
@@ -306,6 +306,21 @@ pub fn mouse_point(lparam: LPARAM) -> (f32, f32) {
     let x = (lparam.0 & 0xFFFF) as u16 as i16;
     let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16;
     (f32::from(x), f32::from(y))
+}
+
+/// Reports an app error: always to stderr, and to `luna-trace.log` when `LUNA_TRACE` is set.
+fn trace_error(e: &windows::core::Error) {
+    use std::io::Write;
+    eprintln!("luna: {e}");
+    if std::env::var_os("LUNA_TRACE").is_some() {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open("luna-trace.log")
+        {
+            let _ = writeln!(f, "ERROR {e} ({:?})", e.code());
+        }
+    }
 }
 
 /// Debug aid: when `LUNA_TRACE` is set, appends every dispatched message id to `luna-trace.log`.

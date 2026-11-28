@@ -27,6 +27,8 @@ pub struct Fonts {
     pub title: IDWriteTextFormat,
     /// Page titles.
     pub display: IDWriteTextFormat,
+    /// Centered, wrapping labels under grid tiles.
+    pub caption: IDWriteTextFormat,
 }
 
 impl Fonts {
@@ -75,6 +77,7 @@ impl Fonts {
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?,
+            caption: make_caption(dwrite, size * 0.95)?,
         })
     }
 }
@@ -120,6 +123,32 @@ fn make_family(
         )
     }?;
     configure(&format, align)?;
+    Ok(format)
+}
+
+fn make_caption(dwrite: &IDWriteFactory, size: f32) -> Result<IDWriteTextFormat> {
+    let format = make(
+        dwrite,
+        size,
+        DWRITE_FONT_WEIGHT_NORMAL,
+        DWRITE_TEXT_ALIGNMENT_CENTER,
+    )?;
+    // SAFETY: Adjusting our own freshly created format.
+    unsafe {
+        format.SetParagraphAlignment(
+            windows::Win32::Graphics::DirectWrite::DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+        )?;
+        format.SetWordWrapping(windows::Win32::Graphics::DirectWrite::DWRITE_WORD_WRAPPING_WRAP)?;
+        // Long names end with "…" on the last line that fits instead of a clipped half line.
+        let sign = dwrite.CreateEllipsisTrimmingSign(&format)?;
+        let trimming = windows::Win32::Graphics::DirectWrite::DWRITE_TRIMMING {
+            granularity:
+                windows::Win32::Graphics::DirectWrite::DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+            delimiter: 0,
+            delimiterCount: 0,
+        };
+        format.SetTrimming(&raw const trimming, &sign)?;
+    }
     Ok(format)
 }
 

@@ -19,7 +19,7 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
 use windows::Win32::UI::Shell::{
     SHGetFileInfoW, SHGetImageList, SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES,
-    SHIL_LARGE,
+    SHIL_EXTRALARGE, SHIL_LARGE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
@@ -52,6 +52,8 @@ fn probe_name(key: &str) -> String {
 pub struct IconCache {
     wic: IWICImagingFactory,
     list: IImageList,
+    /// 48 px (at 96 DPI) list for the grid view.
+    list_xl: IImageList,
     bitmaps: RefCell<HashMap<String, Option<ID2D1Bitmap1>>>,
 }
 
@@ -63,9 +65,12 @@ impl IconCache {
             unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }?;
         // SAFETY: Returns the shell's shared 32x32 (at 96 DPI) system image list.
         let list: IImageList = unsafe { SHGetImageList(SHIL_LARGE as i32) }?;
+        // SAFETY: Same shared system image list at the extra-large size.
+        let list_xl: IImageList = unsafe { SHGetImageList(SHIL_EXTRALARGE as i32) }?;
         Ok(Self {
             wic,
             list,
+            list_xl,
             bitmaps: RefCell::new(HashMap::new()),
         })
     }
@@ -92,6 +97,32 @@ impl IconCache {
         // SAFETY: Destroying the icon we received from the image list, exactly once.
         let _ = unsafe { DestroyIcon(hicon) };
         result
+    }
+
+    /// Extra-large type icon for the grid view.
+    pub fn get_large(&self, dc: &ID2D1DeviceContext, entry: &FileEntry) -> Option<ID2D1Bitmap1> {
+        let key = format!("xl:{}", icon_key(entry));
+        if let Some(hit) = self.bitmaps.borrow().get(&key) {
+            return hit.clone();
+        }
+        let attrs = if entry.is_dir {
+            FILE_ATTRIBUTE_DIRECTORY
+        } else {
+            FILE_ATTRIBUTE_NORMAL
+        };
+        let bitmap = self
+            .icon_index(&probe_name(&icon_key(entry)), attrs, true)
+            .ok()
+            .and_then(|idx| {
+                // SAFETY: Index from the shared system image list; we destroy the HICON below.
+                let hicon = unsafe { self.list_xl.GetIcon(idx, ILD_TRANSPARENT.0) }.ok()?;
+                let b = self.to_bitmap(dc, hicon).ok();
+                // SAFETY: Destroying the icon we received, exactly once.
+                let _ = unsafe { DestroyIcon(hicon) };
+                b
+            });
+        self.bitmaps.borrow_mut().insert(key, bitmap.clone());
+        bitmap
     }
 
     /// Bitmap for a real path (special folders and drives have their own icons). Touches the
@@ -124,13 +155,13 @@ impl IconCache {
         self.shell_icon_for(&probe_name(key), attrs, true)
     }
 
-    /// Large (32 px at 96 DPI) shell icon. Caller must `DestroyIcon` it.
-    fn shell_icon_for(
+    /// System image list index for a name (by type) or a real path.
+    fn icon_index(
         &self,
         name: &str,
         attrs: windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES,
         by_type: bool,
-    ) -> Result<HICON> {
+    ) -> Result<i32> {
         let wide = luna_core::path::to_wide_z(name);
         let mut info = SHFILEINFOW::default();
         let flags = if by_type {
@@ -153,8 +184,19 @@ impl IconCache {
                 windows::Win32::Foundation::E_FAIL,
             ));
         }
+        Ok(info.iIcon)
+    }
+
+    /// Large (32 px at 96 DPI) shell icon. Caller must `DestroyIcon` it.
+    fn shell_icon_for(
+        &self,
+        name: &str,
+        attrs: windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES,
+        by_type: bool,
+    ) -> Result<HICON> {
+        let idx = self.icon_index(name, attrs, by_type)?;
         // SAFETY: Index came from the same system image list.
-        unsafe { self.list.GetIcon(info.iIcon, ILD_TRANSPARENT.0) }
+        unsafe { self.list.GetIcon(idx, ILD_TRANSPARENT.0) }
     }
 
     fn to_bitmap(&self, dc: &ID2D1DeviceContext, hicon: HICON) -> Result<ID2D1Bitmap1> {

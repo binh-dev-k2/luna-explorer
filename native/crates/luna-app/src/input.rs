@@ -20,7 +20,12 @@ impl App {
         let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
         let last = self.vp.count.saturating_sub(1);
         let cur = self.sel.focus;
-        let page = self.vp.page_rows();
+        let step = if self.view == crate::layout::View::Grid {
+            self.grid().cols
+        } else {
+            1
+        };
+        let page = self.vp.page_rows() * step;
         let next = match vk {
             VK_RETURN => return self.act(|a| a.open_selected()),
             VK_BACK => return self.act(|a| a.press(Button::Up)),
@@ -32,6 +37,12 @@ impl App {
                 })
             }
             VK_DELETE => return self.act(|a| a.delete_selected(shift)),
+            _ if ctrl && shift && vk.0 == u16::from(b'6') => {
+                return self.act(|a| a.set_view(crate::layout::View::Details))
+            }
+            _ if ctrl && shift && vk.0 == u16::from(b'2') => {
+                return self.act(|a| a.set_view(crate::layout::View::Grid))
+            }
             _ if ctrl && shift && vk.0 == u16::from(b'C') => return self.act(App::copy_paths),
             _ if ctrl && shift && vk.0 == u16::from(b'N') => return self.act(App::create_folder),
             _ if ctrl && vk.0 == u16::from(b'C') => return self.act(|a| a.copy_selected(false)),
@@ -43,8 +54,10 @@ impl App {
                     .change_selection(Selection::select_all, None)
                     .map(|()| true)
             }
-            VK_DOWN => cur.map_or(0, |c| (c + 1).min(last)),
-            VK_UP => cur.map_or(0, |c| c.saturating_sub(1)),
+            VK_DOWN => cur.map_or(0, |c| (c + step).min(last)),
+            VK_UP => cur.map_or(0, |c| c.saturating_sub(step)),
+            VK_RIGHT if step > 1 => cur.map_or(0, |c| (c + 1).min(last)),
+            VK_LEFT if step > 1 => cur.map_or(0, |c| c.saturating_sub(1)),
             VK_NEXT => cur.map_or(0, |c| (c + page).min(last)),
             VK_PRIOR => cur.map_or(0, |c| c.saturating_sub(page)),
             VK_HOME => 0,
@@ -107,7 +120,10 @@ impl App {
             recent: &self.recent,
             now: luna_core::format::now_filetime(),
         };
-        let height = self.scene.height.saturating_sub(self.scene.toolbar_h()) as f32;
+        let height =
+            self.scene
+                .height
+                .saturating_sub(self.scene.toolbar_h() + self.scene.status_h()) as f32;
         let (cards, sections) =
             home::build(&input, self.scene.list_w() as f32, height, self.scene.scale);
         self.home_cards = cards;
@@ -126,6 +142,18 @@ impl App {
     /// Toolbar uses window coordinates; header/list use coordinates right of the sidebar.
     pub(super) fn hit(&self, x: f32, y: f32) -> Hit {
         let s = self.scene.scale;
+        let lx = x - self.scene.sidebar_w as f32;
+        if y >= self.scene.height.saturating_sub(self.scene.status_h()) as f32 && lx >= 0.0 {
+            let w = self.scene.list_w() as f32;
+            return crate::layout::VIEWS
+                .iter()
+                .enumerate()
+                .find(|(i, _)| {
+                    let (a, b) = crate::layout::view_button_x(*i, w, s);
+                    lx >= a && lx < b
+                })
+                .map_or(Hit::Nothing, |(_, v)| Hit::ViewButton(*v));
+        }
         if y < self.scene.toolbar_h() as f32 {
             return hit_test(x, y, self.scene.width as f32, s, &self.scene.crumbs);
         }
@@ -186,7 +214,7 @@ impl App {
                 self.render()
             }
             Hit::List => {
-                let row = self.vp.row_at(y - self.scene.list_top() as f32);
+                let row = self.item_at(x, y - self.scene.list_top() as f32);
                 let (ctrl, shift) = (keys & MK_CONTROL != 0, keys & MK_SHIFT != 0);
                 self.change_selection(
                     |sel| match row {
@@ -203,6 +231,10 @@ impl App {
                     return self.render();
                 }
                 Ok(())
+            }
+            Hit::ViewButton(v) => {
+                self.set_view(v);
+                self.render()
             }
             Hit::Nothing => Ok(()),
         }
@@ -239,7 +271,7 @@ impl App {
         }
         let in_list = x >= 0.0 && matches!(self.hit(x, y), Hit::List);
         let row = if in_list {
-            self.vp.row_at(y - top)
+            self.item_at(x, y - top)
         } else {
             None
         };
@@ -248,7 +280,14 @@ impl App {
         }
         let old = std::mem::replace(&mut self.hover, row);
         let rows: Vec<usize> = [old, row].into_iter().flatten().collect();
-        let style = row_style(&self.sel, self.vp.row_h, self.scene.list_w(), self.hover);
+        let style = row_style(
+            &self.sel,
+            self.view,
+            self.grid(),
+            self.vp.row_h,
+            self.scene.list_w(),
+            self.hover,
+        );
         self.scene
             .repaint_rows(&self.fonts, &self.icons, &self.model.entries, &rows, &style)?;
         self.render()
@@ -260,7 +299,7 @@ impl App {
         if !matches!(self.hit(x, y), Hit::List) {
             return Ok(());
         }
-        let row = self.vp.row_at(y - self.scene.list_top() as f32);
+        let row = self.item_at(x, y - self.scene.list_top() as f32);
         match row {
             Some(r) if self.sel.contains(r) => Ok(()),
             Some(r) => self.change_selection(|s| s.click(r), None),
@@ -275,7 +314,8 @@ impl App {
         let keyboard = lparam.0 as i32 == -1;
         let (at, on_items) = if keyboard {
             let row = self.sel.focus.unwrap_or(0);
-            let y = self.scene.list_top() as f32 + row as f32 * self.vp.row_h - self.vp.offset
+            let y = self.scene.list_top() as f32 + self.row_of(row) as f32 * self.vp.row_h
+                - self.vp.offset
                 + self.vp.row_h;
             let mut pt = POINT {
                 x: (self.scene.sidebar_w as f32 + 48.0 * self.scene.scale) as i32,
@@ -296,9 +336,10 @@ impl App {
             if !matches!(self.hit(client.x as f32, client.y as f32), Hit::List) {
                 return Ok(false);
             }
-            let row = self
-                .vp
-                .row_at(client.y as f32 - self.scene.list_top() as f32);
+            let row = self.item_at(
+                client.x as f32,
+                client.y as f32 - self.scene.list_top() as f32,
+            );
             (screen, row.is_some_and(|r| self.sel.contains(r)))
         };
         self.context_menu(at, on_items, extended);
@@ -348,11 +389,19 @@ impl App {
             };
             self.dirty_toolbar = true;
         }
+        let status = match hit {
+            Hit::ViewButton(v) => Some(v),
+            _ => None,
+        };
+        if status != self.status_hot {
+            self.status_hot = status;
+            self.dirty_status = true;
+        }
         if header != self.header_hot {
             self.header_hot = header;
             self.dirty_header = true;
         }
-        if self.dirty_toolbar || self.dirty_header {
+        if self.dirty_toolbar || self.dirty_header || self.dirty_status {
             self.render()?;
         }
         Ok(())

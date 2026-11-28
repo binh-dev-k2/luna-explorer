@@ -48,6 +48,7 @@ pub struct Scene {
     notice: IDCompositionVisual2,
     sidebar: IDCompositionVisual2,
     home: IDCompositionVisual2,
+    status: IDCompositionVisual2,
     pub sidebar_w: u32,
     valid: Range<usize>,
     pub crumbs: Vec<(f32, f32)>,
@@ -85,7 +86,8 @@ impl Scene {
         unsafe {
             let target = dc.CreateTargetForHwnd(hwnd, true)?;
             let root = dc.CreateVisual()?;
-            let v: [IDCompositionVisual2; 8] = [
+            let v: [IDCompositionVisual2; 9] = [
+                dc.CreateVisual()?,
                 dc.CreateVisual()?,
                 dc.CreateVisual()?,
                 dc.CreateVisual()?,
@@ -101,13 +103,16 @@ impl Scene {
                 DXGI_FORMAT_B8G8R8A8_UNORM,
                 DXGI_ALPHA_MODE_PREMULTIPLIED,
             )?;
-            let [list_clip, list_content, toolbar, header, thumb, notice, sidebar, home] = v;
+            let [list_clip, list_content, toolbar, header, thumb, notice, sidebar, home, status] =
+                v;
             list_content.SetContent(&list_surface)?;
             list_clip.AddVisual(&list_content, true, None::<&IDCompositionVisual>)?;
             for child in [
-                &list_clip, &home, &header, &sidebar, &toolbar, &thumb, &notice,
+                &list_clip, &home, &header, &sidebar, &toolbar, &thumb, &notice, &status,
             ] {
-                root.AddVisual(child, true, None::<&IDCompositionVisual>)?;
+                // insertAbove = false with no reference puts each child on top of the
+                // previous ones, so this list is bottom-to-top z-order.
+                root.AddVisual(child, false, None::<&IDCompositionVisual>)?;
             }
             target.SetRoot(&root)?;
             Ok(Self {
@@ -124,6 +129,7 @@ impl Scene {
                 sidebar,
                 sidebar_w: 0,
                 home,
+                status,
                 valid: 0..0,
                 crumbs: Vec::new(),
                 crumb_paths: Vec::new(),
@@ -147,8 +153,13 @@ impl Scene {
         self.toolbar_h() + self.header_h()
     }
 
+    pub fn status_h(&self) -> u32 {
+        (crate::layout::STATUS_DIP * self.scale).round() as u32
+    }
+
     pub fn list_height(&self) -> f32 {
-        self.height.saturating_sub(self.list_top()) as f32
+        self.height
+            .saturating_sub(self.list_top() + self.status_h()) as f32
     }
 
     /// Width of the list/header area to the right of the sidebar.
@@ -350,7 +361,9 @@ impl Scene {
         rows: &[usize],
         style: &RowStyle,
     ) -> Result<()> {
-        for &row in rows.iter().filter(|r| self.valid.contains(r)) {
+        let mut grid_rows: Vec<usize> = rows.iter().map(|&i| style.row_of(i)).collect();
+        grid_rows.dedup();
+        for row in grid_rows.into_iter().filter(|r| self.valid.contains(r)) {
             self.paint_rows(fonts, icons, entries, row..row + 1, style)?;
         }
         Ok(())
@@ -470,6 +483,31 @@ impl Scene {
             self.home.SetOffsetY2(self.toolbar_h() as f32)?;
             self.header.SetOffsetX2(if on { OFF } else { x })?;
             self.list_clip.SetOffsetX2(if on { OFF } else { x })
+        }
+    }
+
+    /// Paints the status bar under the content area.
+    pub fn paint_status(
+        &self,
+        gpu: &GpuDevice,
+        fonts: &Fonts,
+        text: &str,
+        view: crate::layout::View,
+        hot: Option<crate::layout::View>,
+    ) -> Result<()> {
+        let (w, h) = (self.list_w(), self.status_h());
+        let surface = new_surface(gpu, w, h)?;
+        draw_surface(&surface, full(w, h), palette().transparent, |dc| {
+            let mut p = Painter::new(dc, fonts, self.scale)?;
+            paint::status(&mut p, w as f32, h as f32, text, view, hot);
+            Ok(())
+        })?;
+        // SAFETY: Attaching and positioning our own visual.
+        unsafe {
+            self.status.SetContent(&surface)?;
+            self.status.SetOffsetX2(self.sidebar_w as f32)?;
+            self.status
+                .SetOffsetY2(self.height.saturating_sub(h) as f32)
         }
     }
 

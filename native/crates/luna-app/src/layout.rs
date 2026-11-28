@@ -11,6 +11,33 @@ const BUTTON_DIP: f32 = 34.0;
 const BUTTON_GAP_DIP: f32 = 2.0;
 const EDGE_DIP: f32 = 10.0;
 pub const SCROLLBAR_HIT_DIP: f32 = 16.0;
+/// Status bar under the content area.
+pub const STATUS_DIP: f32 = 30.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum View {
+    #[default]
+    Details,
+    Grid,
+}
+
+impl View {
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Self::Details => "\u{E8FD}",
+            Self::Grid => "\u{F0E2}",
+        }
+    }
+}
+
+pub const VIEWS: [View; 2] = [View::Details, View::Grid];
+
+/// `(left, right)` of view button `i` at the right of a status bar `width` wide.
+pub fn view_button_x(i: usize, width: f32, s: f32) -> (f32, f32) {
+    let w = 32.0 * s;
+    let right = width - 10.0 * s - (VIEWS.len() - 1 - i) as f32 * (w + 2.0 * s);
+    (right - w, right)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -103,6 +130,7 @@ pub enum Hit {
     Header(SortKey),
     Scrollbar,
     List,
+    ViewButton(View),
     Nothing,
 }
 

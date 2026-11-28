@@ -9,6 +9,7 @@ mod actions;
 #[path = "input.rs"]
 mod input;
 
+use crate::grid::GridGeom;
 use crate::home::{self, HOME};
 use crate::icons::IconCache;
 use crate::layout::{hit_test, Button, Hit, ROW_DIP};
@@ -77,6 +78,9 @@ pub struct App {
     dirty_chrome: bool,
     dirty_toolbar: bool,
     dirty_header: bool,
+    dirty_status: bool,
+    view: crate::layout::View,
+    status_hot: Option<crate::layout::View>,
     /// Hovered/pressed toolbar control.
     hot: paint::Hot,
     header_hot: Option<luna_core::sort::SortKey>,
@@ -124,6 +128,9 @@ impl App {
             dirty_chrome: true,
             dirty_toolbar: false,
             dirty_header: false,
+            dirty_status: false,
+            view: crate::layout::View::Details,
+            status_hot: None,
             hot: paint::Hot::default(),
             header_hot: None,
             recent: Vec::new(),
@@ -237,12 +244,19 @@ impl App {
     ) -> Result<()> {
         self.sel.grow(self.model.entries.len());
         f(&mut self.sel);
-        let style = row_style(&self.sel, self.vp.row_h, self.scene.list_w(), self.hover);
+        let style = row_style(
+            &self.sel,
+            self.view,
+            self.grid(),
+            self.vp.row_h,
+            self.scene.list_w(),
+            self.hover,
+        );
         self.scene
             .repaint_visible(&self.fonts, &self.icons, &self.model.entries, &style)?;
         if let Some(r) = reveal {
             self.start_animation();
-            self.vp.ensure_visible(r);
+            self.vp.ensure_visible(self.row_of(r));
         }
         self.dirty_chrome = true;
         self.render()
@@ -293,7 +307,8 @@ impl App {
 
     fn render(&mut self) -> Result<()> {
         if self.dirty_list {
-            self.vp.count = self.model.entries.len();
+            self.vp.row_h = self.row_height();
+            self.vp.count = self.virtual_rows();
             self.vp.reclamp();
             self.scene.invalidate_list(self.vp.content_height())?;
             self.dirty_list = false;
@@ -305,6 +320,7 @@ impl App {
             self.scene
                 .set_notice(&self.gpu, &self.fonts, self.notice().as_deref())?;
             self.paint_sidebar()?;
+            self.paint_status()?;
         } else {
             if self.dirty_toolbar {
                 self.paint_toolbar()?;
@@ -312,11 +328,22 @@ impl App {
             if self.dirty_header {
                 self.paint_content_header()?;
             }
+            if self.dirty_status {
+                self.paint_status()?;
+            }
         }
         self.dirty_chrome = false;
         self.dirty_toolbar = false;
         self.dirty_header = false;
-        let style = row_style(&self.sel, self.vp.row_h, self.scene.list_w(), self.hover);
+        self.dirty_status = false;
+        let style = row_style(
+            &self.sel,
+            self.view,
+            self.grid(),
+            self.vp.row_h,
+            self.scene.list_w(),
+            self.hover,
+        );
         self.scene.sync_list(
             &self.fonts,
             &self.icons,
@@ -336,9 +363,9 @@ impl App {
             up_target(&self.model.path).is_some(),
             true,
         ];
-        let (cur, status) = (self.model.path.clone(), self.status());
+        let cur = self.model.path.clone();
         self.scene
-            .paint_toolbar(&self.gpu, &self.fonts, &cur, enabled, &status, self.hot)
+            .paint_toolbar(&self.gpu, &self.fonts, &cur, enabled, "", self.hot)
     }
 
     /// Home page, or the folder summary + column header.
@@ -481,8 +508,17 @@ impl HostApp for App {
 }
 
 /// Row painting style borrowing only the selection (keeps other `App` fields free to mutate).
-fn row_style(sel: &Selection, row_h: f32, list_w: u32, hover: Option<usize>) -> RowStyle<'_> {
+fn row_style(
+    sel: &Selection,
+    view: crate::layout::View,
+    grid: GridGeom,
+    row_h: f32,
+    list_w: u32,
+    hover: Option<usize>,
+) -> RowStyle<'_> {
     RowStyle {
+        view,
+        grid,
         row_h,
         width: list_w as f32,
         selection: sel,
@@ -601,5 +637,72 @@ impl App {
             return;
         }
         self.navigate(card.path, true);
+    }
+}
+
+impl App {
+    fn grid(&self) -> GridGeom {
+        GridGeom::new(self.scene.list_w() as f32, self.scene.scale)
+    }
+
+    fn row_height(&self) -> f32 {
+        match self.view {
+            crate::layout::View::Details => (ROW_DIP * self.scene.scale).round(),
+            crate::layout::View::Grid => self.grid().tile_h,
+        }
+    }
+
+    /// Number of virtual rows: one per entry, or one per line of tiles.
+    fn virtual_rows(&self) -> usize {
+        let n = self.model.entries.len();
+        match self.view {
+            crate::layout::View::Details => n,
+            crate::layout::View::Grid => self.grid().rows(n),
+        }
+    }
+
+    /// Virtual row containing entry `i`.
+    fn row_of(&self, i: usize) -> usize {
+        match self.view {
+            crate::layout::View::Details => i,
+            crate::layout::View::Grid => i / self.grid().cols.max(1),
+        }
+    }
+
+    /// Entry under window x and list-relative y.
+    fn item_at(&self, x: f32, list_y: f32) -> Option<usize> {
+        let row = self.vp.row_at(list_y)?;
+        match self.view {
+            crate::layout::View::Details => Some(row),
+            crate::layout::View::Grid => {
+                let lx = x - self.scene.sidebar_w as f32;
+                self.grid().item_at(row, lx, self.model.entries.len())
+            }
+        }
+    }
+
+    /// Switches Details/Grid keeping the focused (or first visible) entry in view.
+    fn set_view(&mut self, view: crate::layout::View) {
+        if view == self.view {
+            return;
+        }
+        let anchor = self.sel.focus.unwrap_or_else(|| match self.view {
+            crate::layout::View::Details => (self.vp.offset / self.vp.row_h.max(1.0)) as usize,
+            crate::layout::View::Grid => {
+                (self.vp.offset / self.vp.row_h.max(1.0)) as usize * self.grid().cols
+            }
+        });
+        self.view = view;
+        self.vp.row_h = self.row_height();
+        self.vp.count = self.virtual_rows();
+        self.vp.jump_to(self.row_of(anchor) as f32 * self.vp.row_h);
+        self.dirty_list = true;
+        self.dirty_status = true;
+    }
+
+    fn paint_status(&mut self) -> Result<()> {
+        let text = self.status();
+        self.scene
+            .paint_status(&self.gpu, &self.fonts, &text, self.view, self.status_hot)
     }
 }

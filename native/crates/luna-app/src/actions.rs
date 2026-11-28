@@ -88,10 +88,11 @@ impl App {
             self.sel.focus = Some(f);
             self.sel.anchor = Some(f);
         }
-        self.vp.count = self.model.entries.len();
+        self.vp.row_h = self.row_height();
+        self.vp.count = self.virtual_rows();
         self.vp.jump_to(r.offset);
         if let Some(f) = focus {
-            self.vp.ensure_visible(f);
+            self.vp.ensure_visible(self.row_of(f));
             self.vp.jump_to(self.vp.target);
         }
     }

@@ -208,6 +208,8 @@ pub fn header(
 }
 
 pub struct RowStyle<'a> {
+    pub view: crate::layout::View,
+    pub grid: crate::grid::GridGeom,
     pub row_h: f32,
     pub width: f32,
     pub selection: &'a Selection,
@@ -221,6 +223,10 @@ pub fn rows(
     range: Range<usize>,
     st: &RowStyle,
 ) {
+    if st.view == crate::layout::View::Grid {
+        crate::grid::paint_rows(p, icons, entries, range, st);
+        return;
+    }
     let s = p.scale;
     let c = columns(st.width, s);
     let fonts = p.fonts;
@@ -320,4 +326,47 @@ pub fn notice(p: &mut Painter, x: f32, w: f32, h: f32, text: &str) {
         px_rect(x, 0.0, w, h),
         palette().text_muted,
     );
+}
+
+impl RowStyle<'_> {
+    /// Virtual row that contains item `i`.
+    pub fn row_of(&self, i: usize) -> usize {
+        match self.view {
+            crate::layout::View::Grid => i / self.grid.cols.max(1),
+            crate::layout::View::Details => i,
+        }
+    }
+}
+
+/// Bottom status bar: item/selection text and view buttons.
+pub fn status(
+    p: &mut Painter,
+    width: f32,
+    height: f32,
+    text: &str,
+    view: crate::layout::View,
+    hot: Option<crate::layout::View>,
+) {
+    let s = p.scale;
+    let pal = palette();
+    let fonts = p.fonts;
+    p.fill(px_rect(0.0, 0.0, width, height), pal.surface);
+    p.fill(px_rect(0.0, 0.0, width, 1.0), pal.divider);
+    p.text(
+        text,
+        &fonts.header,
+        px_rect(16.0 * s, 0.0, width - 120.0 * s, height),
+        pal.text_muted,
+    );
+    for (i, v) in crate::layout::VIEWS.iter().enumerate() {
+        let (a, b) = crate::layout::view_button_x(i, width, s);
+        let r = px_rect(a, 3.0 * s, b, height - 3.0 * s);
+        if *v == view {
+            p.fill_round(r, 5.0 * s, pal.selected);
+        } else if hot == Some(*v) {
+            p.fill_round(r, 5.0 * s, pal.hover);
+        }
+        let color = if *v == view { pal.text } else { pal.text_muted };
+        p.text(v.glyph(), &fonts.icons, r, color);
+    }
 }
