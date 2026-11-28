@@ -31,6 +31,10 @@
     "active": true,
     "targets": ["nsis", "msi"],
     "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      },
+      "signCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/sign.ps1 %1",
       "nsis": {
         "installerHooks": "./windows/hooks.nsh"
       },

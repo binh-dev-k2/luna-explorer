@@ -27,8 +27,11 @@ fn focus_and_open_tab(app: &tauri::AppHandle, target: &str) {
 pub fn run() -> Result<(), AppError> {
     tauri::Builder::default()
         .setup(|app| {
-            std::thread::spawn(|| {
-                let _ = shell::default_explorer::sync_default_explorer_exe_path();
+            let policy_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                if let Ok(true) = shell::default_explorer::apply_startup_default_explorer_policy() {
+                    let _ = policy_handle.emit("default-explorer-changed", ());
+                }
             });
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {

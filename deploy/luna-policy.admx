@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitions xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   revision="1.0"
+                   schemaVersion="1.0"
+                   xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <policyNamespaces>
+    <target prefix="luna" namespace="LunaExplorer.Policies.LunaExplorer" />
+    <using prefix="windows" namespace="Microsoft.Policies.Windows" />
+  </policyNamespaces>
+  <resources minRequiredRevision="1.0" />
+  <supportedOn>
+    <definitions>
+      <definition name="SUPPORTED_Windows10_11" displayName="$(string.SUPPORTED_Windows10_11)" />
+    </definitions>
+  </supportedOn>
+  <categories>
+    <category name="LunaExplorerCategory" displayName="$(string.LunaExplorerCategory)" />
+  </categories>
+  <policies>
+    <policy name="DefaultExplorerPolicy"
+            class="Machine"
+            displayName="$(string.DefaultExplorerPolicy)"
+            explainText="$(string.DefaultExplorerPolicy_Explain)"
+            key="Software\Policies\LunaExplorer"
+            valueName="DefaultExplorer">
+      <parentCategory ref="LunaExplorerCategory" />
+      <supportedOn ref="SUPPORTED_Windows10_11" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+  </policies>
+</policyDefinitions>

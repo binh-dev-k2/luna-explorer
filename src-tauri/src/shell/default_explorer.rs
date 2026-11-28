@@ -1,5 +1,8 @@
 use crate::error::AppError;
 use crate::shell::default_explorer_clsid::{write_win_e_handler, WIN_E_REG_TARGET};
+use crate::shell::default_explorer_policy::{
+    apply_startup_policy_under, read_machine_policy, set_default_explorer_with_policy_under,
+};
 use crate::shell::default_explorer_reg::{
     backup_target_if_needed, command_subkey_for, create_key_write_hkcu, read_string_value_hkcu,
     remove_verb_tree, restore_target_from_backup, shell_subkey, write_reg_sz, RegTarget,
@@ -170,34 +173,49 @@ pub fn cleanup_default_explorer_under(
     Ok(())
 }
 
-/// Returns current HKCU default-explorer status for this binary.
+/// Returns current HKCU default-explorer status combined with machine policy.
 pub fn get_default_explorer_status() -> DefaultExplorerStatus {
     let exe = std::env::current_exe().unwrap_or_default();
-    get_status_under(CLASSES_BASE, &exe, cfg!(debug_assertions))
+    let policy = read_machine_policy();
+    build_status_under(CLASSES_BASE, &exe, cfg!(debug_assertions), policy)
 }
 
-/// Registers (release only) or reverts HKCU `Directory` & `Drive` shell handlers, notifying Windows Shell.
+/// Registers (release only) or reverts HKCU handlers while honoring administrator policy.
 pub fn set_default_explorer(enabled: bool) -> Result<DefaultExplorerStatus, AppError> {
     let exe = std::env::current_exe().map_err(|e| AppError::Internal(e.to_string()))?;
-    let status = set_default_explorer_under(
+    let policy = read_machine_policy();
+    let status = set_default_explorer_with_policy_under(
         CLASSES_BASE,
         BACKUP_BASE,
         &exe,
         enabled,
         cfg!(debug_assertions),
+        policy,
     )?;
     notify_shell_assoc_changed();
     Ok(status)
 }
 
-/// Syncs HKCU `Directory`/`Drive` command strings if a previously registered release binary moved.
-pub fn sync_default_explorer_exe_path() -> Result<bool, AppError> {
+/// Enforces `HKLM\Software\Policies\LunaExplorer` and syncs moved release exe paths on startup.
+pub fn apply_startup_default_explorer_policy() -> Result<bool, AppError> {
     let exe = std::env::current_exe().map_err(|e| AppError::Internal(e.to_string()))?;
-    let changed = sync_moved_exe_under(CLASSES_BASE, BACKUP_BASE, &exe, cfg!(debug_assertions))?;
+    let policy = read_machine_policy();
+    let changed = apply_startup_policy_under(
+        CLASSES_BASE,
+        BACKUP_BASE,
+        &exe,
+        cfg!(debug_assertions),
+        policy,
+    )?;
     if changed {
         notify_shell_assoc_changed();
     }
     Ok(changed)
+}
+
+/// Syncs HKCU `Directory`/`Drive` command strings if a previously registered release binary moved.
+pub fn sync_default_explorer_exe_path() -> Result<bool, AppError> {
+    apply_startup_default_explorer_policy()
 }
 
 /// Uninstaller cleanup entrypoint: restores original `Directory`/`Drive` handlers in HKCU.

@@ -1,3 +1,4 @@
+import { listen } from '@tauri-apps/api/event';
 import {
   getDefaultExplorerStatus,
   setDefaultExplorer,
@@ -10,8 +11,18 @@ function createDefaultExplorerStore() {
   let busy = $state(false);
   let rawError = $state<unknown>(null);
   let inflightRefresh: Promise<void> | null = null;
+  let listenerBound = false;
+
+  function ensureListener(): void {
+    if (listenerBound) return;
+    listenerBound = true;
+    void listen('default-explorer-changed', () => {
+      void refresh();
+    }).catch(() => {});
+  }
 
   async function refresh(): Promise<void> {
+    ensureListener();
     if (inflightRefresh) return inflightRefresh;
     if (status === null) loading = true;
     rawError = null;

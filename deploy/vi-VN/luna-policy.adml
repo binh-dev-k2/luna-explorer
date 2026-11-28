@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitionResources xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                           revision="1.0"
+                           schemaVersion="1.0"
+                           xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <displayName>Mẫu quản trị Group Policy cho Luna Explorer</displayName>
+  <description>Thiết lập chính sách quản trị cho Luna Explorer.</description>
+  <resources>
+    <stringTable>
+      <string id="LunaExplorerCategory">Luna Explorer</string>
+      <string id="SUPPORTED_Windows10_11">Windows 10 và Windows 11</string>
+      <string id="DefaultExplorerPolicy">Đặt Luna Explorer làm trình duyệt file mặc định</string>
+      <string id="DefaultExplorerPolicy_Explain">Điều khiển việc Luna Explorer thay thế Windows File Explorer (Directory, Drive và Win+E Home) trong HKCU của từng người dùng.
+
+Bật (DefaultExplorer = 1): Luna Explorer tự động bật handler mặc định cho người dùng khi khởi động và khóa công tắc trong Cài đặt.
+
+Tắt (DefaultExplorer = 0): Cấm bật mặc định, ẩn công tắc Cài đặt cùng banner gợi ý và tự khôi phục backup HKCU nếu trước đó đã bật.
+
+Chưa cấu hình (Not Configured): Người dùng tự quyết định qua trình cài đặt, banner lần đầu hoặc Cài đặt.</string>
+    </stringTable>
+  </resources>
+</policyDefinitionResources>
