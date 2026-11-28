@@ -101,7 +101,11 @@ impl HostApp for App {
                     self.render()?;
                 }
             }
+            dnd_ctl::WM_DROPQUERY => self.on_drop_query(lparam)?,
+            dnd_ctl::WM_DROPPED => self.on_dropped(true)?,
+            WM_TIMER if wparam.0 == dnd_ctl::DROP_REFRESH_TIMER => self.on_dropped(false)?,
             WM_LBUTTONUP => {
+                self.release_row()?;
                 if self.hot.pressed {
                     self.hot.pressed = false;
                     self.dirty_toolbar = true;

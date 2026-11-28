@@ -309,6 +309,10 @@ impl App {
             Hit::List => {
                 let row = self.item_at(x, y - self.scene.list_top() as f32);
                 let (ctrl, shift) = (keys & MK_CONTROL != 0, keys & MK_SHIFT != 0);
+                if self.press_row(x, y, row.filter(|_| !double), !ctrl && !shift) {
+                    // Selected row: keep the selection so it can be dragged as a whole.
+                    return Ok(());
+                }
                 self.change_selection(
                     |sel| match row {
                         Some(r) if shift => sel.extend_to(r, ctrl),
@@ -353,6 +357,9 @@ impl App {
     }
 
     pub(super) fn on_mouse_move(&mut self, x: f32, y: f32) -> Result<()> {
+        if self.maybe_start_drag(x, y) {
+            return Ok(());
+        }
         self.update_hot(x, y)?;
         if self.is_home() {
             let hover = self.home_hit(x, y);
@@ -385,16 +392,7 @@ impl App {
         }
         let old = std::mem::replace(&mut self.hover, row);
         let rows: Vec<usize> = [old, row].into_iter().flatten().collect();
-        let style = row_style(
-            &self.sel,
-            self.view,
-            self.grid(),
-            self.vp.row_h,
-            self.scene.list_w(),
-            self.hover,
-        );
-        self.scene
-            .repaint_rows(&self.fonts, &self.icons, &self.model.entries, &rows, &style)?;
+        self.repaint_rows(&rows)?;
         self.render()
     }
 }

@@ -53,23 +53,28 @@ fn parse(path: &str) -> Result<Pidl, CoreError> {
 
 /// Context menu for `names` inside folder `dir` (all items share that parent).
 pub fn for_items(owner: HWND, dir: &str, names: &[String]) -> Result<IContextMenu, CoreError> {
-    let pidls: Vec<Pidl> = names
-        .iter()
-        .map(|n| parse(&crate::path::join(dir, n)))
-        .collect::<Result<_, _>>()?;
+    let paths: Vec<String> = names.iter().map(|n| crate::path::join(dir, n)).collect();
+    ui_object(owner, &paths)
+}
+
+/// A shell UI object (`IContextMenu`, `IDataObject`, `IDropTarget`, …) for absolute `paths`
+/// that share one parent folder.
+pub(crate) fn ui_object<T: Interface>(owner: HWND, paths: &[String]) -> Result<T, CoreError> {
+    let pidls: Vec<Pidl> = paths.iter().map(|p| parse(p)).collect::<Result<_, _>>()?;
     let first = pidls
         .first()
-        .ok_or_else(|| CoreError::InvalidPath(dir.to_owned()))?;
+        .ok_or_else(|| CoreError::InvalidPath(String::new()))?;
+    let what = paths.first().map_or("", String::as_str);
     // SAFETY: `first.0` is a valid absolute PIDL; the parent folder is returned as IShellFolder.
     let parent: IShellFolder =
-        unsafe { SHBindToParent(first.0, None) }.map_err(|e| win(&e, dir))?;
+        unsafe { SHBindToParent(first.0, None) }.map_err(|e| win(&e, what))?;
     // SAFETY: Child IDs point into PIDLs that stay alive (in `pidls`) for this call.
     let children: Vec<*const ITEMIDLIST> = pidls
         .iter()
         .map(|p| unsafe { ILFindLastID(p.0) }.cast_const())
         .collect();
     // SAFETY: `children` are relative to `parent` and outlive the call.
-    unsafe { parent.GetUIObjectOf(owner, &children, None) }.map_err(|e| win(&e, dir))
+    unsafe { parent.GetUIObjectOf(owner, &children, None) }.map_err(|e| win(&e, what))
 }
 
 /// Folder background menu (New, Paste, View, Properties, …) for `dir`.

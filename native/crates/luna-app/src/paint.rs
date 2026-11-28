@@ -244,6 +244,8 @@ pub struct RowStyle<'a> {
     pub width: f32,
     pub selection: &'a Selection,
     pub hover: Option<usize>,
+    /// Folder row under a drag (drop destination).
+    pub drop: Option<usize>,
 }
 
 pub fn rows(
@@ -264,20 +266,14 @@ pub fn rows(
         let Some(e) = entries.get(i) else { break };
         let top = i as f32 * st.row_h;
         let bottom = top + st.row_h;
-        let band = px_rect(4.0 * s, top + 1.0, st.width - 4.0 * s, bottom - 1.0);
-        if st.selection.contains(i) {
-            p.fill_round(band, 5.0 * s, palette().selected);
-            if st.selection.focus == Some(i) {
-                p.fill_round(
-                    px_rect(4.0 * s, top + 6.0 * s, 7.0 * s, bottom - 6.0 * s),
-                    1.5 * s,
-                    palette().accent,
-                );
-            }
-        } else if st.hover == Some(i) {
-            p.fill_round(band, 5.0 * s, palette().hover);
-        } else if i % 2 == 1 {
-            p.fill(px_rect(0.0, top, st.width, bottom), palette().row_alt);
+        let band = px_rect(6.0 * s, top + 1.5 * s, st.width - 8.0 * s, bottom - 1.5 * s);
+        row_band(p, band, i, st);
+        if st.selection.contains(i) && st.selection.focus == Some(i) {
+            p.fill_round(
+                px_rect(6.0 * s, top + 9.0 * s, 9.0 * s, bottom - 9.0 * s),
+                1.5 * s,
+                palette().accent,
+            );
         }
         let icon = 16.0 * s;
         let iy = top + (st.row_h - icon) / 2.0;
@@ -328,6 +324,31 @@ pub fn rows(
             px_rect(c.size.0, top, c.size.1, bottom),
             palette().text_muted,
         );
+    }
+}
+
+/// Background of row/tile `i`: drop destination, selection or hover.
+pub fn row_band(p: &Painter, band: luna_render::RectF, i: usize, st: &RowStyle) {
+    let (pal, s) = (palette(), p.scale);
+    let radius = if st.view == crate::layout::View::Grid {
+        8.0
+    } else {
+        6.0
+    } * s;
+    if st.drop == Some(i) {
+        p.fill_round(band, radius, pal.selected);
+        let w = 1.5 * s;
+        let inset = px_rect(
+            band.left + w / 2.0,
+            band.top + w / 2.0,
+            band.right - w / 2.0,
+            band.bottom - w / 2.0,
+        );
+        p.stroke_round(inset, radius, pal.accent, w);
+    } else if st.selection.contains(i) {
+        p.fill_round(band, radius, pal.selected);
+    } else if st.hover == Some(i) {
+        p.fill_round(band, radius, pal.hover);
     }
 }
 

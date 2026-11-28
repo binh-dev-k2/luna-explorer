@@ -17,11 +17,11 @@ mod sidebar;
 mod tabstrip;
 
 use windows::core::w;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Ole::OleInitialize;
 
 fn main() {
-    // SAFETY: Initializes COM (STA) once on the UI thread for shell icons and WIC.
-    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    // SAFETY: Initializes OLE (COM STA plus drag and drop/clipboard) once on the UI thread.
+    let _ = unsafe { OleInitialize(None) };
     let start = start_folder(std::env::args().nth(1));
     let result = luna_ui::host::run(
         w!("LunaExplorerMain"),

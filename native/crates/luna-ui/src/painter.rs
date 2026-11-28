@@ -53,6 +53,21 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Outline of a rounded rectangle, `width` pixels wide.
+    pub fn stroke_round(&self, rect: D2D_RECT_F, radius: f32, color: Color, width: f32) {
+        let rr = D2D1_ROUNDED_RECT {
+            rect,
+            radiusX: radius,
+            radiusY: radius,
+        };
+        // SAFETY: As in `fill`.
+        unsafe {
+            self.brush.SetColor(&raw const color);
+            self.dc
+                .DrawRoundedRectangle(&raw const rr, &self.brush, width, None);
+        }
+    }
+
     pub fn text(&mut self, s: &str, format: &IDWriteTextFormat, rect: D2D_RECT_F, color: Color) {
         if s.is_empty() || rect.right <= rect.left {
             return;

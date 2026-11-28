@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 mod actions;
 #[path = "chrome.rs"]
 mod chrome;
+#[path = "dnd_ctl.rs"]
+mod dnd_ctl;
 #[path = "host_impl.rs"]
 mod host_impl;
 #[path = "input.rs"]
@@ -55,7 +57,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     PostMessageW, SW_SHOWNORMAL, WM_APP, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SYSKEYDOWN, WM_XBUTTONUP,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONUP,
 };
 
 /// Posted by listing workers when new results are queued.
@@ -91,6 +93,7 @@ pub struct App {
     sel: Selection,
     hover: Option<usize>,
     drag_grab: Option<f32>,
+    drag: dnd_ctl::DragState,
     last_tick: Option<Instant>,
     typed: String,
     typed_at: Instant,
@@ -165,6 +168,7 @@ impl App {
             sel: Selection::default(),
             hover: None,
             drag_grab: None,
+            drag: dnd_ctl::DragState::default(),
             last_tick: None,
             typed: String::new(),
             typed_at: Instant::now(),
@@ -210,6 +214,7 @@ impl App {
             restore: None,
             flash: None,
         };
+        app.register_drop_target();
         app.navigate(start, false);
         app.load_recent();
         Ok(app)
@@ -268,6 +273,7 @@ impl App {
             self.vp.row_h,
             self.scene.list_w(),
             self.hover,
+            self.drag.drop_row,
         );
         self.scene
             .repaint_visible(&self.fonts, &self.icons, &self.model.entries, &style)?;
@@ -340,6 +346,7 @@ impl App {
             self.vp.row_h,
             self.scene.list_w(),
             self.hover,
+            self.drag.drop_row,
         );
         self.scene.sync_list(
             &self.fonts,
@@ -362,6 +369,7 @@ fn row_style(
     row_h: f32,
     list_w: u32,
     hover: Option<usize>,
+    drop: Option<usize>,
 ) -> RowStyle<'_> {
     RowStyle {
         view,
@@ -370,6 +378,7 @@ fn row_style(
         width: list_w as f32,
         selection: sel,
         hover,
+        drop,
     }
 }
 

@@ -149,8 +149,8 @@ pub fn is_current(item: &Item, current: &str) -> bool {
 pub fn paint(p: &mut Painter, items: &[Item], w: f32, h: f32, current: &str, hover: Option<usize>) {
     let s = p.scale;
     let fonts = p.fonts;
+    // Chrome is a light tint over Mica; the content layer's edge separates it from the list.
     p.fill(px_rect(0.0, 0.0, w, h), palette().surface);
-    p.fill(px_rect(w - 1.0, 0.0, w, h), palette().divider);
     for (i, it) in items.iter().enumerate() {
         if it.kind == ItemKind::Section {
             p.text(
@@ -164,6 +164,13 @@ pub fn paint(p: &mut Painter, items: &[Item], w: f32, h: f32, current: &str, hov
         let band = px_rect(8.0 * s, it.top + 1.0, w - 8.0 * s, it.bottom - 1.0);
         if is_current(it, current) {
             p.fill_round(band, 6.0 * s, palette().selected);
+            // Fluent navigation pill marks the current place.
+            let mid = it.top + PLACE_DIP * s / 2.0;
+            p.fill_round(
+                px_rect(8.0 * s, mid - 8.0 * s, 11.0 * s, mid + 8.0 * s),
+                1.5 * s,
+                palette().accent,
+            );
         } else if hover == Some(i) {
             p.fill_round(band, 6.0 * s, palette().hover);
         }

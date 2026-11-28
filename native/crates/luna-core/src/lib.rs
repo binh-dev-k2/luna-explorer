@@ -1,6 +1,7 @@
 //! UI-agnostic file system core shared by Luna's native front end.
 
 pub mod clipboard;
+pub mod dnd;
 mod error;
 pub mod format;
 pub mod list;

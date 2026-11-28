@@ -80,11 +80,7 @@ pub fn paint_rows(
                 x0 + g.tile_w - 4.0 * s,
                 y0 + g.tile_h - 4.0 * s,
             );
-            if st.selection.contains(i) {
-                p.fill_round(tile, 8.0 * s, pal.selected);
-            } else if st.hover == Some(i) {
-                p.fill_round(tile, 8.0 * s, pal.hover);
-            }
+            crate::paint::row_band(p, tile, i, st);
             let icon = ICON_DIP * s;
             let ix = x0 + (g.tile_w - icon) / 2.0;
             let iy = y0 + 12.0 * s;

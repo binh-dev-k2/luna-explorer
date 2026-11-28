@@ -189,4 +189,19 @@ impl App {
             },
         )
     }
+
+    /// Repaints rows `rows` (hover, drop highlight) with the current style.
+    pub(super) fn repaint_rows(&mut self, rows: &[usize]) -> Result<()> {
+        let style = row_style(
+            &self.sel,
+            self.view,
+            self.grid(),
+            self.vp.row_h,
+            self.scene.list_w(),
+            self.hover,
+            self.drag.drop_row,
+        );
+        self.scene
+            .repaint_rows(&self.fonts, &self.icons, &self.model.entries, rows, &style)
+    }
 }

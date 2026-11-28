@@ -84,18 +84,18 @@ pub fn build(dark: bool, accent: Color) -> Palette {
     if dark {
         let accent_text = mix(accent, white, 0.35);
         Palette {
-            base: rgba(30, 30, 32, 0.74),
-            surface: rgba(36, 36, 38, 0.55),
+            base: rgba(44, 44, 47, 0.78),
+            surface: rgba(28, 28, 30, 0.28),
             card: rgba(255, 255, 255, 0.055),
             card_hover: rgba(255, 255, 255, 0.09),
             row_alt: rgba(255, 255, 255, 0.02),
-            hover: rgba(255, 255, 255, 0.06),
+            hover: rgba(255, 255, 255, 0.065),
             selected: with_alpha(accent, 0.26),
             accent: accent_text,
             text: rgba(255, 255, 255, 0.95),
             text_muted: rgba(255, 255, 255, 0.62),
             text_disabled: rgba(255, 255, 255, 0.34),
-            header_bg: rgba(255, 255, 255, 0.03),
+            header_bg: rgba(255, 255, 255, 0.0),
             divider: rgba(255, 255, 255, 0.08),
             track: rgba(255, 255, 255, 0.10),
             thumb: rgba(255, 255, 255, 0.35),
@@ -106,8 +106,8 @@ pub fn build(dark: bool, accent: Color) -> Palette {
     } else {
         let accent_text = mix(accent, black, 0.15);
         Palette {
-            base: rgba(251, 251, 252, 0.82),
-            surface: rgba(243, 243, 245, 0.66),
+            base: rgba(253, 253, 254, 0.90),
+            surface: rgba(240, 240, 243, 0.40),
             card: rgba(0, 0, 0, 0.035),
             card_hover: rgba(0, 0, 0, 0.06),
             row_alt: rgba(0, 0, 0, 0.018),
@@ -117,7 +117,7 @@ pub fn build(dark: bool, accent: Color) -> Palette {
             text: rgba(26, 26, 28, 1.0),
             text_muted: rgba(0, 0, 0, 0.60),
             text_disabled: rgba(0, 0, 0, 0.32),
-            header_bg: rgba(0, 0, 0, 0.025),
+            header_bg: rgba(0, 0, 0, 0.0),
             divider: rgba(0, 0, 0, 0.08),
             track: rgba(0, 0, 0, 0.08),
             thumb: rgba(0, 0, 0, 0.30),

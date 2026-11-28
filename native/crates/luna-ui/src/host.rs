@@ -46,6 +46,19 @@ thread_local! {
     static MSG_HOOK: RefCell<Option<MsgHook>> = RefCell::new(None);
     static APP: RefCell<Option<Box<dyn HostApp>>> = RefCell::new(None);
     static TRACKING_LEAVE: Cell<bool> = const { Cell::new(false) };
+    static DEFERRED: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` right after the current message returns, when the app is no longer borrowed. Use it
+/// for modal loops that dispatch messages back to the window (OLE drag and drop).
+pub fn defer(f: Box<dyn FnOnce()>) {
+    DEFERRED.with(|d| d.borrow_mut().push(f));
+}
+
+fn run_deferred() {
+    while let Some(f) = DEFERRED.with(|d| d.borrow_mut().pop()) {
+        f();
+    }
 }
 
 /// Installs or removes the menu-message hook (see [`MsgHook`]).
@@ -294,7 +307,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         _ => {}
     }
     trace_msg(msg);
-    if with_app(|a| a.message(hwnd, msg, wparam, lparam)).unwrap_or(false) {
+    let handled = with_app(|a| a.message(hwnd, msg, wparam, lparam)).unwrap_or(false);
+    run_deferred();
+    if handled {
         return LRESULT(0);
     }
     // SAFETY: Default handling for unprocessed messages.

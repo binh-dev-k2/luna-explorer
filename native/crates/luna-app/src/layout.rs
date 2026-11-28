@@ -6,7 +6,7 @@ pub const TOOLBAR_DIP: f32 = 48.0;
 pub const HEADER_DIP: f32 = 30.0;
 /// Folder title + stats strip above the column header.
 pub const SUMMARY_DIP: f32 = 52.0;
-pub const ROW_DIP: f32 = 28.0;
+pub const ROW_DIP: f32 = 32.0;
 const BUTTON_DIP: f32 = 34.0;
 const BUTTON_GAP_DIP: f32 = 2.0;
 const EDGE_DIP: f32 = 10.0;
