@@ -52,6 +52,29 @@ pub fn filetime(raw: u64) -> String {
     )
 }
 
+/// Explorer-like relative time: "Just now", "12 min ago", "3 h ago", "Yesterday", else a date.
+pub fn relative(raw: u64, now: u64) -> String {
+    const TICKS_PER_MIN: u64 = 600_000_000;
+    if raw == 0 {
+        return String::new();
+    }
+    let mins = now.saturating_sub(raw) / TICKS_PER_MIN;
+    match mins {
+        0 => "Just now".to_owned(),
+        1..=59 => format!("{mins} min ago"),
+        60..=1439 => format!("{} h ago", mins / 60),
+        1440..=2879 => "Yesterday".to_owned(),
+        _ => filetime(raw).get(..10).unwrap_or_default().to_owned(),
+    }
+}
+
+/// Current time as a raw FILETIME.
+pub fn now_filetime() -> u64 {
+    // SAFETY: Fills a local FILETIME.
+    let ft = unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
+    (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime)
+}
+
 /// Short type label (shell type names come later via the preview/shell helper).
 pub fn type_label(entry: &FileEntry) -> String {
     if entry.is_dir {
@@ -90,6 +113,19 @@ mod tests {
             (size(&d).as_str(), type_label(&d).as_str()),
             ("", "File folder")
         );
+    }
+
+    #[test]
+    fn relative_times() {
+        use super::relative;
+        let now = 133_485_408_000_000_000u64;
+        let min = 600_000_000u64;
+        assert_eq!(relative(now - 10, now), "Just now");
+        assert_eq!(relative(now - 5 * min, now), "5 min ago");
+        assert_eq!(relative(now - 180 * min, now), "3 h ago");
+        assert_eq!(relative(now - 1500 * min, now), "Yesterday");
+        assert_eq!(relative(now - 10_000 * min, now).len(), 10);
+        assert_eq!(relative(0, now), "");
     }
 
     #[test]

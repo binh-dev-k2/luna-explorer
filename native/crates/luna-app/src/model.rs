@@ -91,6 +91,17 @@ impl DirModel {
         });
     }
 
+    /// Shows the virtual Home page: no listing, nothing selected.
+    pub fn show_home(&mut self, home: &str) {
+        if let Some(old) = self.cancel.take() {
+            old.cancel();
+        }
+        self.generation += 1;
+        self.path = home.to_owned();
+        self.entries.clear();
+        self.state = LoadState::Ready;
+    }
+
     /// Applies pending worker results. Returns `true` when the entry list changed.
     pub fn drain(&mut self) -> bool {
         let mut changed = false;

@@ -29,6 +29,9 @@ impl DrawArea {
     }
 }
 
+/// Direct2D float rectangle.
+pub type RectF = D2D_RECT_F;
+
 /// Converts float pixel coordinates to a Direct2D rectangle.
 pub fn px_rect(left: f32, top: f32, right: f32, bottom: f32) -> D2D_RECT_F {
     D2D_RECT_F {

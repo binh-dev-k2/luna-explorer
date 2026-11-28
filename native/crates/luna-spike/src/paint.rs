@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use crate::data;
 use luna_render::px_rect;
-use luna_ui::theme::PALETTE;
+use luna_ui::theme::palette;
 pub use luna_ui::Painter;
 
 /// Column x-ranges in physical pixels for a given list width and DPI scale.
@@ -51,21 +51,21 @@ pub fn rows(
             p.fill_round(
                 px_rect(4.0 * s, top + 1.0, width - 4.0 * s, bottom - 1.0),
                 5.0 * s,
-                PALETTE.selected,
+                palette().selected,
             );
             p.fill_round(
                 px_rect(4.0 * s, top + 6.0 * s, 7.0 * s, bottom - 6.0 * s),
                 1.5 * s,
-                PALETTE.selected_edge,
+                palette().accent,
             );
         } else if hover == Some(i) {
             p.fill_round(
                 px_rect(4.0 * s, top + 1.0, width - 4.0 * s, bottom - 1.0),
                 5.0 * s,
-                PALETTE.hover,
+                palette().hover,
             );
         } else if i % 2 == 1 {
-            p.fill(full, PALETTE.row_alt);
+            p.fill(full, palette().row_alt);
         }
         let r = data::row(i);
         let (ir, ig, ib) = r.icon;
@@ -82,25 +82,25 @@ pub fn rows(
             &r.name,
             &fonts.body,
             px_rect(cols.name.0, top, cols.name.1, bottom),
-            PALETTE.text,
+            palette().text,
         );
         p.text(
             &r.date,
             &fonts.body,
             px_rect(cols.date.0, top, cols.date.1, bottom),
-            PALETTE.text_muted,
+            palette().text_muted,
         );
         p.text(
             r.kind,
             &fonts.body,
             px_rect(cols.kind.0, top, cols.kind.1, bottom),
-            PALETTE.text_muted,
+            palette().text_muted,
         );
         p.text(
             &r.size,
             &fonts.body_right,
             px_rect(cols.size.0, top, cols.size.1, bottom),
-            PALETTE.text_muted,
+            palette().text_muted,
         );
     }
 }
@@ -109,8 +109,8 @@ pub fn rows(
 pub fn header(p: &mut Painter, width: f32, height: f32) {
     let s = p.scale;
     let cols = columns(width, s);
-    p.fill(px_rect(0.0, 0.0, width, height), PALETTE.header_bg);
-    p.fill(px_rect(0.0, height - 1.0, width, height), PALETTE.divider);
+    p.fill(px_rect(0.0, 0.0, width, height), palette().header_bg);
+    p.fill(px_rect(0.0, height - 1.0, width, height), palette().divider);
     let fonts = p.fonts;
     let titles = [
         ("Name", cols.name),
@@ -123,20 +123,20 @@ pub fn header(p: &mut Painter, width: f32, height: f32) {
             title,
             &fonts.header,
             px_rect(x0, 0.0, x1, height),
-            PALETTE.text_muted,
+            palette().text_muted,
         );
     }
 }
 
 /// Paints the scrollbar thumb filling its own small surface.
 pub fn thumb(p: &Painter, w: f32, h: f32) {
-    p.fill_round(px_rect(0.0, 0.0, w, h), w / 2.0, PALETTE.thumb);
+    p.fill_round(px_rect(0.0, 0.0, w, h), w / 2.0, palette().thumb);
 }
 
 /// Paints the F12 debug overlay with one line per entry.
 pub fn overlay(p: &mut Painter, w: f32, h: f32, lines: &[String]) {
     let s = p.scale;
-    p.fill_round(px_rect(0.0, 0.0, w, h), 8.0 * s, PALETTE.overlay_bg);
+    p.fill_round(px_rect(0.0, 0.0, w, h), 8.0 * s, palette().overlay_bg);
     let line_h = 18.0 * s;
     let fonts = p.fonts;
     for (i, line) in lines.iter().enumerate() {
@@ -145,7 +145,7 @@ pub fn overlay(p: &mut Painter, w: f32, h: f32, lines: &[String]) {
             line,
             &fonts.mono,
             px_rect(12.0 * s, top, w - 8.0 * s, top + line_h),
-            PALETTE.text,
+            palette().text,
         );
     }
 }

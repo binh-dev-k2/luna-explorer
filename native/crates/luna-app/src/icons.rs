@@ -82,31 +82,70 @@ impl IconCache {
     }
 
     fn create(&self, dc: &ID2D1DeviceContext, key: &str, is_dir: bool) -> Result<ID2D1Bitmap1> {
-        let hicon = self.shell_icon(key, is_dir)?;
+        let attrs = if is_dir {
+            FILE_ATTRIBUTE_DIRECTORY
+        } else {
+            FILE_ATTRIBUTE_NORMAL
+        };
+        let hicon = self.shell_icon_for(&probe_name(key), attrs, true)?;
         let result = self.to_bitmap(dc, hicon);
         // SAFETY: Destroying the icon we received from the image list, exactly once.
         let _ = unsafe { DestroyIcon(hicon) };
         result
     }
 
-    /// Large (32 px at 96 DPI) shell icon for a type key. Caller must `DestroyIcon` it.
+    /// Bitmap for a real path (special folders and drives have their own icons). Touches the
+    /// path, so use it only for local well-known locations.
+    pub fn get_for_path(&self, dc: &ID2D1DeviceContext, path: &str) -> Option<ID2D1Bitmap1> {
+        let key = format!("path:{}", path.to_lowercase());
+        if let Some(hit) = self.bitmaps.borrow().get(&key) {
+            return hit.clone();
+        }
+        let bitmap = self
+            .shell_icon_for(path, FILE_ATTRIBUTE_NORMAL, false)
+            .ok()
+            .and_then(|hicon| {
+                let b = self.to_bitmap(dc, hicon).ok();
+                // SAFETY: Destroying the icon we received, exactly once.
+                let _ = unsafe { DestroyIcon(hicon) };
+                b
+            });
+        self.bitmaps.borrow_mut().insert(key, bitmap.clone());
+        bitmap
+    }
+
+    #[cfg(test)]
     fn shell_icon(&self, key: &str, is_dir: bool) -> Result<HICON> {
-        let name = luna_core::path::to_wide_z(&probe_name(key));
         let attrs = if is_dir {
             FILE_ATTRIBUTE_DIRECTORY
         } else {
             FILE_ATTRIBUTE_NORMAL
         };
+        self.shell_icon_for(&probe_name(key), attrs, true)
+    }
+
+    /// Large (32 px at 96 DPI) shell icon. Caller must `DestroyIcon` it.
+    fn shell_icon_for(
+        &self,
+        name: &str,
+        attrs: windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES,
+        by_type: bool,
+    ) -> Result<HICON> {
+        let wide = luna_core::path::to_wide_z(name);
         let mut info = SHFILEINFOW::default();
-        // SAFETY: `name` is NUL-terminated, `info` is a correctly sized out struct; with
-        // USEFILEATTRIBUTES the shell does not access the file system.
+        let flags = if by_type {
+            SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES
+        } else {
+            SHGFI_SYSICONINDEX
+        };
+        // SAFETY: `wide` is NUL-terminated and `info` is a correctly sized out struct.
         let ok = unsafe {
             SHGetFileInfoW(
-                PCWSTR(name.as_ptr()),
+                PCWSTR(wide.as_ptr()),
                 attrs,
                 Some(&raw mut info),
                 size_of::<SHFILEINFOW>() as u32,
-                SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES,
+                flags,
             )
         };
         if ok == 0 {

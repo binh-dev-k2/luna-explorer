@@ -4,6 +4,7 @@
 pub mod host;
 pub mod metrics;
 mod painter;
+pub mod palette;
 pub mod theme;
 pub mod viewport;
 

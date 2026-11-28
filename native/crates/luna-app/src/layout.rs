@@ -4,6 +4,8 @@ use luna_core::sort::SortKey;
 
 pub const TOOLBAR_DIP: f32 = 48.0;
 pub const HEADER_DIP: f32 = 30.0;
+/// Folder title + stats strip above the column header.
+pub const SUMMARY_DIP: f32 = 52.0;
 pub const ROW_DIP: f32 = 28.0;
 const BUTTON_DIP: f32 = 34.0;
 const BUTTON_GAP_DIP: f32 = 2.0;
@@ -16,6 +18,8 @@ pub enum Button {
     Forward,
     Up,
     Refresh,
+    /// Cycles System / Light / Dark theme (right side of the toolbar).
+    Theme,
 }
 
 pub const BUTTONS: [Button; 4] = [Button::Back, Button::Forward, Button::Up, Button::Refresh];
@@ -28,6 +32,7 @@ impl Button {
             Self::Forward => "\u{E72A}",
             Self::Up => "\u{E74A}",
             Self::Refresh => "\u{E72C}",
+            Self::Theme => "\u{E793}",
         }
     }
 }
@@ -36,6 +41,11 @@ impl Button {
 pub fn button_x(i: usize, s: f32) -> (f32, f32) {
     let left = EDGE_DIP * s + i as f32 * (BUTTON_DIP + BUTTON_GAP_DIP) * s;
     (left, left + BUTTON_DIP * s)
+}
+
+/// `(left, right)` of the theme toggle at the right edge of the toolbar.
+pub fn theme_button_x(width: f32, s: f32) -> (f32, f32) {
+    (width - 48.0 * s, width - 12.0 * s)
 }
 
 /// Where the breadcrumb starts.
@@ -99,7 +109,8 @@ pub enum Hit {
 /// Classifies a click. `crumbs` are the breadcrumb x-ranges painted last.
 pub fn hit_test(x: f32, y: f32, width: f32, s: f32, crumbs: &[(f32, f32)]) -> Hit {
     let toolbar = (TOOLBAR_DIP * s).round();
-    let header = toolbar + (HEADER_DIP * s).round();
+    let summary = toolbar + (SUMMARY_DIP * s).round();
+    let header = summary + (HEADER_DIP * s).round();
     if y < toolbar {
         if let Some(i) = (0..BUTTONS.len()).find(|&i| {
             let (a, b) = button_x(i, s);
@@ -107,10 +118,17 @@ pub fn hit_test(x: f32, y: f32, width: f32, s: f32, crumbs: &[(f32, f32)]) -> Hi
         }) {
             return Hit::Button(BUTTONS[i]);
         }
+        let (ta, tb) = theme_button_x(width, s);
+        if x >= ta && x < tb {
+            return Hit::Button(Button::Theme);
+        }
         return crumbs
             .iter()
             .position(|&(a, b)| x >= a && x < b)
             .map_or(Hit::Nothing, Hit::Crumb);
+    }
+    if y < summary {
+        return Hit::Nothing;
     }
     if y < header {
         return header_column(x, width, s).map_or(Hit::Nothing, Hit::Header);
@@ -152,10 +170,11 @@ mod tests {
         );
         assert_eq!(header_column(60.0, 1200.0, 1.0), Some(SortKey::Name));
         assert_eq!(
-            hit_test(c.date.0 + 1.0, 60.0, 1200.0, 1.0, &[]),
+            hit_test(c.date.0 + 1.0, 110.0, 1200.0, 1.0, &[]),
             Hit::Header(SortKey::Modified)
         );
         assert_eq!(hit_test(500.0, 300.0, 1200.0, 1.0, &[]), Hit::List);
+        assert_eq!(hit_test(500.0, 70.0, 1200.0, 1.0, &[]), Hit::Nothing);
         assert_eq!(hit_test(1195.0, 300.0, 1200.0, 1.0, &[]), Hit::Scrollbar);
     }
 }

@@ -1,6 +1,6 @@
 //! Thin stateful wrapper over a Direct2D device context for one surface update.
 
-use crate::theme::{Fonts, PALETTE};
+use crate::theme::{palette, Fonts};
 use luna_render::Color;
 use windows::core::Result;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -21,7 +21,7 @@ pub struct Painter<'a> {
 impl<'a> Painter<'a> {
     pub fn new(dc: &'a ID2D1DeviceContext, fonts: &'a Fonts, scale: f32) -> Result<Self> {
         // SAFETY: `dc` is valid for the current BeginDraw/EndDraw scope.
-        let initial = PALETTE.text;
+        let initial = palette().text;
         let brush = unsafe { dc.CreateSolidColorBrush(&raw const initial, None) }?;
         Ok(Self {
             dc,

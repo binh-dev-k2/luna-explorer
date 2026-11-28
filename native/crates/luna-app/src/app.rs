@@ -9,19 +9,22 @@ mod actions;
 #[path = "input.rs"]
 mod input;
 
+use crate::home::{self, HOME};
 use crate::icons::IconCache;
 use crate::layout::{hit_test, Button, Hit, ROW_DIP};
 use crate::model::{DirModel, LoadState};
 use crate::nav::History;
-use crate::paint::RowStyle;
+use crate::paint::{self, RowStyle};
 use crate::scene::Scene;
 use crate::selection::Selection;
 use crate::sidebar;
 use actions::{OpResult, Restore};
 use luna_core::path;
 use luna_core::places::{self, Drive, Place};
+use luna_core::recent::RecentItem;
 use luna_render::GpuDevice;
 use luna_ui::host::{mouse_point, HostApp, WM_MOUSELEAVE};
+use luna_ui::palette;
 use luna_ui::theme::Fonts;
 use luna_ui::viewport::{thumb_geometry, Viewport};
 use windows::core::{w, Result, PCWSTR};
@@ -41,6 +44,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const WM_LISTING: u32 = WM_APP + 1;
 /// Posted by file-operation workers when an operation finished.
 const WM_OPDONE: u32 = WM_APP + 2;
+/// Posted when the recent-items worker finished.
+const WM_RECENT: u32 = WM_APP + 3;
 const WHEEL_ROWS: f32 = 3.0;
 const TYPE_RESET: Duration = Duration::from_millis(900);
 const XBUTTON1: u16 = 1;
@@ -49,6 +54,7 @@ const MK_SHIFT: usize = 0x0004;
 const MK_CONTROL: usize = 0x0008;
 /// `WM_DEVICECHANGE` (dbt.h): sent when drives are added or removed.
 const WM_DEVICECHANGE: u32 = 0x0219;
+const WM_SETTINGCHANGE: u32 = 0x001A;
 const WM_RBUTTONDOWN: u32 = 0x0204;
 const WM_CONTEXTMENU: u32 = 0x007B;
 
@@ -69,10 +75,21 @@ pub struct App {
     typed_at: Instant,
     dirty_list: bool,
     dirty_chrome: bool,
+    dirty_toolbar: bool,
+    dirty_header: bool,
+    /// Hovered/pressed toolbar control.
+    hot: paint::Hot,
+    header_hot: Option<luna_core::sort::SortKey>,
+    recent: Vec<RecentItem>,
+    recent_tx: Sender<Vec<RecentItem>>,
+    recent_rx: Receiver<Vec<RecentItem>>,
     places: Vec<Place>,
     drives: Vec<Drive>,
     side_items: Vec<sidebar::Item>,
     side_hover: Option<usize>,
+    home_cards: Vec<home::Card>,
+    home_sections: Vec<home::Section>,
+    home_hover: Option<usize>,
     ops_tx: Sender<OpResult>,
     ops_rx: Receiver<OpResult>,
     restore: Option<Restore>,
@@ -87,6 +104,7 @@ impl App {
         let scale = dpi as f32 / 96.0;
         let fonts = Fonts::new(&gpu.dwrite, scale)?;
         let (ops_tx, ops_rx) = channel();
+        let (recent_tx, recent_rx) = channel();
         let mut app = Self {
             hwnd,
             gpu,
@@ -104,16 +122,27 @@ impl App {
             typed_at: Instant::now(),
             dirty_list: true,
             dirty_chrome: true,
+            dirty_toolbar: false,
+            dirty_header: false,
+            hot: paint::Hot::default(),
+            header_hot: None,
+            recent: Vec::new(),
+            recent_tx,
+            recent_rx,
             places: places::known_folders(),
             drives: places::drives(),
             side_items: Vec::new(),
             side_hover: None,
+            home_cards: Vec::new(),
+            home_sections: Vec::new(),
+            home_hover: None,
             ops_tx,
             ops_rx,
             restore: None,
             flash: None,
         };
         app.navigate(start, false);
+        app.load_recent();
         Ok(app)
     }
 
@@ -122,17 +151,23 @@ impl App {
             self.history.visit(self.model.path.clone());
         }
         let hwnd = self.hwnd.0 as usize;
-        self.model.open(target, move || {
-            // SAFETY: Posting to our window from a worker; a destroyed window just drops it.
-            let _ = unsafe {
-                PostMessageW(
-                    Some(HWND(hwnd as *mut c_void)),
-                    WM_LISTING,
-                    WPARAM(0),
-                    LPARAM(0),
-                )
-            };
-        });
+        if target == HOME {
+            self.model.show_home(HOME);
+            self.rebuild_sidebar();
+            self.load_recent();
+        } else {
+            self.model.open(target, move || {
+                // SAFETY: Posting to our window from a worker; a destroyed window just drops it.
+                let _ = unsafe {
+                    PostMessageW(
+                        Some(HWND(hwnd as *mut c_void)),
+                        WM_LISTING,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
+                };
+            });
+        }
         self.sel.reset(0);
         self.flash = None;
         self.restore = None;
@@ -181,11 +216,16 @@ impl App {
                 }
             }
             Button::Up => {
-                if let Some(p) = path::parent(&cur) {
+                if let Some(p) = up_target(&cur) {
                     self.navigate(p, true);
                 }
             }
             Button::Refresh => self.navigate(cur, false),
+            Button::Theme => {
+                palette::set_mode(palette::mode().next());
+                self.apply_theme();
+                self.flash = Some(palette::mode().label().to_owned());
+            }
         }
     }
 
@@ -214,8 +254,15 @@ impl App {
         }
     }
 
+    fn is_home(&self) -> bool {
+        self.model.path == HOME
+    }
+
     fn status(&self) -> String {
         let n = self.model.entries.len();
+        if self.is_home() {
+            return format!("{} drives", self.drives.len());
+        }
         match &self.model.state {
             LoadState::Loading => format!("Loading\u{2026} {n}"),
             LoadState::Ready if self.flash.is_some() => self.flash.clone().unwrap_or_default(),
@@ -229,6 +276,9 @@ impl App {
     }
 
     fn notice(&self) -> Option<String> {
+        if self.is_home() {
+            return None;
+        }
         match &self.model.state {
             LoadState::Failed(msg) => Some(msg.clone()),
             LoadState::Loading if self.model.entries.is_empty() => {
@@ -249,26 +299,23 @@ impl App {
             self.dirty_list = false;
         }
         if self.dirty_chrome {
-            let enabled = [
-                self.history.can_back(),
-                self.history.can_forward(),
-                path::parent(&self.model.path).is_some(),
-                true,
-            ];
-            let (cur, status) = (self.model.path.clone(), self.status());
-            self.scene
-                .paint_toolbar(&self.gpu, &self.fonts, &cur, enabled, &status)?;
-            self.scene.paint_header(
-                &self.gpu,
-                &self.fonts,
-                self.model.sort,
-                self.model.descending,
-            )?;
+            self.paint_toolbar()?;
+            self.paint_content_header()?;
+            self.scene.set_home_mode(self.is_home())?;
             self.scene
                 .set_notice(&self.gpu, &self.fonts, self.notice().as_deref())?;
             self.paint_sidebar()?;
-            self.dirty_chrome = false;
+        } else {
+            if self.dirty_toolbar {
+                self.paint_toolbar()?;
+            }
+            if self.dirty_header {
+                self.paint_content_header()?;
+            }
         }
+        self.dirty_chrome = false;
+        self.dirty_toolbar = false;
+        self.dirty_header = false;
         let style = row_style(&self.sel, self.vp.row_h, self.scene.list_w(), self.hover);
         self.scene.sync_list(
             &self.fonts,
@@ -280,6 +327,42 @@ impl App {
         self.scene.sync_thumb(&self.gpu, &self.fonts, &self.vp)?;
         // SAFETY: Commits this thread's pending composition changes.
         unsafe { self.gpu.dcomp.Commit() }
+    }
+
+    fn paint_toolbar(&mut self) -> Result<()> {
+        let enabled = [
+            self.history.can_back(),
+            self.history.can_forward(),
+            up_target(&self.model.path).is_some(),
+            true,
+        ];
+        let (cur, status) = (self.model.path.clone(), self.status());
+        self.scene
+            .paint_toolbar(&self.gpu, &self.fonts, &cur, enabled, &status, self.hot)
+    }
+
+    /// Home page, or the folder summary + column header.
+    fn paint_content_header(&mut self) -> Result<()> {
+        if self.is_home() {
+            let page = crate::scene::HomePage {
+                cards: &self.home_cards,
+                sections: &self.home_sections,
+                hover: self.home_hover,
+                greeting: home::greeting(local_hour()),
+            };
+            return self
+                .scene
+                .paint_home(&self.gpu, &self.fonts, &self.icons, &page);
+        }
+        let summary = self.summary();
+        self.scene.paint_header(
+            &self.gpu,
+            &self.fonts,
+            self.model.sort,
+            self.model.descending,
+            &summary,
+            self.header_hot,
+        )
     }
 }
 
@@ -316,6 +399,13 @@ impl HostApp for App {
     fn message(&mut self, _hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
         let (x, y) = mouse_point(lparam);
         match msg {
+            WM_SETTINGCHANGE => {
+                // Light/dark app mode or accent colour changed in Windows Settings.
+                palette::refresh();
+                self.apply_theme();
+                self.render()?;
+                return Ok(false);
+            }
             WM_DEVICECHANGE => {
                 // Drive plugged/unplugged or media changed: refresh This PC.
                 self.drives = places::drives();
@@ -356,7 +446,20 @@ impl HostApp for App {
             WM_MOUSELEAVE => self.on_mouse_move(-1.0, -1.0)?,
             WM_LBUTTONDOWN => self.on_left_down(x, y, false, wparam.0)?,
             WM_LBUTTONDBLCLK => self.on_left_down(x, y, true, wparam.0)?,
+            WM_RECENT => {
+                if let Some(items) = self.recent_rx.try_iter().last() {
+                    self.recent = items;
+                    self.rebuild_sidebar();
+                    self.dirty_chrome = true;
+                    self.render()?;
+                }
+            }
             WM_LBUTTONUP => {
+                if self.hot.pressed {
+                    self.hot.pressed = false;
+                    self.dirty_toolbar = true;
+                    self.render()?;
+                }
                 if self.drag_grab.take().is_some() {
                     // SAFETY: Releasing the capture taken on mouse down.
                     let _ = unsafe { ReleaseCapture() };
@@ -390,4 +493,113 @@ fn row_style(sel: &Selection, row_h: f32, list_w: u32, hover: Option<usize>) -> 
 /// Number of rows a selection is sized for (used to clear while keeping capacity).
 fn sel_len(sel: &Selection) -> usize {
     sel.capacity()
+}
+
+/// Up from a folder goes to its parent; up from a drive or share root goes to Home.
+fn up_target(cur: &str) -> Option<String> {
+    if cur == HOME {
+        return None;
+    }
+    path::parent(cur).or_else(|| Some(HOME.to_owned()))
+}
+
+impl App {
+    /// Title and "size, files, folders" line for the current folder.
+    fn summary(&self) -> paint::Summary {
+        let title = path::segments(&self.model.path)
+            .last()
+            .map(|(l, _)| l.clone())
+            .unwrap_or_default();
+        let (mut files, mut folders, mut bytes) = (0usize, 0usize, 0u64);
+        for e in &self.model.entries {
+            if e.is_dir {
+                folders += 1;
+            } else {
+                files += 1;
+                bytes += e.size;
+            }
+        }
+        let plural = |n: usize, one: &str| {
+            if n == 1 {
+                format!("1 {one}")
+            } else {
+                format!("{n} {one}s")
+            }
+        };
+        let dot = " \u{2022} ";
+        let stats = format!(
+            "{}{dot}{}{dot}{}",
+            luna_core::format::bytes(bytes),
+            plural(files, "file"),
+            plural(folders, "folder")
+        );
+        paint::Summary { title, stats }
+    }
+}
+
+impl App {
+    /// Re-applies colours after a theme change: title bar, every surface and all rows.
+    fn apply_theme(&mut self) {
+        luna_ui::host::set_dark_titlebar(self.hwnd, palette::is_dark());
+        self.scene.force_thumb_repaint();
+        self.dirty_list = true;
+        self.dirty_chrome = true;
+    }
+}
+
+/// Local hour 0..=23 for the Home greeting.
+fn local_hour() -> u16 {
+    // SAFETY: Returns the current local time by value.
+    unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }.wHour
+}
+
+impl App {
+    /// Loads recent files on a COM worker thread; the result arrives as `WM_RECENT`.
+    fn load_recent(&self) {
+        let tx = self.recent_tx.clone();
+        let hwnd = self.hwnd.0 as usize;
+        std::thread::spawn(move || {
+            // SAFETY: This worker owns its COM apartment for the shell-link reads.
+            let _ = unsafe {
+                windows::Win32::System::Com::CoInitializeEx(
+                    None,
+                    windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+                )
+            };
+            // A closed receiver only means the window is gone.
+            let _ = tx.send(luna_core::recent::recent_items(24));
+            // SAFETY: Posting to our window from a worker thread.
+            let _ = unsafe {
+                PostMessageW(
+                    Some(HWND(hwnd as *mut c_void)),
+                    WM_RECENT,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
+        });
+    }
+
+    /// Opens a Home card: folders navigate, files launch with their default app.
+    fn open_card(&mut self, i: usize) {
+        let Some(card) = self.home_cards.get(i).cloned() else {
+            return;
+        };
+        if let home::CardKind::Recent { is_dir: false } = card.kind {
+            let wide = path::to_wide_z(&card.path);
+            // SAFETY: `wide` is NUL-terminated; ShellExecute launches the default handler.
+            unsafe {
+                ShellExecuteW(
+                    Some(self.hwnd),
+                    w!("open"),
+                    PCWSTR(wide.as_ptr()),
+                    None,
+                    None,
+                    SW_SHOWNORMAL,
+                )
+            };
+            return;
+        }
+        self.navigate(card.path, true);
+    }
 }

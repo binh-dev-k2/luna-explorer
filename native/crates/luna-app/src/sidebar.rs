@@ -2,8 +2,8 @@
 
 use luna_core::format;
 use luna_core::places::{Drive, DriveKind, Place, PlaceKind};
-use luna_render::{px_rect, rgba};
-use luna_ui::theme::PALETTE;
+use luna_render::px_rect;
+use luna_ui::theme::palette;
 use luna_ui::Painter;
 
 pub const SIDEBAR_DIP: f32 = 220.0;
@@ -16,6 +16,7 @@ const DRIVE_DIP: f32 = 52.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ItemKind {
+    Home,
     Section,
     Place(PlaceKind),
     Drive(DriveKind),
@@ -56,6 +57,14 @@ pub fn build(places: &[Place], drives: &[Drive], s: f32) -> Vec<Item> {
         });
         y += h * s;
     };
+    push(
+        ItemKind::Home,
+        "Home".into(),
+        Some(crate::home::HOME.to_owned()),
+        String::new(),
+        None,
+        PLACE_DIP,
+    );
     push(
         ItemKind::Section,
         "Quick access".into(),
@@ -115,6 +124,7 @@ pub fn hit(items: &[Item], y: f32) -> Option<usize> {
 fn glyph(kind: &ItemKind) -> &'static str {
     match kind {
         ItemKind::Section => "",
+        ItemKind::Home => "\u{E80F}",
         ItemKind::Place(PlaceKind::Desktop) => "\u{E7F4}",
         ItemKind::Place(PlaceKind::Downloads) => "\u{E896}",
         ItemKind::Place(PlaceKind::Documents) => "\u{E8A5}",
@@ -139,50 +149,41 @@ pub fn is_current(item: &Item, current: &str) -> bool {
 pub fn paint(p: &mut Painter, items: &[Item], w: f32, h: f32, current: &str, hover: Option<usize>) {
     let s = p.scale;
     let fonts = p.fonts;
-    p.fill(px_rect(0.0, 0.0, w, h), rgba(14, 16, 28, 0.45));
-    p.fill(px_rect(w - 1.0, 0.0, w, h), PALETTE.divider);
+    p.fill(px_rect(0.0, 0.0, w, h), palette().surface);
+    p.fill(px_rect(w - 1.0, 0.0, w, h), palette().divider);
     for (i, it) in items.iter().enumerate() {
         if it.kind == ItemKind::Section {
             p.text(
                 &it.label,
                 &fonts.header,
                 px_rect(16.0 * s, it.top, w - 8.0 * s, it.bottom),
-                PALETTE.text_muted,
+                palette().text_muted,
             );
             continue;
         }
         let band = px_rect(8.0 * s, it.top + 1.0, w - 8.0 * s, it.bottom - 1.0);
         if is_current(it, current) {
-            p.fill_round(band, 6.0 * s, PALETTE.selected);
+            p.fill_round(band, 6.0 * s, palette().selected);
         } else if hover == Some(i) {
-            p.fill_round(band, 6.0 * s, PALETTE.hover);
+            p.fill_round(band, 6.0 * s, palette().hover);
         }
         let line_h = PLACE_DIP * s;
         let glyph_rect = px_rect(14.0 * s, it.top, 40.0 * s, it.top + line_h);
-        p.text(
-            glyph(&it.kind),
-            &fonts.icons,
-            glyph_rect,
-            PALETTE.selected_edge,
-        );
+        p.text(glyph(&it.kind), &fonts.icons, glyph_rect, palette().accent);
         p.text(
             &it.label,
             &fonts.body,
             px_rect(44.0 * s, it.top, w - 12.0 * s, it.top + line_h),
-            PALETTE.text,
+            palette().text,
         );
         if let Some(used) = it.usage {
             let (x0, x1) = (44.0 * s, w - 16.0 * s);
             let y = it.top + line_h - 4.0 * s;
-            p.fill_round(
-                px_rect(x0, y, x1, y + 4.0 * s),
-                2.0 * s,
-                rgba(255, 255, 255, 0.10),
-            );
+            p.fill_round(px_rect(x0, y, x1, y + 4.0 * s), 2.0 * s, palette().track);
             let color = if used > 0.9 {
-                rgba(232, 96, 96, 0.95)
+                palette().danger
             } else {
-                PALETTE.selected_edge
+                palette().accent
             };
             p.fill_round(
                 px_rect(x0, y, x0 + (x1 - x0) * used.clamp(0.0, 1.0), y + 4.0 * s),
@@ -193,7 +194,7 @@ pub fn paint(p: &mut Painter, items: &[Item], w: f32, h: f32, current: &str, hov
                 &it.detail,
                 &fonts.header,
                 px_rect(x0, y + 4.0 * s, x1, it.bottom),
-                PALETTE.text_muted,
+                palette().text_muted,
             );
         }
     }
@@ -233,23 +234,23 @@ mod tests {
     fn builds_sections_and_hits_only_clickable_items() {
         let (p, d) = sample();
         let items = build(&p, &d, 1.0);
-        assert_eq!(items.len(), 5);
-        assert_eq!(items[0].kind, ItemKind::Section);
-        assert_eq!(items[3].label, "OS (C:)");
-        assert!(items[3].detail.contains("free of"));
-        assert_eq!(hit(&items, items[0].top + 1.0), None);
-        assert_eq!(hit(&items, items[1].top + 1.0), Some(1));
-        assert_eq!(hit(&items, items[4].bottom + 50.0), None);
-        assert!(items[3].bottom - items[3].top > items[4].bottom - items[4].top);
+        assert_eq!(items.len(), 6);
+        assert_eq!(items[1].kind, ItemKind::Section);
+        assert_eq!(items[4].label, "OS (C:)");
+        assert!(items[4].detail.contains("free of"));
+        assert_eq!(hit(&items, items[1].top + 1.0), None);
+        assert_eq!(hit(&items, items[2].top + 1.0), Some(2));
+        assert_eq!(hit(&items, items[5].bottom + 50.0), None);
+        assert!(items[4].bottom - items[4].top > items[5].bottom - items[5].top);
     }
 
     #[test]
     fn current_matching_and_width() {
         let (p, d) = sample();
         let items = build(&p, &d, 1.0);
-        assert!(is_current(&items[3], r"c:"));
-        assert!(is_current(&items[1], r"C:\Users\u\Downloads\"));
-        assert!(!is_current(&items[0], r"C:\"));
+        assert!(is_current(&items[4], r"c:"));
+        assert!(is_current(&items[2], r"C:\Users\u\Downloads\"));
+        assert!(!is_current(&items[1], r"C:\"));
         assert_eq!(width_for(600.0, 1.0), 0.0);
         assert_eq!(width_for(1200.0, 1.5), 330.0);
     }

@@ -1,6 +1,6 @@
 //! Luna's own spike palette and text formats (not derived from any other product).
 
-use luna_render::{rgba, Color};
+pub use crate::palette::palette;
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Graphics::DirectWrite::{
     IDWriteFactory, IDWriteTextFormat, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -15,37 +15,6 @@ pub const HEADER_DIP: f32 = 34.0;
 pub const FONT_DIP: f32 = 13.0;
 pub const SCROLLBAR_DIP: f32 = 6.0;
 
-pub struct Palette {
-    pub base: Color,
-    pub row_alt: Color,
-    pub hover: Color,
-    pub selected: Color,
-    pub selected_edge: Color,
-    pub text: Color,
-    pub text_muted: Color,
-    pub header_bg: Color,
-    pub divider: Color,
-    pub thumb: Color,
-    pub overlay_bg: Color,
-    pub transparent: Color,
-}
-
-/// Midnight-indigo palette chosen for Luna.
-pub const PALETTE: Palette = Palette {
-    base: rgba(16, 18, 30, 0.62),
-    row_alt: rgba(255, 255, 255, 0.025),
-    hover: rgba(140, 150, 255, 0.10),
-    selected: rgba(120, 110, 255, 0.28),
-    selected_edge: rgba(150, 140, 255, 0.9),
-    text: rgba(232, 234, 246, 1.0),
-    text_muted: rgba(156, 162, 190, 1.0),
-    header_bg: rgba(22, 24, 40, 0.78),
-    divider: rgba(255, 255, 255, 0.07),
-    thumb: rgba(200, 204, 255, 0.45),
-    overlay_bg: rgba(8, 9, 16, 0.86),
-    transparent: rgba(0, 0, 0, 0.0),
-};
-
 /// Text formats sized for the current DPI scale (sizes in physical pixels).
 pub struct Fonts {
     pub body: IDWriteTextFormat,
@@ -56,6 +25,8 @@ pub struct Fonts {
     pub icons: IDWriteTextFormat,
     /// Larger text for the path bar.
     pub title: IDWriteTextFormat,
+    /// Page titles.
+    pub display: IDWriteTextFormat,
 }
 
 impl Fonts {
@@ -96,6 +67,12 @@ impl Fonts {
                 dwrite,
                 size * 1.08,
                 DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?,
+            display: make(
+                dwrite,
+                size * 2.1,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?,
         })

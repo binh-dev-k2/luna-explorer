@@ -126,8 +126,23 @@ fn create_window(class: PCWSTR, title: PCWSTR) -> Result<HWND> {
     }
 }
 
+/// Dark or light caption buttons/title bar to match the app theme.
+pub fn set_dark_titlebar(hwnd: HWND, dark: bool) {
+    let value = BOOL(i32::from(dark));
+    // SAFETY: Pointer references a local BOOL of the declared size.
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const value).cast(),
+            size_of::<BOOL>() as u32,
+        )
+    };
+}
+
 fn apply_backdrop(hwnd: HWND) {
-    let dark = BOOL(1);
+    crate::palette::refresh();
+    let dark = BOOL(i32::from(crate::palette::is_dark()));
     let backdrop = DWMSBT_MAINWINDOW;
     let margins = MARGINS {
         cxLeftWidth: -1,
@@ -278,6 +293,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         WM_MOUSELEAVE => TRACKING_LEAVE.set(false),
         _ => {}
     }
+    trace_msg(msg);
     if with_app(|a| a.message(hwnd, msg, wparam, lparam)).unwrap_or(false) {
         return LRESULT(0);
     }
@@ -290,6 +306,22 @@ pub fn mouse_point(lparam: LPARAM) -> (f32, f32) {
     let x = (lparam.0 & 0xFFFF) as u16 as i16;
     let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16;
     (f32::from(x), f32::from(y))
+}
+
+/// Debug aid: when `LUNA_TRACE` is set, appends every dispatched message id to `luna-trace.log`.
+fn trace_msg(msg: u32) {
+    use std::io::Write;
+    thread_local! { static ON: bool = std::env::var_os("LUNA_TRACE").is_some(); }
+    if !ON.with(|on| *on) {
+        return;
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("luna-trace.log")
+    {
+        let _ = writeln!(f, "{:?} 0x{msg:04X}", std::time::SystemTime::now());
+    }
 }
 
 #[cfg(test)]

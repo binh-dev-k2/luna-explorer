@@ -180,6 +180,9 @@ impl App {
     }
 
     pub(super) fn paste(&mut self) {
+        if self.is_home() {
+            return;
+        }
         let Some((sources, cut)) = clipboard::get_files(self.hwnd) else {
             return;
         };
@@ -193,6 +196,9 @@ impl App {
     }
 
     pub(super) fn create_folder(&mut self) {
+        if self.is_home() {
+            return;
+        }
         match ops::new_folder(&self.model.path) {
             Ok(name) => self.reload(Some(name)),
             Err(e) => {
@@ -205,6 +211,9 @@ impl App {
     /// Shows the native shell menu at screen point `at` for the selection, or the folder
     /// background when `on_items` is false. `extended` adds Shift-only verbs.
     pub(super) fn context_menu(&mut self, at: POINT, on_items: bool, extended: bool) {
+        if self.is_home() {
+            return;
+        }
         let names = if on_items {
             self.selected_names()
         } else {

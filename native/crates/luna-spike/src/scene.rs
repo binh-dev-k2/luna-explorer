@@ -11,7 +11,7 @@ use std::ops::Range;
 
 use crate::paint::{self, Painter};
 use luna_render::{draw_surface, DrawArea, GpuDevice};
-use luna_ui::theme::{Fonts, HEADER_DIP, PALETTE, SCROLLBAR_DIP};
+use luna_ui::theme::{palette, Fonts, HEADER_DIP, SCROLLBAR_DIP};
 use luna_ui::viewport::{missing_ranges, Viewport};
 use windows::core::Result;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -155,7 +155,7 @@ impl Scene {
             right: w as i32,
             bottom: h as i32,
         };
-        draw_surface(&surface, area, PALETTE.transparent, |dc| {
+        draw_surface(&surface, area, palette().transparent, |dc| {
             let mut p = Painter::new(dc, fonts, self.scale)?;
             paint::header(&mut p, w as f32, h as f32);
             Ok(())
@@ -236,7 +236,7 @@ impl Scene {
         };
         let surface: &IDCompositionSurface = &self.list_surface;
         let width = self.width as f32;
-        draw_surface(surface, area, PALETTE.base, |dc| {
+        draw_surface(surface, area, palette().base, |dc| {
             let mut p = Painter::new(dc, fonts, self.scale)?;
             paint::rows(&mut p, range, row_h, width, selected, hover);
             Ok(())
@@ -264,7 +264,7 @@ impl Scene {
                 right: w as i32,
                 bottom: h_px as i32,
             };
-            draw_surface(&surface, area, PALETTE.transparent, |dc| {
+            draw_surface(&surface, area, palette().transparent, |dc| {
                 let p = Painter::new(dc, fonts, self.scale)?;
                 paint::thumb(&p, w as f32, h_px as f32);
                 Ok(())
@@ -320,7 +320,7 @@ impl Scene {
                 right: w as i32,
                 bottom: h as i32,
             };
-            draw_surface(surface, area, PALETTE.transparent, |dc| {
+            draw_surface(surface, area, palette().transparent, |dc| {
                 let mut p = Painter::new(dc, fonts, self.scale)?;
                 paint::overlay(&mut p, w as f32, h as f32, lines);
                 Ok(())

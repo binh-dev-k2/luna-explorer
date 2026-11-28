@@ -101,6 +101,17 @@ impl App {
 
     pub(super) fn rebuild_sidebar(&mut self) {
         self.side_items = sidebar::build(&self.places, &self.drives, self.scene.scale);
+        let input = home::Input {
+            places: &self.places,
+            drives: &self.drives,
+            recent: &self.recent,
+            now: luna_core::format::now_filetime(),
+        };
+        let height = self.scene.height.saturating_sub(self.scene.toolbar_h()) as f32;
+        let (cards, sections) =
+            home::build(&input, self.scene.list_w() as f32, height, self.scene.scale);
+        self.home_cards = cards;
+        self.home_sections = sections;
     }
 
     /// Clickable sidebar item under a window point.
@@ -126,6 +137,14 @@ impl App {
     }
 
     pub(super) fn on_left_down(&mut self, x: f32, y: f32, double: bool, keys: usize) -> Result<()> {
+        if let Some(i) = self.home_hit(x, y) {
+            self.open_card(i);
+            return self.render();
+        }
+        if matches!(self.hit(x, y), Hit::Button(_) | Hit::Crumb(_)) {
+            self.hot.pressed = true;
+            self.dirty_toolbar = true;
+        }
         let s = self.scene.scale;
         if let Some(path) = self
             .sidebar_hit(x, y)
@@ -197,6 +216,16 @@ impl App {
     }
 
     pub(super) fn on_mouse_move(&mut self, x: f32, y: f32) -> Result<()> {
+        self.update_hot(x, y)?;
+        if self.is_home() {
+            let hover = self.home_hit(x, y);
+            if hover != self.home_hover {
+                self.home_hover = hover;
+                // Only the Home surface changes on hover.
+                self.dirty_header = true;
+                self.render()?;
+            }
+        }
         let top = self.scene.list_top() as f32;
         if let Some(grab) = self.drag_grab {
             self.drag_to(y - top - grab);
@@ -274,5 +303,58 @@ impl App {
         };
         self.context_menu(at, on_items, extended);
         self.render().map(|()| true)
+    }
+
+    /// Home card under a window point (only while Home is shown).
+    pub(super) fn home_hit(&self, x: f32, y: f32) -> Option<usize> {
+        if !self.is_home() {
+            return None;
+        }
+        let (lx, ly) = (
+            x - self.scene.sidebar_w as f32,
+            y - self.scene.toolbar_h() as f32,
+        );
+        if lx < 0.0 || ly < 0.0 {
+            return None;
+        }
+        home::hit(&self.home_cards, lx, ly)
+    }
+
+    /// Tracks which toolbar control / column header is under the pointer and repaints only
+    /// that strip when it changes.
+    fn update_hot(&mut self, x: f32, y: f32) -> Result<()> {
+        if self.drag_grab.is_some() {
+            return Ok(());
+        }
+        let hit = if x >= 0.0 && y >= 0.0 {
+            self.hit(x, y)
+        } else {
+            Hit::Nothing
+        };
+        let (button, crumb) = match hit {
+            Hit::Button(b) => (Some(b), None),
+            Hit::Crumb(i) => (None, Some(i)),
+            _ => (None, None),
+        };
+        let header = match hit {
+            Hit::Header(k) if !self.is_home() => Some(k),
+            _ => None,
+        };
+        if button != self.hot.button || crumb != self.hot.crumb {
+            self.hot = paint::Hot {
+                button,
+                crumb,
+                pressed: false,
+            };
+            self.dirty_toolbar = true;
+        }
+        if header != self.header_hot {
+            self.header_hot = header;
+            self.dirty_header = true;
+        }
+        if self.dirty_toolbar || self.dirty_header {
+            self.render()?;
+        }
+        Ok(())
     }
 }
