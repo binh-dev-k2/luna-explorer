@@ -1,0 +1,161 @@
+//! Pure geometry: toolbar buttons, column header and hit testing (physical pixels).
+
+use luna_core::sort::SortKey;
+
+pub const TOOLBAR_DIP: f32 = 48.0;
+pub const HEADER_DIP: f32 = 30.0;
+pub const ROW_DIP: f32 = 28.0;
+const BUTTON_DIP: f32 = 34.0;
+const BUTTON_GAP_DIP: f32 = 2.0;
+const EDGE_DIP: f32 = 10.0;
+pub const SCROLLBAR_HIT_DIP: f32 = 16.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Back,
+    Forward,
+    Up,
+    Refresh,
+}
+
+pub const BUTTONS: [Button; 4] = [Button::Back, Button::Forward, Button::Up, Button::Refresh];
+
+impl Button {
+    /// Segoe MDL2 Assets glyph.
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Self::Back => "\u{E72B}",
+            Self::Forward => "\u{E72A}",
+            Self::Up => "\u{E74A}",
+            Self::Refresh => "\u{E72C}",
+        }
+    }
+}
+
+/// `(left, right)` of toolbar button `i`.
+pub fn button_x(i: usize, s: f32) -> (f32, f32) {
+    let left = EDGE_DIP * s + i as f32 * (BUTTON_DIP + BUTTON_GAP_DIP) * s;
+    (left, left + BUTTON_DIP * s)
+}
+
+/// Where the breadcrumb starts.
+pub fn crumbs_x(s: f32) -> f32 {
+    button_x(BUTTONS.len() - 1, s).1 + 14.0 * s
+}
+
+/// Column x-ranges for the details view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Columns {
+    pub icon_x: f32,
+    pub name: (f32, f32),
+    pub date: (f32, f32),
+    pub kind: (f32, f32),
+    pub size: (f32, f32),
+}
+
+pub fn columns(width: f32, s: f32) -> Columns {
+    let size_end = width - 22.0 * s;
+    let size_start = size_end - 100.0 * s;
+    let kind_start = size_start - 130.0 * s;
+    let date_start = kind_start - 150.0 * s;
+    let name_start = 42.0 * s;
+    let clampx = |x: f32| x.max(name_start);
+    Columns {
+        icon_x: 14.0 * s,
+        name: (name_start, clampx(date_start - 12.0 * s)),
+        date: (clampx(date_start), clampx(kind_start - 10.0 * s)),
+        kind: (clampx(kind_start), clampx(size_start - 10.0 * s)),
+        size: (clampx(size_start), clampx(size_end)),
+    }
+}
+
+/// Column under `x` in the header.
+pub fn header_column(x: f32, width: f32, s: f32) -> Option<SortKey> {
+    let c = columns(width, s);
+    let inside = |(a, b): (f32, f32)| x >= a - 6.0 * s && x < b + 6.0 * s;
+    if x < c.name.1 + 6.0 * s {
+        Some(SortKey::Name)
+    } else if inside(c.date) {
+        Some(SortKey::Modified)
+    } else if inside(c.kind) {
+        Some(SortKey::Type)
+    } else if inside(c.size) {
+        Some(SortKey::Size)
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hit {
+    Button(Button),
+    Crumb(usize),
+    Header(SortKey),
+    Scrollbar,
+    List,
+    Nothing,
+}
+
+/// Classifies a click. `crumbs` are the breadcrumb x-ranges painted last.
+pub fn hit_test(x: f32, y: f32, width: f32, s: f32, crumbs: &[(f32, f32)]) -> Hit {
+    let toolbar = (TOOLBAR_DIP * s).round();
+    let header = toolbar + (HEADER_DIP * s).round();
+    if y < toolbar {
+        if let Some(i) = (0..BUTTONS.len()).find(|&i| {
+            let (a, b) = button_x(i, s);
+            x >= a && x < b
+        }) {
+            return Hit::Button(BUTTONS[i]);
+        }
+        return crumbs
+            .iter()
+            .position(|&(a, b)| x >= a && x < b)
+            .map_or(Hit::Nothing, Hit::Crumb);
+    }
+    if y < header {
+        return header_column(x, width, s).map_or(Hit::Nothing, Hit::Header);
+    }
+    if x >= width - SCROLLBAR_HIT_DIP * s {
+        return Hit::Scrollbar;
+    }
+    Hit::List
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{button_x, columns, header_column, hit_test, Button, Hit};
+    use luna_core::sort::SortKey;
+
+    #[test]
+    fn buttons_and_crumbs_hit() {
+        let (a, b) = button_x(1, 1.0);
+        assert_eq!(
+            hit_test((a + b) / 2.0, 20.0, 1200.0, 1.0, &[]),
+            Hit::Button(Button::Forward)
+        );
+        assert_eq!(
+            hit_test(300.0, 20.0, 1200.0, 1.0, &[(250.0, 320.0)]),
+            Hit::Crumb(0)
+        );
+        assert_eq!(
+            hit_test(900.0, 20.0, 1200.0, 1.0, &[(250.0, 320.0)]),
+            Hit::Nothing
+        );
+    }
+
+    #[test]
+    fn header_list_and_scrollbar_regions() {
+        let c = columns(1200.0, 1.0);
+        assert_eq!(
+            header_column(c.size.0 + 5.0, 1200.0, 1.0),
+            Some(SortKey::Size)
+        );
+        assert_eq!(header_column(60.0, 1200.0, 1.0), Some(SortKey::Name));
+        assert_eq!(
+            hit_test(c.date.0 + 1.0, 60.0, 1200.0, 1.0, &[]),
+            Hit::Header(SortKey::Modified)
+        );
+        assert_eq!(hit_test(500.0, 300.0, 1200.0, 1.0, &[]), Hit::List);
+        assert_eq!(hit_test(1195.0, 300.0, 1200.0, 1.0, &[]), Hit::Scrollbar);
+    }
+}

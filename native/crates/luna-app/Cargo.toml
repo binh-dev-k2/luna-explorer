@@ -1,0 +1,19 @@
+[package]
+name = "luna-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "luna"
+path = "src/main.rs"
+
+[dependencies]
+luna-core = { path = "../luna-core" }
+luna-render = { path = "../luna-render" }
+luna-ui = { path = "../luna-ui" }
+windows.workspace = true
+windows-core.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

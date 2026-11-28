@@ -1,0 +1,450 @@
+//! Main window state: navigation, selection, input and frame production.
+
+use std::ffi::c_void;
+use std::time::{Duration, Instant};
+
+use crate::layout::{hit_test, Button, Hit, ROW_DIP};
+use crate::model::{DirModel, LoadState};
+use crate::nav::History;
+use crate::paint::RowStyle;
+use crate::scene::Scene;
+use luna_core::path;
+use luna_render::GpuDevice;
+use luna_ui::host::{mouse_point, HostApp, WM_MOUSELEAVE};
+use luna_ui::theme::Fonts;
+use luna_ui::viewport::{thumb_geometry, Viewport};
+use windows::core::{w, Result, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DOWN, VK_END,
+    VK_F5, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_UP,
+};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    PostMessageW, SW_SHOWNORMAL, WM_APP, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SYSKEYDOWN, WM_XBUTTONUP,
+};
+
+/// Posted by listing workers when new results are queued.
+const WM_LISTING: u32 = WM_APP + 1;
+const WHEEL_ROWS: f32 = 3.0;
+const TYPE_RESET: Duration = Duration::from_millis(900);
+const XBUTTON1: u16 = 1;
+
+pub struct App {
+    hwnd: HWND,
+    gpu: GpuDevice,
+    scene: Scene,
+    fonts: Fonts,
+    vp: Viewport,
+    model: DirModel,
+    history: History,
+    selected: Option<usize>,
+    hover: Option<usize>,
+    drag_grab: Option<f32>,
+    last_tick: Option<Instant>,
+    typed: String,
+    typed_at: Instant,
+    dirty_list: bool,
+    dirty_chrome: bool,
+}
+
+impl App {
+    pub fn new(hwnd: HWND, dpi: u32, start: String) -> Result<Self> {
+        let gpu = GpuDevice::new()?;
+        let scene = Scene::new(&gpu, hwnd)?;
+        let scale = dpi as f32 / 96.0;
+        let fonts = Fonts::new(&gpu.dwrite, scale)?;
+        let mut app = Self {
+            hwnd,
+            gpu,
+            scene,
+            fonts,
+            vp: Viewport::new((ROW_DIP * scale).round(), 0, 1.0),
+            model: DirModel::new(),
+            history: History::default(),
+            selected: None,
+            hover: None,
+            drag_grab: None,
+            last_tick: None,
+            typed: String::new(),
+            typed_at: Instant::now(),
+            dirty_list: true,
+            dirty_chrome: true,
+        };
+        app.navigate(start, false);
+        Ok(app)
+    }
+
+    fn navigate(&mut self, target: String, record: bool) {
+        if record && !self.model.path.is_empty() && self.model.path != target {
+            self.history.visit(self.model.path.clone());
+        }
+        let hwnd = self.hwnd.0 as usize;
+        self.model.open(target, move || {
+            // SAFETY: Posting to our window from a worker; a destroyed window just drops it.
+            let _ = unsafe {
+                PostMessageW(
+                    Some(HWND(hwnd as *mut c_void)),
+                    WM_LISTING,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
+        });
+        self.selected = None;
+        self.hover = None;
+        self.vp.count = 0;
+        self.vp.jump_to(0.0);
+        self.dirty_list = true;
+        self.dirty_chrome = true;
+    }
+
+    fn open_selected(&mut self) {
+        let Some(e) = self.selected.and_then(|i| self.model.entries.get(i)) else {
+            return;
+        };
+        let full = path::join(&self.model.path, &e.name);
+        if e.is_dir {
+            self.navigate(full, true);
+        } else {
+            let wide = path::to_wide_z(&full);
+            // SAFETY: `wide` is NUL-terminated; ShellExecute launches the default handler.
+            unsafe {
+                ShellExecuteW(
+                    Some(self.hwnd),
+                    w!("open"),
+                    PCWSTR(wide.as_ptr()),
+                    None,
+                    None,
+                    SW_SHOWNORMAL,
+                )
+            };
+        }
+    }
+
+    fn press(&mut self, button: Button) {
+        let cur = self.model.path.clone();
+        match button {
+            Button::Back => {
+                if let Some(p) = self.history.go_back(cur) {
+                    self.navigate(p, false);
+                }
+            }
+            Button::Forward => {
+                if let Some(p) = self.history.go_forward(cur) {
+                    self.navigate(p, false);
+                }
+            }
+            Button::Up => {
+                if let Some(p) = path::parent(&cur) {
+                    self.navigate(p, true);
+                }
+            }
+            Button::Refresh => self.navigate(cur, false),
+        }
+    }
+
+    fn style(&self) -> RowStyle {
+        RowStyle {
+            row_h: self.vp.row_h,
+            width: self.scene.width as f32,
+            selected: self.selected,
+            hover: self.hover,
+        }
+    }
+
+    fn select(&mut self, row: Option<usize>, reveal: bool) -> Result<()> {
+        let old = std::mem::replace(&mut self.selected, row);
+        let rows: Vec<usize> = [old, row].into_iter().flatten().collect();
+        let style = self.style();
+        self.scene
+            .repaint_rows(&self.fonts, &self.model.entries, &rows, &style)?;
+        if let (Some(r), true) = (row, reveal) {
+            self.start_animation();
+            self.vp.ensure_visible(r);
+        }
+        self.render()
+    }
+
+    fn start_animation(&mut self) {
+        if !self.vp.is_animating() {
+            self.last_tick = None;
+        }
+    }
+
+    fn status(&self) -> String {
+        let n = self.model.entries.len();
+        match &self.model.state {
+            LoadState::Loading => format!("Loading\u{2026} {n}"),
+            LoadState::Ready if n == 1 => "1 item".to_owned(),
+            LoadState::Ready => format!("{n} items"),
+            LoadState::Failed(_) => String::new(),
+        }
+    }
+
+    fn notice(&self) -> Option<String> {
+        match &self.model.state {
+            LoadState::Failed(msg) => Some(msg.clone()),
+            LoadState::Loading if self.model.entries.is_empty() => {
+                Some("Loading\u{2026}".to_owned())
+            }
+            LoadState::Ready if self.model.entries.is_empty() => {
+                Some("This folder is empty".to_owned())
+            }
+            _ => None,
+        }
+    }
+
+    fn render(&mut self) -> Result<()> {
+        if self.dirty_list {
+            self.vp.count = self.model.entries.len();
+            self.vp.reclamp();
+            self.scene.invalidate_list(self.vp.content_height())?;
+            self.dirty_list = false;
+        }
+        if self.dirty_chrome {
+            let enabled = [
+                self.history.can_back(),
+                self.history.can_forward(),
+                path::parent(&self.model.path).is_some(),
+                true,
+            ];
+            let (cur, status) = (self.model.path.clone(), self.status());
+            self.scene
+                .paint_toolbar(&self.gpu, &self.fonts, &cur, enabled, &status)?;
+            self.scene.paint_header(
+                &self.gpu,
+                &self.fonts,
+                self.model.sort,
+                self.model.descending,
+            )?;
+            self.scene
+                .set_notice(&self.gpu, &self.fonts, self.notice().as_deref())?;
+            self.dirty_chrome = false;
+        }
+        let style = self.style();
+        self.scene
+            .sync_list(&self.fonts, &self.model.entries, &self.vp, &style)?;
+        self.scene.sync_thumb(&self.gpu, &self.fonts, &self.vp)?;
+        // SAFETY: Commits this thread's pending composition changes.
+        unsafe { self.gpu.dcomp.Commit() }
+    }
+
+    fn on_key(&mut self, vk: VIRTUAL_KEY, alt: bool) -> Result<bool> {
+        if alt {
+            let button = match vk {
+                VK_LEFT => Button::Back,
+                VK_RIGHT => Button::Forward,
+                VK_UP => Button::Up,
+                _ => return Ok(false),
+            };
+            self.press(button);
+            return self.render().map(|()| true);
+        }
+        // SAFETY: Reads the current keyboard state of this thread.
+        let ctrl = unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0;
+        let last = self.vp.count.saturating_sub(1);
+        let cur = self.selected;
+        let page = self.vp.page_rows();
+        let next = match vk {
+            VK_RETURN => return self.act(|a| a.open_selected()),
+            VK_BACK => return self.act(|a| a.press(Button::Up)),
+            VK_F5 => return self.act(|a| a.press(Button::Refresh)),
+            _ if ctrl && vk.0 == u16::from(b'H') => {
+                return self.act(|a| {
+                    a.model.show_hidden = !a.model.show_hidden;
+                    a.press(Button::Refresh);
+                })
+            }
+            _ if self.vp.count == 0 => return Ok(false),
+            VK_DOWN => cur.map_or(0, |c| (c + 1).min(last)),
+            VK_UP => cur.map_or(0, |c| c.saturating_sub(1)),
+            VK_NEXT => cur.map_or(0, |c| (c + page).min(last)),
+            VK_PRIOR => cur.map_or(0, |c| c.saturating_sub(page)),
+            VK_HOME => 0,
+            VK_END => last,
+            _ => return Ok(false),
+        };
+        self.select(Some(next), true).map(|()| true)
+    }
+
+    fn act(&mut self, f: impl FnOnce(&mut Self)) -> Result<bool> {
+        f(self);
+        self.render().map(|()| true)
+    }
+
+    fn on_char(&mut self, ch: char) -> Result<bool> {
+        if ch.is_control() || self.model.entries.is_empty() {
+            return Ok(false);
+        }
+        if self.typed_at.elapsed() > TYPE_RESET {
+            self.typed.clear();
+        }
+        self.typed_at = Instant::now();
+        self.typed.push(ch);
+        let from = if self.typed.chars().count() == 1 {
+            self.selected.unwrap_or(usize::MAX)
+        } else {
+            self.selected.map_or(0, |s| s.wrapping_sub(1))
+        };
+        match self.model.find_prefix(&self.typed, from) {
+            Some(i) => self.select(Some(i), true).map(|()| true),
+            None => Ok(true),
+        }
+    }
+
+    fn on_left_down(&mut self, x: f32, y: f32, double: bool) -> Result<()> {
+        let s = self.scene.scale;
+        match hit_test(x, y, self.scene.width as f32, s, &self.scene.crumbs) {
+            Hit::Button(b) => {
+                self.press(b);
+                self.render()
+            }
+            Hit::Crumb(i) => {
+                if let Some(p) = self.scene.crumb_path(i).map(str::to_owned) {
+                    self.navigate(p, true);
+                }
+                self.render()
+            }
+            Hit::Header(key) => {
+                self.model.set_sort(key);
+                self.selected = None;
+                self.dirty_list = true;
+                self.dirty_chrome = true;
+                self.render()
+            }
+            Hit::Scrollbar => {
+                let (h, ty) = thumb_geometry(&self.vp, 32.0 * s);
+                let local = y - self.scene.list_top() as f32;
+                let grab = if (ty..ty + h).contains(&local) {
+                    local - ty
+                } else {
+                    h / 2.0
+                };
+                self.drag_grab = Some(grab);
+                // SAFETY: Capture the mouse for our window during the drag.
+                unsafe { SetCapture(self.hwnd) };
+                self.drag_to(local - grab);
+                self.render()
+            }
+            Hit::List => {
+                let row = self.vp.row_at(y - self.scene.list_top() as f32);
+                self.select(row, false)?;
+                if double && row.is_some() {
+                    self.open_selected();
+                    return self.render();
+                }
+                Ok(())
+            }
+            Hit::Nothing => Ok(()),
+        }
+    }
+
+    fn drag_to(&mut self, thumb_top: f32) {
+        let (h, _) = thumb_geometry(&self.vp, 32.0 * self.scene.scale);
+        let track = (self.vp.height - h).max(1.0);
+        self.vp
+            .jump_to((thumb_top / track).clamp(0.0, 1.0) * self.vp.max_offset());
+    }
+
+    fn on_mouse_move(&mut self, x: f32, y: f32) -> Result<()> {
+        let top = self.scene.list_top() as f32;
+        if let Some(grab) = self.drag_grab {
+            self.drag_to(y - top - grab);
+            return self.render();
+        }
+        let in_list = x >= 0.0
+            && matches!(
+                hit_test(x, y, self.scene.width as f32, self.scene.scale, &[]),
+                Hit::List
+            );
+        let row = if in_list {
+            self.vp.row_at(y - top)
+        } else {
+            None
+        };
+        if row == self.hover {
+            return Ok(());
+        }
+        let old = std::mem::replace(&mut self.hover, row);
+        let rows: Vec<usize> = [old, row].into_iter().flatten().collect();
+        let style = self.style();
+        self.scene
+            .repaint_rows(&self.fonts, &self.model.entries, &rows, &style)?;
+        self.render()
+    }
+}
+
+impl HostApp for App {
+    fn wants_frames(&self) -> bool {
+        self.vp.is_animating()
+    }
+
+    fn tick(&mut self) -> Result<()> {
+        let now = Instant::now();
+        let dt = self
+            .last_tick
+            .map_or(1.0 / 120.0, |t| (now - t).as_secs_f32());
+        self.last_tick = Some(now);
+        self.vp.step(dt);
+        self.render()
+    }
+
+    fn resize(&mut self, width: u32, height: u32, scale: f32) -> Result<()> {
+        if (scale - self.scene.scale).abs() > f32::EPSILON {
+            let first = self.vp.offset / self.vp.row_h.max(1.0);
+            self.fonts = Fonts::new(&self.gpu.dwrite, scale)?;
+            self.vp.row_h = (ROW_DIP * scale).round();
+            self.vp.jump_to(first * self.vp.row_h);
+        }
+        self.scene.layout(width, height, scale)?;
+        self.vp.height = self.scene.list_height();
+        self.dirty_list = true;
+        self.dirty_chrome = true;
+        self.render()
+    }
+
+    fn message(&mut self, _hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
+        let (x, y) = mouse_point(lparam);
+        match msg {
+            WM_LISTING => {
+                if self.model.drain() {
+                    self.dirty_list = true;
+                    self.dirty_chrome = true;
+                    self.render()?;
+                }
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
+                self.start_animation();
+                self.vp
+                    .scroll_by(-f32::from(delta) / 120.0 * WHEEL_ROWS * self.vp.row_h);
+            }
+            WM_KEYDOWN => return self.on_key(VIRTUAL_KEY(wparam.0 as u16), false),
+            WM_SYSKEYDOWN => return self.on_key(VIRTUAL_KEY(wparam.0 as u16), true),
+            WM_CHAR => return self.on_char(char::from_u32(wparam.0 as u32).unwrap_or('\0')),
+            WM_MOUSEMOVE => self.on_mouse_move(x, y)?,
+            WM_MOUSELEAVE => self.on_mouse_move(-1.0, -1.0)?,
+            WM_LBUTTONDOWN => self.on_left_down(x, y, false)?,
+            WM_LBUTTONDBLCLK => self.on_left_down(x, y, true)?,
+            WM_LBUTTONUP => {
+                if self.drag_grab.take().is_some() {
+                    // SAFETY: Releasing the capture taken on mouse down.
+                    let _ = unsafe { ReleaseCapture() };
+                }
+            }
+            WM_XBUTTONUP => {
+                let which = ((wparam.0 >> 16) & 0xFFFF) as u16;
+                self.press(if which == XBUTTON1 {
+                    Button::Back
+                } else {
+                    Button::Forward
+                });
+                self.render()?;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}

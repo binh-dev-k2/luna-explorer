@@ -10,9 +10,9 @@
 use std::ops::Range;
 
 use crate::paint::{self, Painter};
-use crate::theme::{Fonts, HEADER_DIP, PALETTE, SCROLLBAR_DIP};
-use crate::viewport::{missing_ranges, Viewport};
 use luna_render::{draw_surface, DrawArea, GpuDevice};
+use luna_ui::theme::{Fonts, HEADER_DIP, PALETTE, SCROLLBAR_DIP};
+use luna_ui::viewport::{missing_ranges, Viewport};
 use windows::core::Result;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -353,7 +353,7 @@ pub fn thumb_geometry(vp: &Viewport, min_h: f32) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::thumb_geometry;
-    use crate::viewport::Viewport;
+    use luna_ui::viewport::Viewport;
 
     #[test]
     fn thumb_respects_minimum_and_track_bounds() {

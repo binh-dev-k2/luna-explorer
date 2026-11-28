@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crate::metrics::{self, FrameStats};
+use luna_ui::metrics::{self, FrameStats};
 
 const WARMUP: Duration = Duration::from_secs(2);
 const SCROLL_FOR: Duration = Duration::from_secs(10);

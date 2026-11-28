@@ -5,11 +5,8 @@
 mod app;
 mod bench;
 mod data;
-mod metrics;
 mod paint;
 mod scene;
-mod theme;
-mod viewport;
 mod window;
 
 use std::path::PathBuf;

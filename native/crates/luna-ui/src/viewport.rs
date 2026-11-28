@@ -136,6 +136,20 @@ pub fn missing_ranges(have: &Range<usize>, want: &Range<usize>) -> Vec<Range<usi
     out
 }
 
+/// Scrollbar thumb `(height, y)` within a track as tall as the viewport.
+pub fn thumb_geometry(vp: &Viewport, min_h: f32) -> (f32, f32) {
+    let track = vp.height.max(1.0);
+    let content = vp.content_height().max(track);
+    let h = (track * track / content).clamp(min_h.min(track), track);
+    let max_off = vp.max_offset();
+    let y = if max_off > 0.0 {
+        (vp.offset / max_off) * (track - h)
+    } else {
+        0.0
+    };
+    (h, y)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{missing_ranges, Viewport};

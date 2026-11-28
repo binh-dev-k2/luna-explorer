@@ -4,11 +4,11 @@ use std::time::{Duration, Instant};
 
 use crate::bench::Bench;
 use crate::data::ROW_COUNT;
-use crate::metrics::{self, FrameStats};
 use crate::scene::{thumb_geometry, Scene};
-use crate::theme::{Fonts, ROW_DIP};
-use crate::viewport::Viewport;
 use luna_render::GpuDevice;
+use luna_ui::metrics::{self, FrameStats};
+use luna_ui::theme::{Fonts, ROW_DIP};
+use luna_ui::viewport::Viewport;
 use windows::core::Result;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -89,7 +89,7 @@ impl App {
             self.vp.row_h = (ROW_DIP * scale).round();
             self.vp.jump_to(first_row * self.vp.row_h);
         }
-        let header_h = (crate::theme::HEADER_DIP * scale).round() as u32;
+        let header_h = (luna_ui::theme::HEADER_DIP * scale).round() as u32;
         self.vp.height = height.saturating_sub(header_h) as f32;
         self.vp.reclamp();
         self.scene

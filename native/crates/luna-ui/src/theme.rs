@@ -1,12 +1,12 @@
 //! Luna's own spike palette and text formats (not derived from any other product).
 
 use luna_render::{rgba, Color};
-use windows::core::{w, Result};
+use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Graphics::DirectWrite::{
     IDWriteFactory, IDWriteTextFormat, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 
 /// Logical (96-DPI) metrics.
@@ -52,6 +52,10 @@ pub struct Fonts {
     pub body_right: IDWriteTextFormat,
     pub header: IDWriteTextFormat,
     pub mono: IDWriteTextFormat,
+    /// Segoe MDL2 Assets glyph font (present on Windows 10 and 11).
+    pub icons: IDWriteTextFormat,
+    /// Larger text for the path bar.
+    pub title: IDWriteTextFormat,
 }
 
 impl Fonts {
@@ -76,7 +80,24 @@ impl Fonts {
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?,
-            mono: make_mono(dwrite, size * 0.95)?,
+            mono: make_family(
+                dwrite,
+                w!("Cascadia Mono"),
+                size * 0.95,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?,
+            icons: make_family(
+                dwrite,
+                w!("Segoe MDL2 Assets"),
+                size * 1.05,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?,
+            title: make(
+                dwrite,
+                size * 1.08,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?,
         })
     }
 }
@@ -103,11 +124,16 @@ fn make(
     Ok(format)
 }
 
-fn make_mono(dwrite: &IDWriteFactory, size: f32) -> Result<IDWriteTextFormat> {
-    // SAFETY: Same as `make`; Cascadia Mono falls back to Consolas/system font if missing.
+fn make_family(
+    dwrite: &IDWriteFactory,
+    family: PCWSTR,
+    size: f32,
+    align: DWRITE_TEXT_ALIGNMENT,
+) -> Result<IDWriteTextFormat> {
+    // SAFETY: `family` is a static wide string; DirectWrite falls back if the font is missing.
     let format = unsafe {
         dwrite.CreateTextFormat(
-            w!("Cascadia Mono"),
+            family,
             None,
             DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL,
@@ -116,7 +142,7 @@ fn make_mono(dwrite: &IDWriteFactory, size: f32) -> Result<IDWriteTextFormat> {
             w!("en-us"),
         )
     }?;
-    configure(&format, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+    configure(&format, align)?;
     Ok(format)
 }
 

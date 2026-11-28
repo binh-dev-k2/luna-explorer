@@ -1,0 +1,200 @@
+//! Current folder state. Listing runs on a worker thread; results are tagged with a generation
+//! so stale batches from a folder the user already left are dropped.
+
+use std::sync::mpsc::{channel, Receiver, Sender};
+
+use luna_core::sort::{sort_entries, SortKey};
+use luna_core::{stream_dir, CancelToken, CoreError, FileEntry};
+
+const BATCH: usize = 1024;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LoadState {
+    Loading,
+    Ready,
+    Failed(String),
+}
+
+enum Payload {
+    Batch(Vec<FileEntry>, bool),
+    Error(CoreError),
+}
+
+struct Event {
+    generation: u64,
+    payload: Payload,
+}
+
+pub struct DirModel {
+    pub path: String,
+    pub entries: Vec<FileEntry>,
+    pub state: LoadState,
+    pub sort: SortKey,
+    pub descending: bool,
+    pub show_hidden: bool,
+    generation: u64,
+    cancel: Option<CancelToken>,
+    tx: Sender<Event>,
+    rx: Receiver<Event>,
+}
+
+impl DirModel {
+    pub fn new() -> Self {
+        let (tx, rx) = channel();
+        Self {
+            path: String::new(),
+            entries: Vec::new(),
+            state: LoadState::Ready,
+            sort: SortKey::Name,
+            descending: false,
+            show_hidden: false,
+            generation: 0,
+            cancel: None,
+            tx,
+            rx,
+        }
+    }
+
+    /// Starts listing `path`, cancelling any listing still running. `notify` wakes the UI thread.
+    pub fn open<N>(&mut self, path: String, notify: N)
+    where
+        N: Fn() + Send + 'static,
+    {
+        if let Some(old) = self.cancel.take() {
+            old.cancel();
+        }
+        self.generation += 1;
+        self.path = path.clone();
+        self.entries.clear();
+        self.state = LoadState::Loading;
+        let token = CancelToken::default();
+        self.cancel = Some(token.clone());
+        let tx = self.tx.clone();
+        let generation = self.generation;
+        std::thread::spawn(move || {
+            let send = |payload| {
+                // A closed channel only means the window is gone; nothing left to update.
+                let _ = tx.send(Event {
+                    generation,
+                    payload,
+                });
+                notify();
+            };
+            let result = stream_dir(&path, BATCH, &token, |batch, done| {
+                send(Payload::Batch(batch, done))
+            });
+            if let Err(e) = result {
+                if !token.is_cancelled() {
+                    send(Payload::Error(e));
+                }
+            }
+        });
+    }
+
+    /// Applies pending worker results. Returns `true` when the entry list changed.
+    pub fn drain(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(ev) = self.rx.try_recv() {
+            if ev.generation != self.generation {
+                continue;
+            }
+            changed = true;
+            match ev.payload {
+                Payload::Batch(batch, done) => self.apply_batch(batch, done),
+                Payload::Error(e) => self.state = LoadState::Failed(e.to_string()),
+            }
+        }
+        changed
+    }
+
+    fn apply_batch(&mut self, batch: Vec<FileEntry>, done: bool) {
+        let first = self.entries.is_empty();
+        let show_hidden = self.show_hidden;
+        self.entries
+            .extend(batch.into_iter().filter(|e| show_hidden || !e.is_hidden()));
+        // Sort the first screenful immediately and everything once complete; intermediate
+        // batches are appended to keep huge folders responsive.
+        if first || done {
+            self.resort();
+        }
+        if done {
+            self.state = LoadState::Ready;
+            self.cancel = None;
+        }
+    }
+
+    pub fn resort(&mut self) {
+        sort_entries(&mut self.entries, self.sort, self.descending);
+    }
+
+    /// Clicking the same column flips direction; another column sorts ascending.
+    pub fn set_sort(&mut self, key: SortKey) {
+        if self.sort == key {
+            self.descending = !self.descending;
+        } else {
+            self.sort = key;
+            self.descending = false;
+        }
+        self.resort();
+    }
+
+    /// First entry after `from` whose name starts with `prefix` (wrapping), for type-to-select.
+    pub fn find_prefix(&self, prefix: &str, from: usize) -> Option<usize> {
+        let prefix = prefix.to_lowercase();
+        let n = self.entries.len();
+        (1..=n)
+            .map(|k| (from + k) % n.max(1))
+            .find(|&i| self.entries[i].name.to_lowercase().starts_with(&prefix))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DirModel, LoadState};
+    use std::time::{Duration, Instant};
+
+    fn wait_ready(m: &mut DirModel) {
+        let start = Instant::now();
+        while m.state == LoadState::Loading {
+            m.drain();
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "listing timed out"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn lists_sorts_and_drops_stale_generations() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["b10.txt", "b2.txt", "a.txt"] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        std::fs::create_dir(dir.path().join("zdir")).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let mut m = DirModel::new();
+        m.open(other.path().to_string_lossy().into_owned(), || {});
+        m.open(dir.path().to_string_lossy().into_owned(), || {});
+        wait_ready(&mut m);
+        let names: Vec<&str> = m.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["zdir", "a.txt", "b2.txt", "b10.txt"]);
+        assert_eq!(m.find_prefix("b", 0), Some(2));
+        assert_eq!(m.find_prefix("Z", 3), Some(0));
+        m.set_sort(luna_core::sort::SortKey::Name);
+        assert!(m.descending);
+        assert_eq!(m.entries[1].name, "b10.txt");
+    }
+
+    #[test]
+    fn reports_errors_for_missing_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = DirModel::new();
+        m.open(
+            dir.path().join("missing").to_string_lossy().into_owned(),
+            || {},
+        );
+        wait_ready(&mut m);
+        assert!(matches!(m.state, LoadState::Failed(ref msg) if msg.starts_with("Not found")));
+    }
+}
