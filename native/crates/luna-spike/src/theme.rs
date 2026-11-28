@@ -1,0 +1,130 @@
+//! Luna's own spike palette and text formats (not derived from any other product).
+
+use luna_render::{rgba, Color};
+use windows::core::{w, Result};
+use windows::Win32::Graphics::DirectWrite::{
+    IDWriteFactory, IDWriteTextFormat, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_NO_WRAP,
+};
+
+/// Logical (96-DPI) metrics.
+pub const ROW_DIP: f32 = 28.0;
+pub const HEADER_DIP: f32 = 34.0;
+pub const FONT_DIP: f32 = 13.0;
+pub const SCROLLBAR_DIP: f32 = 6.0;
+
+pub struct Palette {
+    pub base: Color,
+    pub row_alt: Color,
+    pub hover: Color,
+    pub selected: Color,
+    pub selected_edge: Color,
+    pub text: Color,
+    pub text_muted: Color,
+    pub header_bg: Color,
+    pub divider: Color,
+    pub thumb: Color,
+    pub overlay_bg: Color,
+    pub transparent: Color,
+}
+
+/// Midnight-indigo palette chosen for Luna.
+pub const PALETTE: Palette = Palette {
+    base: rgba(16, 18, 30, 0.62),
+    row_alt: rgba(255, 255, 255, 0.025),
+    hover: rgba(140, 150, 255, 0.10),
+    selected: rgba(120, 110, 255, 0.28),
+    selected_edge: rgba(150, 140, 255, 0.9),
+    text: rgba(232, 234, 246, 1.0),
+    text_muted: rgba(156, 162, 190, 1.0),
+    header_bg: rgba(22, 24, 40, 0.78),
+    divider: rgba(255, 255, 255, 0.07),
+    thumb: rgba(200, 204, 255, 0.45),
+    overlay_bg: rgba(8, 9, 16, 0.86),
+    transparent: rgba(0, 0, 0, 0.0),
+};
+
+/// Text formats sized for the current DPI scale (sizes in physical pixels).
+pub struct Fonts {
+    pub body: IDWriteTextFormat,
+    pub body_right: IDWriteTextFormat,
+    pub header: IDWriteTextFormat,
+    pub mono: IDWriteTextFormat,
+}
+
+impl Fonts {
+    pub fn new(dwrite: &IDWriteFactory, scale: f32) -> Result<Self> {
+        let size = FONT_DIP * scale;
+        Ok(Self {
+            body: make(
+                dwrite,
+                size,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?,
+            body_right: make(
+                dwrite,
+                size,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+            )?,
+            header: make(
+                dwrite,
+                size * 0.92,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?,
+            mono: make_mono(dwrite, size * 0.95)?,
+        })
+    }
+}
+
+fn make(
+    dwrite: &IDWriteFactory,
+    size: f32,
+    weight: DWRITE_FONT_WEIGHT,
+    align: DWRITE_TEXT_ALIGNMENT,
+) -> Result<IDWriteTextFormat> {
+    // SAFETY: Static wide-string literals; a null collection selects the system collection.
+    let format = unsafe {
+        dwrite.CreateTextFormat(
+            w!("Segoe UI Variable Text"),
+            None,
+            weight,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            size,
+            w!("en-us"),
+        )
+    }?;
+    configure(&format, align)?;
+    Ok(format)
+}
+
+fn make_mono(dwrite: &IDWriteFactory, size: f32) -> Result<IDWriteTextFormat> {
+    // SAFETY: Same as `make`; Cascadia Mono falls back to Consolas/system font if missing.
+    let format = unsafe {
+        dwrite.CreateTextFormat(
+            w!("Cascadia Mono"),
+            None,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            size,
+            w!("en-us"),
+        )
+    }?;
+    configure(&format, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+    Ok(format)
+}
+
+fn configure(format: &IDWriteTextFormat, align: DWRITE_TEXT_ALIGNMENT) -> Result<()> {
+    // SAFETY: Setters on a freshly created, exclusively owned text format.
+    unsafe {
+        format.SetTextAlignment(align)?;
+        format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)
+    }
+}

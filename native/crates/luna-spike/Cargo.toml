@@ -1,0 +1,12 @@
+[package]
+name = "luna-spike"
+description = "M0 spike: DirectComposition + Direct2D virtual list with 100k rows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+luna-render = { path = "../luna-render" }
+windows.workspace = true
+windows-core.workspace = true
+windows-numerics.workspace = true
