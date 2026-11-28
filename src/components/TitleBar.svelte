@@ -7,12 +7,11 @@
   type ThemeStore = ReturnType<typeof createThemeStore>;
 
   interface Props {
-    currentPath: string;
     i18n: I18nStore;
     theme: ThemeStore;
   }
 
-  let { currentPath, i18n, theme }: Props = $props();
+  let { i18n, theme }: Props = $props();
   let isMaximized = $state(false);
   const appWindow = getCurrentWindow();
 
@@ -33,10 +32,6 @@
       <path fill="currentColor" d="M15.5 3.5a8.5 8.5 0 1 0 5 15.37A7.2 7.2 0 0 1 11 6.3a7.2 7.2 0 0 1 4.5-2.8Z" />
     </svg>
     <span class="app-title">{i18n.t('appTitle')}</span>
-    {#if currentPath}
-      <span class="title-sep" aria-hidden="true">/</span>
-      <span class="title-path mono-num">{currentPath}</span>
-    {/if}
   </div>
 
   <div class="title-actions">
@@ -87,9 +82,6 @@
   .drag-region { flex: 1; display: flex; align-items: center; gap: 8px; padding-left: 12px; min-width: 0; }
   .brand-icon { color: var(--accent); flex-shrink: 0; }
   .app-title { font-weight: 600; font-size: 12.5px; letter-spacing: -0.01em; white-space: nowrap; }
-  .title-sep, .title-path {
-    color: var(--text-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  }
   .title-actions { display: flex; align-items: center; gap: 6px; padding-right: 8px; flex-shrink: 0; }
   .icon-btn {
     min-inline-size: 26px; min-block-size: 26px; border: 0; border-radius: 6px; background: transparent;
@@ -113,7 +105,6 @@
   .win-close:hover { background: var(--danger); color: #ffffff; }
 
   @container titlebar (max-width: 560px) {
-    .title-sep, .title-path { display: none; }
     .win-btn { width: 38px; }
   }
 

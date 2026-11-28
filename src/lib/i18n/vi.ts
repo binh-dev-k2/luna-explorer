@@ -137,6 +137,7 @@ export const vi = {
   typeFile: 'Tệp',
   emptyFolder: 'Thư mục này trống.',
   scanning: 'Đang quét dung lượng...',
+  summaryHeading: 'Tổng',
   summaryTotal: 'Tổng: {size}',
   summaryItems: '{count} mục',
   summarySelected: 'Đã chọn {count} mục',

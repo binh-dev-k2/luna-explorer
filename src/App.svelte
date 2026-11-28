@@ -111,7 +111,7 @@
 })} />
 
 <div class="app-shell">
-  <TitleBar currentPath={explorer.path} {i18n} {theme} />
+  <TitleBar {i18n} {theme} />
   <TabBar tabs={tabManager.tabs} activeTabId={tabManager.activeTabId} quickAccess={pins.quickAccess} {i18n}
     onSelect={(id) => tabManager.selectTab(id)} onClose={(id) => tabManager.closeTab(id)} onNewTab={() => tabManager.openTab()} onReorder={(fromId, toIdx) => tabManager.moveTab(fromId, toIdx)} />
   <AddressBar bind:this={addressBar} path={explorer.path} {i18n} loading={explorer.status === 'loading' || explorer.refreshing}

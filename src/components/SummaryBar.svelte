@@ -25,7 +25,7 @@
 
 <div class="summary-bar" role="region" aria-label={i18n.t('summaryTotal', { size: formattedSize })}>
   <span class="summary-root col-name">
-    <span class="summary-label" title={path}>{path || '—'}</span>
+    <span class="summary-label" title={path}>{i18n.t('summaryHeading')}</span>
   </span>
   {#if visibleCols.has('size')}<span class="cell-num col-size">{formattedSize}</span>{/if}
   {#if visibleCols.has('allocated')}<span class="cell-num col-allocated">{formatBytesAlways(totalAllocated, locale)}</span>{/if}
@@ -39,5 +39,5 @@
       <span class="pct-text">{formatPercent(100, locale)}</span>
     </span>
   {/if}
-  {#if visibleCols.has('modified')}<span class="cell-date col-modified">{i18n.t('summaryTotal', { size: formattedSize })}</span>{/if}
+  {#if visibleCols.has('modified')}<span class="cell-date col-modified"></span>{/if}
 </div>

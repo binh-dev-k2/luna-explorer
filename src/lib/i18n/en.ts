@@ -139,6 +139,7 @@ export const en: Translations = {
   typeFile: 'File',
   emptyFolder: 'This folder is empty.',
   scanning: 'Scanning sizes...',
+  summaryHeading: 'Total',
   summaryTotal: 'Total: {size}',
   summaryItems: '{count} items',
   summarySelected: '{count} selected',
