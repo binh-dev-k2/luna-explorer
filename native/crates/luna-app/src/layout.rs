@@ -53,6 +53,8 @@ pub enum Button {
     Refresh,
     /// Cycles System / Light / Dark theme (right side of the toolbar).
     Theme,
+    /// Opens the keyboard shortcut reference.
+    Help,
 }
 
 pub const BUTTONS: [Button; 4] = [Button::Back, Button::Forward, Button::Up, Button::Refresh];
@@ -66,6 +68,7 @@ impl Button {
             Self::Up => "\u{E74A}",
             Self::Refresh => "\u{E72C}",
             Self::Theme => "\u{E793}",
+            Self::Help => "\u{E765}",
         }
     }
 }
@@ -77,13 +80,19 @@ pub fn button_x(i: usize, s: f32) -> (f32, f32) {
 }
 
 /// `(left, right)` of the theme toggle at the right edge of the toolbar.
+pub fn help_button_x(width: f32, s: f32) -> (f32, f32) {
+    let right = theme_button_x(width, s).0 - 4.0 * s;
+    (right - 36.0 * s, right)
+}
+
+/// `(left, right)` of the theme toggle at the right edge of the toolbar.
 pub fn theme_button_x(width: f32, s: f32) -> (f32, f32) {
     (width - 48.0 * s, width - 12.0 * s)
 }
 
 /// `(left, right)` of the search box, left of the theme toggle.
 pub fn search_box_x(width: f32, s: f32) -> (f32, f32) {
-    let right = theme_button_x(width, s).0 - 10.0 * s;
+    let right = help_button_x(width, s).0 - 6.0 * s;
     ((right - 260.0 * s).max(crumbs_x(s) + 120.0 * s), right)
 }
 
@@ -192,6 +201,10 @@ pub fn hit_test(x: f32, y: f32, width: f32, s: f32, crumbs: &[(f32, f32)]) -> Hi
         if x >= ta && x < tb {
             return Hit::Button(Button::Theme);
         }
+        let (ha, hb) = help_button_x(width, s);
+        if x >= ha && x < hb {
+            return Hit::Button(Button::Help);
+        }
         let (sa, sb) = search_box_x(width, s);
         if x >= sa && x < sb {
             return Hit::Search;
@@ -249,7 +262,8 @@ mod tests {
             hit_test((sa + sb) / 2.0, 20.0, 1200.0, 1.0, &[]),
             Hit::Search
         );
-        assert!(sb < super::theme_button_x(1200.0, 1.0).0);
+        assert!(sb < super::help_button_x(1200.0, 1.0).0);
+        assert!(super::help_button_x(1200.0, 1.0).1 <= super::theme_button_x(1200.0, 1.0).0);
     }
 
     #[test]

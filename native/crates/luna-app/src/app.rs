@@ -47,8 +47,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
-    VK_END, VK_ESCAPE, VK_F5, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT,
-    VK_SPACE, VK_TAB, VK_UP,
+    VK_END, VK_ESCAPE, VK_F1, VK_F5, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT,
+    VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -99,6 +99,7 @@ pub struct App {
     dirty_status: bool,
     dirty_preview: bool,
     dirty_tabs: bool,
+    shortcuts_open: bool,
     /// Parked tab states; the active slot is `None` (its state lives in the fields above).
     tabs: Vec<Option<tabs::TabState>>,
     active_tab: usize,
@@ -167,6 +168,7 @@ impl App {
             dirty_status: false,
             dirty_preview: false,
             dirty_tabs: false,
+            shortcuts_open: false,
             tabs: vec![None],
             active_tab: 0,
             closed: Vec::new(),
@@ -241,33 +243,6 @@ impl App {
         let _ = self.apply_preview_layout();
     }
 
-    fn press(&mut self, button: Button) {
-        let cur = self.model.path.clone();
-        match button {
-            Button::Back => {
-                if let Some(p) = self.history.go_back(cur) {
-                    self.navigate(p, false);
-                }
-            }
-            Button::Forward => {
-                if let Some(p) = self.history.go_forward(cur) {
-                    self.navigate(p, false);
-                }
-            }
-            Button::Up => {
-                if let Some(p) = up_target(&cur) {
-                    self.navigate(p, true);
-                }
-            }
-            Button::Refresh => self.navigate(cur, false),
-            Button::Theme => {
-                palette::set_mode(palette::mode().next());
-                self.apply_theme();
-                self.flash = Some(palette::mode().label().to_owned());
-            }
-        }
-    }
-
     /// Applies a selection change, repaints visible rows and optionally scrolls `reveal` into view.
     fn change_selection(
         &mut self,
@@ -323,6 +298,8 @@ impl App {
             self.paint_status()?;
             self.paint_preview()?;
             self.paint_tabs()?;
+            self.scene
+                .paint_shortcuts(&self.gpu, &self.fonts, self.shortcuts_open)?;
         } else {
             if self.dirty_toolbar {
                 self.paint_toolbar()?;

@@ -12,6 +12,7 @@ mod paint;
 mod preview_pane;
 mod scene;
 mod selection;
+mod shortcuts;
 mod sidebar;
 mod tabstrip;
 

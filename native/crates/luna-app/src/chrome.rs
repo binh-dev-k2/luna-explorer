@@ -163,4 +163,38 @@ impl App {
             _ => None,
         }
     }
+
+    pub(super) fn press(&mut self, button: Button) {
+        let cur = self.model.path.clone();
+        match button {
+            Button::Back => {
+                if let Some(p) = self.history.go_back(cur) {
+                    self.navigate(p, false);
+                }
+            }
+            Button::Forward => {
+                if let Some(p) = self.history.go_forward(cur) {
+                    self.navigate(p, false);
+                }
+            }
+            Button::Up => {
+                if let Some(p) = up_target(&cur) {
+                    self.navigate(p, true);
+                }
+            }
+            Button::Refresh => self.navigate(cur, false),
+            Button::Help => self.toggle_shortcuts(),
+            Button::Theme => {
+                palette::set_mode(palette::mode().next());
+                self.apply_theme();
+                self.flash = Some(palette::mode().label().to_owned());
+            }
+        }
+    }
+
+    /// F1 / toolbar help button.
+    pub(super) fn toggle_shortcuts(&mut self) {
+        self.shortcuts_open = !self.shortcuts_open;
+        self.dirty_chrome = true;
+    }
 }

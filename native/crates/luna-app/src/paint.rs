@@ -87,6 +87,16 @@ pub fn toolbar(p: &mut Painter, width: f32, height: f32, st: &ToolbarState) {
         px_rect(ta, top, tb, bottom),
         palette().text,
     );
+    let (ha, hb) = crate::layout::help_button_x(width, s);
+    if st.hot.button == Some(Button::Help) {
+        hot_fill(p, px_rect(ha, top, hb, bottom), st.hot.pressed);
+    }
+    p.text(
+        Button::Help.glyph(),
+        &fonts.icons,
+        px_rect(ha, top, hb, bottom),
+        palette().text,
+    );
     let bar_left = st.crumbs.first().map_or(0.0, |c| c.x0) - 10.0 * s;
     let bar_right = crate::layout::search_box_x(width, s).0 - 10.0 * s;
     if bar_right > bar_left {

@@ -24,6 +24,13 @@ impl App {
         let ctrl = unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0;
         // SAFETY: As above.
         let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
+        if vk == VK_F1 || (self.shortcuts_open && vk == VK_ESCAPE) {
+            self.toggle_shortcuts();
+            return self.render().map(|()| true);
+        }
+        if self.shortcuts_open {
+            return Ok(true);
+        }
         if self.search_active {
             // While typing, file shortcuts (Delete, Ctrl+C, …) must not act on the selection.
             return self.search_key(vk, ctrl).unwrap_or(Ok(false));
@@ -218,6 +225,10 @@ impl App {
     }
 
     pub(super) fn on_left_down(&mut self, x: f32, y: f32, double: bool, keys: usize) -> Result<()> {
+        if self.shortcuts_open {
+            self.toggle_shortcuts();
+            return self.render();
+        }
         if let Some(i) = self.home_hit(x, y) {
             self.open_card(i);
             return self.render();

@@ -228,4 +228,44 @@ impl Scene {
         // SAFETY: Attaching a surface from the same device to our own visual.
         unsafe { self.tabs.SetContent(&surface) }
     }
+
+    /// Shows the keyboard shortcut overlay over the whole window, or hides it.
+    pub fn paint_shortcuts(&self, gpu: &GpuDevice, fonts: &Fonts, open: bool) -> Result<()> {
+        if !open {
+            // SAFETY: Hiding our own visual off-screen.
+            return unsafe { self.overlay.SetOffsetX2(-100_000.0) };
+        }
+        let (w, h) = (self.width, self.height);
+        let surface = new_surface(gpu, w, h)?;
+        draw_surface(&surface, full(w, h), palette().transparent, |dc| {
+            let mut p = Painter::new(dc, fonts, self.scale)?;
+            crate::shortcuts::paint(&mut p, w as f32, h as f32);
+            Ok(())
+        })?;
+        // SAFETY: Attaching and showing our own visual.
+        unsafe {
+            self.overlay.SetContent(&surface)?;
+            self.overlay.SetOffsetX2(0.0)
+        }
+    }
+
+    pub fn paint_header(
+        &self,
+        gpu: &GpuDevice,
+        fonts: &Fonts,
+        sort: SortKey,
+        descending: bool,
+        summary: &paint::Summary,
+        hot: Option<SortKey>,
+    ) -> Result<()> {
+        let (w, h) = (self.list_w(), self.header_h());
+        let surface = new_surface(gpu, w, h)?;
+        draw_surface(&surface, full(w, h), palette().transparent, |dc| {
+            let mut p = Painter::new(dc, fonts, self.scale)?;
+            paint::header(&mut p, w as f32, h as f32, sort, descending, summary, hot);
+            Ok(())
+        })?;
+        // SAFETY: Attaching a surface from the same device.
+        unsafe { self.header.SetContent(&surface) }
+    }
 }

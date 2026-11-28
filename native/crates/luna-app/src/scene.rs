@@ -51,6 +51,7 @@ pub struct Scene {
     status: IDCompositionVisual2,
     preview: IDCompositionVisual2,
     tabs: IDCompositionVisual2,
+    overlay: IDCompositionVisual2,
     /// Preview pane requested (set by the app before `layout`).
     pub preview_open: bool,
     /// Preview pane width in pixels (0 when closed or too narrow).
@@ -95,7 +96,8 @@ impl Scene {
         unsafe {
             let target = dc.CreateTargetForHwnd(hwnd, true)?;
             let root = dc.CreateVisual()?;
-            let v: [IDCompositionVisual2; 11] = [
+            let v: [IDCompositionVisual2; 12] = [
+                dc.CreateVisual()?,
                 dc.CreateVisual()?,
                 dc.CreateVisual()?,
                 dc.CreateVisual()?,
@@ -114,13 +116,13 @@ impl Scene {
                 DXGI_FORMAT_B8G8R8A8_UNORM,
                 DXGI_ALPHA_MODE_PREMULTIPLIED,
             )?;
-            let [list_clip, list_content, toolbar, header, thumb, notice, sidebar, home, status, preview, tabs] =
+            let [list_clip, list_content, toolbar, header, thumb, notice, sidebar, home, status, preview, tabs, overlay] =
                 v;
             list_content.SetContent(&list_surface)?;
             list_clip.AddVisual(&list_content, true, None::<&IDCompositionVisual>)?;
             for child in [
                 &list_clip, &home, &header, &preview, &sidebar, &tabs, &toolbar, &thumb, &notice,
-                &status,
+                &status, &overlay,
             ] {
                 // insertAbove = false with no reference puts each child on top of the
                 // previous ones, so this list is bottom-to-top z-order.
@@ -141,6 +143,7 @@ impl Scene {
                 sidebar,
                 preview,
                 tabs,
+                overlay,
                 preview_open: false,
                 preview_w: 0,
                 sidebar_w: 0,
@@ -257,26 +260,6 @@ impl Scene {
             self.list_surface
                 .Resize(self.list_w(), (content_h.ceil() as u32).max(1))
         }
-    }
-
-    pub fn paint_header(
-        &self,
-        gpu: &GpuDevice,
-        fonts: &Fonts,
-        sort: SortKey,
-        descending: bool,
-        summary: &paint::Summary,
-        hot: Option<SortKey>,
-    ) -> Result<()> {
-        let (w, h) = (self.list_w(), self.header_h());
-        let surface = new_surface(gpu, w, h)?;
-        draw_surface(&surface, full(w, h), palette().transparent, |dc| {
-            let mut p = Painter::new(dc, fonts, self.scale)?;
-            paint::header(&mut p, w as f32, h as f32, sort, descending, summary, hot);
-            Ok(())
-        })?;
-        // SAFETY: Attaching a surface from the same device.
-        unsafe { self.header.SetContent(&surface) }
     }
 
     /// Paints newly needed rows, trims the rest and scrolls by offset. Returns rows painted.
