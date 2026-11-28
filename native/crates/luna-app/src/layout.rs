@@ -106,6 +106,30 @@ pub fn columns(width: f32, s: f32) -> Columns {
     }
 }
 
+/// "Sort by" chips shown instead of columns in the grid view: `(key, label, left, right)`.
+pub fn sort_chips(s: f32) -> [(SortKey, &'static str, f32, f32); 4] {
+    let mut x = 84.0 * s;
+    let mut chip = |key, label, w: f32| {
+        let r = (key, label, x, x + w * s);
+        x += (w + 6.0) * s;
+        r
+    };
+    [
+        chip(SortKey::Name, "Name", 74.0),
+        chip(SortKey::Modified, "Date modified", 124.0),
+        chip(SortKey::Type, "Type", 64.0),
+        chip(SortKey::Size, "Size", 60.0),
+    ]
+}
+
+/// Sort chip under `x` (grid view header).
+pub fn sort_chip_at(x: f32, s: f32) -> Option<SortKey> {
+    sort_chips(s)
+        .iter()
+        .find(|c| x >= c.2 && x < c.3)
+        .map(|c| c.0)
+}
+
 /// Column under `x` in the header.
 pub fn header_column(x: f32, width: f32, s: f32) -> Option<SortKey> {
     let c = columns(width, s);
@@ -171,6 +195,17 @@ pub fn hit_test(x: f32, y: f32, width: f32, s: f32, crumbs: &[(f32, f32)]) -> Hi
 mod tests {
     use super::{button_x, columns, header_column, hit_test, Button, Hit};
     use luna_core::sort::SortKey;
+
+    #[test]
+    fn sort_chips_are_ordered_and_hit() {
+        let chips = super::sort_chips(1.0);
+        assert!(chips.windows(2).all(|w| w[0].3 < w[1].2));
+        assert_eq!(
+            super::sort_chip_at(chips[2].2 + 1.0, 1.0),
+            Some(SortKey::Type)
+        );
+        assert_eq!(super::sort_chip_at(10.0, 1.0), None);
+    }
 
     #[test]
     fn buttons_and_crumbs_hit() {

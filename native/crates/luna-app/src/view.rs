@@ -1,0 +1,176 @@
+//! View mode (Details/Grid) geometry, theme application, Home data and folder summary.
+
+use super::*;
+
+impl App {
+    /// Title and "size, files, folders" line for the current folder.
+    pub(super) fn summary(&self) -> paint::Summary {
+        let title = path::segments(&self.model.path)
+            .last()
+            .map(|(l, _)| l.clone())
+            .unwrap_or_default();
+        let (mut files, mut folders, mut bytes) = (0usize, 0usize, 0u64);
+        for e in &self.model.entries {
+            if e.is_dir {
+                folders += 1;
+            } else {
+                files += 1;
+                bytes += e.size;
+            }
+        }
+        let plural = |n: usize, one: &str| {
+            if n == 1 {
+                format!("1 {one}")
+            } else {
+                format!("{n} {one}s")
+            }
+        };
+        let dot = " \u{2022} ";
+        let stats = format!(
+            "{}{dot}{}{dot}{}",
+            luna_core::format::bytes(bytes),
+            plural(files, "file"),
+            plural(folders, "folder")
+        );
+        paint::Summary {
+            title,
+            stats,
+            grid: self.view == crate::layout::View::Grid,
+        }
+    }
+}
+
+impl App {
+    /// Re-applies colours after a theme change: title bar, every surface and all rows.
+    pub(super) fn apply_theme(&mut self) {
+        luna_ui::host::set_dark_titlebar(self.hwnd, palette::is_dark());
+        self.scene.force_thumb_repaint();
+        self.dirty_list = true;
+        self.dirty_chrome = true;
+    }
+}
+
+/// Local hour 0..=23 for the Home greeting.
+pub(super) fn local_hour() -> u16 {
+    // SAFETY: Returns the current local time by value.
+    unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }.wHour
+}
+
+impl App {
+    /// Loads recent files on a COM worker thread; the result arrives as `WM_RECENT`.
+    pub(super) fn load_recent(&self) {
+        let tx = self.recent_tx.clone();
+        let hwnd = self.hwnd.0 as usize;
+        std::thread::spawn(move || {
+            // SAFETY: This worker owns its COM apartment for the shell-link reads.
+            let _ = unsafe {
+                windows::Win32::System::Com::CoInitializeEx(
+                    None,
+                    windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+                )
+            };
+            // A closed receiver only means the window is gone.
+            let _ = tx.send(luna_core::recent::recent_items(24));
+            // SAFETY: Posting to our window from a worker thread.
+            let _ = unsafe {
+                PostMessageW(
+                    Some(HWND(hwnd as *mut c_void)),
+                    WM_RECENT,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
+        });
+    }
+
+    /// Opens a Home card: folders navigate, files launch with their default app.
+    pub(super) fn open_card(&mut self, i: usize) {
+        let Some(card) = self.home_cards.get(i).cloned() else {
+            return;
+        };
+        if let home::CardKind::Recent { is_dir: false } = card.kind {
+            let wide = path::to_wide_z(&card.path);
+            // SAFETY: `wide` is NUL-terminated; ShellExecute launches the default handler.
+            unsafe {
+                ShellExecuteW(
+                    Some(self.hwnd),
+                    w!("open"),
+                    PCWSTR(wide.as_ptr()),
+                    None,
+                    None,
+                    SW_SHOWNORMAL,
+                )
+            };
+            return;
+        }
+        self.navigate(card.path, true);
+    }
+}
+
+impl App {
+    pub(super) fn grid(&self) -> GridGeom {
+        GridGeom::new(self.scene.list_w() as f32, self.scene.scale)
+    }
+
+    pub(super) fn row_height(&self) -> f32 {
+        match self.view {
+            crate::layout::View::Details => (ROW_DIP * self.scene.scale).round(),
+            crate::layout::View::Grid => self.grid().tile_h,
+        }
+    }
+
+    /// Number of virtual rows: one per entry, or one per line of tiles.
+    pub(super) fn virtual_rows(&self) -> usize {
+        let n = self.model.entries.len();
+        match self.view {
+            crate::layout::View::Details => n,
+            crate::layout::View::Grid => self.grid().rows(n),
+        }
+    }
+
+    /// Virtual row containing entry `i`.
+    pub(super) fn row_of(&self, i: usize) -> usize {
+        match self.view {
+            crate::layout::View::Details => i,
+            crate::layout::View::Grid => i / self.grid().cols.max(1),
+        }
+    }
+
+    /// Entry under window x and list-relative y.
+    pub(super) fn item_at(&self, x: f32, list_y: f32) -> Option<usize> {
+        let row = self.vp.row_at(list_y)?;
+        match self.view {
+            crate::layout::View::Details => Some(row),
+            crate::layout::View::Grid => {
+                let lx = x - self.scene.sidebar_w as f32;
+                self.grid().item_at(row, lx, self.model.entries.len())
+            }
+        }
+    }
+
+    /// Switches Details/Grid keeping the focused (or first visible) entry in view.
+    pub(super) fn set_view(&mut self, view: crate::layout::View) {
+        if view == self.view {
+            return;
+        }
+        let anchor = self.sel.focus.unwrap_or_else(|| match self.view {
+            crate::layout::View::Details => (self.vp.offset / self.vp.row_h.max(1.0)) as usize,
+            crate::layout::View::Grid => {
+                (self.vp.offset / self.vp.row_h.max(1.0)) as usize * self.grid().cols
+            }
+        });
+        self.view = view;
+        self.vp.row_h = self.row_height();
+        self.vp.count = self.virtual_rows();
+        self.vp.jump_to(self.row_of(anchor) as f32 * self.vp.row_h);
+        self.dirty_list = true;
+        self.dirty_status = true;
+        self.dirty_header = true;
+    }
+
+    pub(super) fn paint_status(&mut self) -> Result<()> {
+        let text = self.status();
+        self.scene
+            .paint_status(&self.gpu, &self.fonts, &text, self.view, self.status_hot)
+    }
+}

@@ -1,0 +1,189 @@
+//! Scene surfaces for chrome: toolbar, sidebar, Home page, status bar and notices.
+
+use super::*;
+
+impl Scene {
+    pub fn paint_toolbar(
+        &mut self,
+        gpu: &GpuDevice,
+        fonts: &Fonts,
+        current: &str,
+        enabled: [bool; 4],
+        status: &str,
+        hot: paint::Hot,
+    ) -> Result<()> {
+        let (crumbs, truncated) = self.layout_crumbs(gpu, fonts, current)?;
+        self.crumbs = crumbs.iter().map(|c| (c.x0, c.x1)).collect();
+        let (w, h) = (self.width, self.toolbar_h());
+        let surface = new_surface(gpu, w, h)?;
+        let st = ToolbarState {
+            hot,
+            enabled,
+            crumbs: &crumbs,
+            truncated,
+            status,
+        };
+        draw_surface(&surface, full(w, h), palette().transparent, |dc| {
+            let mut p = Painter::new(dc, fonts, self.scale)?;
+            paint::toolbar(&mut p, w as f32, h as f32, &st);
+            Ok(())
+        })?;
+        // SAFETY: Attaching a surface from the same device.
+        unsafe { self.toolbar.SetContent(&surface) }
+    }
+
+    /// Positions breadcrumb segments, dropping leading ones that do not fit.
+    fn layout_crumbs(
+        &mut self,
+        gpu: &GpuDevice,
+        fonts: &Fonts,
+        current: &str,
+    ) -> Result<(Vec<Crumb>, bool)> {
+        let s = self.scale;
+        let segs = if current == crate::home::HOME {
+            vec![("Home".to_owned(), current.to_owned())]
+        } else {
+            path::segments(current)
+        };
+        let widths: Vec<f32> = segs
+            .iter()
+            .map(|(l, _)| measure(&gpu.dwrite, &fonts.title, l))
+            .collect::<Result<_>>()?;
+        let gap = 22.0 * s;
+        let avail = self.width as f32 - 220.0 * s - crumbs_x(s) - 24.0 * s;
+        let mut first = 0;
+        while first + 1 < segs.len()
+            && widths[first..].iter().sum::<f32>() + gap * (segs.len() - first) as f32 > avail
+        {
+            first += 1;
+        }
+        let truncated = first > 0;
+        let mut x = crumbs_x(s) + if truncated { 22.0 * s } else { 0.0 };
+        let mut out = Vec::new();
+        self.crumb_paths.clear();
+        for ((label, full_path), w) in segs.into_iter().zip(widths).skip(first) {
+            out.push(Crumb {
+                label,
+                x0: x,
+                x1: x + w,
+            });
+            self.crumb_paths.push(full_path);
+            x += w + gap;
+        }
+        Ok((out, truncated))
+    }
+
+    pub fn paint_sidebar(
+        &self,
+        gpu: &GpuDevice,
+        fonts: &Fonts,
+        items: &[crate::sidebar::Item],
+        current: &str,
+        hover: Option<usize>,
+    ) -> Result<()> {
+        if self.sidebar_w == 0 {
+            return Ok(());
+        }
+        let (w, h) = (self.sidebar_w, self.height.saturating_sub(self.toolbar_h()));
+        let surface = new_surface(gpu, w, h)?;
+        draw_surface(&surface, full(w, h), palette().transparent, |dc| {
+            let mut p = Painter::new(dc, fonts, self.scale)?;
+            crate::sidebar::paint(&mut p, items, w as f32, h as f32, current, hover);
+            Ok(())
+        })?;
+        // SAFETY: Attaching a surface from the same device.
+        unsafe { self.sidebar.SetContent(&surface) }
+    }
+
+    /// Shows a centered message over the list area (loading, empty, error) or hides it.
+    /// Paints the Home page into its own visual covering the content area.
+    pub fn paint_home(
+        &self,
+        gpu: &GpuDevice,
+        fonts: &Fonts,
+        icons: &IconCache,
+        page: &HomePage,
+    ) -> Result<()> {
+        let (w, h) = (self.list_w(), self.height.saturating_sub(self.toolbar_h()));
+        let surface = new_surface(gpu, w, h)?;
+        draw_surface(&surface, full(w, h), palette().transparent, |dc| {
+            let mut p = Painter::new(dc, fonts, self.scale)?;
+            let header = crate::home::Header {
+                greeting: page.greeting,
+            };
+            crate::home::paint(
+                &mut p,
+                icons,
+                page.cards,
+                page.sections,
+                (w as f32, h as f32),
+                page.hover,
+                &header,
+            );
+            Ok(())
+        })?;
+        // SAFETY: Attaching a surface from the same device to our own visual.
+        unsafe { self.home.SetContent(&surface) }
+    }
+
+    /// Switches between the Home page and the folder view by moving visuals on/off screen.
+    pub fn set_home_mode(&self, on: bool) -> Result<()> {
+        const OFF: f32 = -100_000.0;
+        let x = self.sidebar_w as f32;
+        // SAFETY: Positioning our own visuals.
+        unsafe {
+            self.home.SetOffsetX2(if on { x } else { OFF })?;
+            self.home.SetOffsetY2(self.toolbar_h() as f32)?;
+            self.header.SetOffsetX2(if on { OFF } else { x })?;
+            self.list_clip.SetOffsetX2(if on { OFF } else { x })
+        }
+    }
+
+    /// Paints the status bar under the content area.
+    pub fn paint_status(
+        &self,
+        gpu: &GpuDevice,
+        fonts: &Fonts,
+        text: &str,
+        view: crate::layout::View,
+        hot: Option<crate::layout::View>,
+    ) -> Result<()> {
+        let (w, h) = (self.list_w(), self.status_h());
+        let surface = new_surface(gpu, w, h)?;
+        draw_surface(&surface, full(w, h), palette().transparent, |dc| {
+            let mut p = Painter::new(dc, fonts, self.scale)?;
+            paint::status(&mut p, w as f32, h as f32, text, view, hot);
+            Ok(())
+        })?;
+        // SAFETY: Attaching and positioning our own visual.
+        unsafe {
+            self.status.SetContent(&surface)?;
+            self.status.SetOffsetX2(self.sidebar_w as f32)?;
+            self.status
+                .SetOffsetY2(self.height.saturating_sub(h) as f32)
+        }
+    }
+
+    pub fn set_notice(&self, gpu: &GpuDevice, fonts: &Fonts, text: Option<&str>) -> Result<()> {
+        let Some(text) = text else {
+            // SAFETY: Hiding our own visual off-screen.
+            return unsafe { self.notice.SetOffsetX2(-100_000.0) };
+        };
+        let s = self.scale;
+        let (w, h) = (self.list_w(), (NOTICE_DIP * s) as u32);
+        let surface = new_surface(gpu, w, h)?;
+        let tw = measure(&gpu.dwrite, &fonts.title, text)?;
+        draw_surface(&surface, full(w, h), palette().transparent, |dc| {
+            let mut p = Painter::new(dc, fonts, s)?;
+            let x = ((w as f32 - tw) / 2.0).max(16.0 * s);
+            paint::notice(&mut p, x, w as f32, h as f32, text);
+            Ok(())
+        })?;
+        // SAFETY: Attaching and positioning our own visual.
+        unsafe {
+            self.notice.SetContent(&surface)?;
+            self.notice.SetOffsetX2(self.sidebar_w as f32)?;
+            self.notice.SetOffsetY2(self.list_top() as f32 + 40.0 * s)
+        }
+    }
+}

@@ -140,9 +140,16 @@ pub fn toolbar(p: &mut Painter, width: f32, height: f32, st: &ToolbarState) {
 }
 
 /// Folder title and "size • files • folders" line shown above the columns.
+#[path = "paint_bars.rs"]
+mod bars;
+use bars::sort_chips;
+pub use bars::status;
+
 pub struct Summary {
     pub title: String,
     pub stats: String,
+    /// Grid view: show "Sort by" chips instead of columns.
+    pub grid: bool,
 }
 
 pub fn header(
@@ -179,6 +186,10 @@ pub fn header(
     p.fill(px_rect(0.0, top, width, height), palette().header_bg);
     p.fill(px_rect(0.0, height - 1.0, width, height), palette().divider);
     let arrow = if descending { " \u{2193}" } else { " \u{2191}" };
+    if summary.grid {
+        sort_chips(p, top, height, sort, arrow, hot);
+        return;
+    }
     let cols = [
         ("Name", c.name, SortKey::Name),
         ("Date modified", c.date, SortKey::Modified),
@@ -335,38 +346,5 @@ impl RowStyle<'_> {
             crate::layout::View::Grid => i / self.grid.cols.max(1),
             crate::layout::View::Details => i,
         }
-    }
-}
-
-/// Bottom status bar: item/selection text and view buttons.
-pub fn status(
-    p: &mut Painter,
-    width: f32,
-    height: f32,
-    text: &str,
-    view: crate::layout::View,
-    hot: Option<crate::layout::View>,
-) {
-    let s = p.scale;
-    let pal = palette();
-    let fonts = p.fonts;
-    p.fill(px_rect(0.0, 0.0, width, height), pal.surface);
-    p.fill(px_rect(0.0, 0.0, width, 1.0), pal.divider);
-    p.text(
-        text,
-        &fonts.header,
-        px_rect(16.0 * s, 0.0, width - 120.0 * s, height),
-        pal.text_muted,
-    );
-    for (i, v) in crate::layout::VIEWS.iter().enumerate() {
-        let (a, b) = crate::layout::view_button_x(i, width, s);
-        let r = px_rect(a, 3.0 * s, b, height - 3.0 * s);
-        if *v == view {
-            p.fill_round(r, 5.0 * s, pal.selected);
-        } else if hot == Some(*v) {
-            p.fill_round(r, 5.0 * s, pal.hover);
-        }
-        let color = if *v == view { pal.text } else { pal.text_muted };
-        p.text(v.glyph(), &fonts.icons, r, color);
     }
 }

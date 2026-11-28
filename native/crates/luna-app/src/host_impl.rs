@@ -1,0 +1,117 @@
+//! `HostApp` implementation: window messages routed to the app.
+
+use super::*;
+
+impl HostApp for App {
+    fn wants_frames(&self) -> bool {
+        self.vp.is_animating()
+    }
+
+    fn tick(&mut self) -> Result<()> {
+        let now = Instant::now();
+        let dt = self
+            .last_tick
+            .map_or(1.0 / 120.0, |t| (now - t).as_secs_f32());
+        self.last_tick = Some(now);
+        self.vp.step(dt);
+        self.render()
+    }
+
+    fn resize(&mut self, width: u32, height: u32, scale: f32) -> Result<()> {
+        if (scale - self.scene.scale).abs() > f32::EPSILON {
+            let first = self.vp.offset / self.vp.row_h.max(1.0);
+            self.fonts = Fonts::new(&self.gpu.dwrite, scale)?;
+            self.vp.row_h = (ROW_DIP * scale).round();
+            self.vp.jump_to(first * self.vp.row_h);
+        }
+        self.scene.layout(width, height, scale)?;
+        self.rebuild_sidebar();
+        self.vp.height = self.scene.list_height();
+        self.dirty_list = true;
+        self.dirty_chrome = true;
+        self.render()
+    }
+
+    fn message(&mut self, _hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
+        let (x, y) = mouse_point(lparam);
+        match msg {
+            WM_SETTINGCHANGE => {
+                // Light/dark app mode or accent colour changed in Windows Settings.
+                palette::refresh();
+                self.apply_theme();
+                self.render()?;
+                return Ok(false);
+            }
+            WM_DEVICECHANGE => {
+                // Drive plugged/unplugged or media changed: refresh This PC.
+                self.drives = places::drives();
+                self.rebuild_sidebar();
+                self.paint_sidebar()?;
+                self.render()?;
+                return Ok(false);
+            }
+            WM_RBUTTONDOWN => self.on_right_down(x, y)?,
+            WM_CONTEXTMENU => return self.on_context_menu(lparam),
+            WM_OPDONE => {
+                self.on_ops_done();
+                self.render()?;
+            }
+            WM_LISTING => {
+                let was_loading = self.model.state == LoadState::Loading;
+                if self.model.drain() {
+                    // Completing a listing re-sorts entries, so indices may have moved.
+                    if was_loading && self.model.state != LoadState::Loading {
+                        self.sel.reset(self.model.entries.len());
+                        self.apply_restore();
+                    }
+                    self.dirty_list = true;
+                    self.dirty_chrome = true;
+                    self.render()?;
+                }
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
+                self.start_animation();
+                self.vp
+                    .scroll_by(-f32::from(delta) / 120.0 * WHEEL_ROWS * self.vp.row_h);
+            }
+            WM_KEYDOWN => return self.on_key(VIRTUAL_KEY(wparam.0 as u16), false),
+            WM_SYSKEYDOWN => return self.on_key(VIRTUAL_KEY(wparam.0 as u16), true),
+            WM_CHAR => return self.on_char(char::from_u32(wparam.0 as u32).unwrap_or('\0')),
+            WM_MOUSEMOVE => self.on_mouse_move(x, y)?,
+            WM_MOUSELEAVE => self.on_mouse_move(-1.0, -1.0)?,
+            WM_LBUTTONDOWN => self.on_left_down(x, y, false, wparam.0)?,
+            WM_LBUTTONDBLCLK => self.on_left_down(x, y, true, wparam.0)?,
+            WM_RECENT => {
+                if let Some(items) = self.recent_rx.try_iter().last() {
+                    self.recent = items;
+                    self.rebuild_sidebar();
+                    self.dirty_chrome = true;
+                    self.render()?;
+                }
+            }
+            WM_LBUTTONUP => {
+                if self.hot.pressed {
+                    self.hot.pressed = false;
+                    self.dirty_toolbar = true;
+                    self.render()?;
+                }
+                if self.drag_grab.take().is_some() {
+                    // SAFETY: Releasing the capture taken on mouse down.
+                    let _ = unsafe { ReleaseCapture() };
+                }
+            }
+            WM_XBUTTONUP => {
+                let which = ((wparam.0 >> 16) & 0xFFFF) as u16;
+                self.press(if which == XBUTTON1 {
+                    Button::Back
+                } else {
+                    Button::Forward
+                });
+                self.render()?;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
