@@ -101,7 +101,23 @@ fn make(
         )
     }?;
     configure(&format, align)?;
+    add_ellipsis(dwrite, &format)?;
     Ok(format)
+}
+
+/// Text that does not fit ends with "…" instead of being cut mid-character.
+fn add_ellipsis(dwrite: &IDWriteFactory, format: &IDWriteTextFormat) -> Result<()> {
+    // SAFETY: Configuring our own freshly created format with a sign made from it.
+    unsafe {
+        let sign = dwrite.CreateEllipsisTrimmingSign(format)?;
+        let trimming = windows::Win32::Graphics::DirectWrite::DWRITE_TRIMMING {
+            granularity:
+                windows::Win32::Graphics::DirectWrite::DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+            delimiter: 0,
+            delimiterCount: 0,
+        };
+        format.SetTrimming(&raw const trimming, &sign)
+    }
 }
 
 fn make_family(
