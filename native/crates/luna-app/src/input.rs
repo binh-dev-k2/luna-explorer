@@ -41,6 +41,18 @@ impl App {
                 .and_then(|()| self.render())
                 .map(|()| true);
         }
+        if ctrl && vk == VK_OEM_5 {
+            return self
+                .toggle_split()
+                .and_then(|()| self.render())
+                .map(|()| true);
+        }
+        if vk == VK_F6 && self.scene.split {
+            return self
+                .focus_other()
+                .and_then(|()| self.render())
+                .map(|()| true);
+        }
         if let Some(r) = self.tab_key(vk, ctrl) {
             return r;
         }
@@ -183,7 +195,11 @@ impl App {
         let s = self.scene.scale;
         let lx = x - self.scene.sidebar_w as f32;
         if y >= self.scene.height.saturating_sub(self.scene.status_h()) as f32 && lx >= 0.0 {
-            let w = self.scene.list_w() as f32;
+            let w = self.scene.content_w() as f32;
+            let (sa, sb) = crate::layout::split_button_x(w, s);
+            if lx >= sa && lx < sb {
+                return Hit::SplitToggle;
+            }
             let (pa, pb) = crate::layout::preview_button_x(w, s);
             if lx >= pa && lx < pb {
                 return Hit::PreviewToggle;
@@ -211,7 +227,7 @@ impl App {
                 &self.scene.crumbs,
             );
         }
-        let lx = x - self.scene.sidebar_w as f32;
+        let lx = x - self.scene.list_x() as f32;
         if lx < 0.0 || lx >= self.scene.list_w() as f32 {
             return Hit::Nothing;
         }
@@ -225,6 +241,10 @@ impl App {
     }
 
     pub(super) fn on_left_down(&mut self, x: f32, y: f32, double: bool, keys: usize) -> Result<()> {
+        if !self.shortcuts_open {
+            // A click in the other pane focuses it first; the click then acts there.
+            self.focus_pane_at(x, y)?;
+        }
         if self.shortcuts_open {
             self.toggle_shortcuts();
             return self.render();
@@ -301,6 +321,10 @@ impl App {
             }
             Hit::Tab(t) => {
                 self.on_tab_hit(t)?;
+                self.render()
+            }
+            Hit::SplitToggle => {
+                self.toggle_split()?;
                 self.render()
             }
             Hit::PreviewToggle => {

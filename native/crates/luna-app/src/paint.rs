@@ -164,6 +164,8 @@ pub struct Summary {
     pub stats: String,
     /// Grid view: show "Sort by" chips instead of columns.
     pub grid: bool,
+    /// Split view: this pane has focus (accent mark on top).
+    pub focused: bool,
 }
 
 pub fn header(
@@ -180,6 +182,9 @@ pub fn header(
     let fonts = p.fonts;
     let top = (crate::layout::SUMMARY_DIP * s).round();
     p.fill(px_rect(0.0, 0.0, width, top), palette().base);
+    if summary.focused {
+        p.fill(px_rect(0.0, 0.0, width, 2.0 * s), palette().accent);
+    }
     p.text(
         &summary.title,
         &fonts.title,

@@ -18,6 +18,8 @@ mod menu_input;
 mod preview_ctl;
 #[path = "search.rs"]
 mod search;
+#[path = "split.rs"]
+mod split;
 #[path = "tabs.rs"]
 mod tabs;
 #[path = "view.rs"]
@@ -47,8 +49,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
-    VK_END, VK_ESCAPE, VK_F1, VK_F5, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT,
-    VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VK_END, VK_ESCAPE, VK_F1, VK_F5, VK_F6, VK_HOME, VK_LEFT, VK_NEXT, VK_OEM_5, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -100,6 +102,10 @@ pub struct App {
     dirty_preview: bool,
     dirty_tabs: bool,
     shortcuts_open: bool,
+    /// Background pane state in split view.
+    split_other: Option<tabs::TabState>,
+    /// Draw the focus mark on the header (off while painting a pane going to the background).
+    header_focus: bool,
     /// Parked tab states; the active slot is `None` (its state lives in the fields above).
     tabs: Vec<Option<tabs::TabState>>,
     active_tab: usize,
@@ -107,6 +113,7 @@ pub struct App {
     tab_hot: Option<crate::tabstrip::TabHit>,
     preview_open: bool,
     preview_hot: bool,
+    split_hot: bool,
     preview: luna_core::preview::Preview,
     /// Path the pane currently describes.
     preview_for: Option<String>,
@@ -169,12 +176,15 @@ impl App {
             dirty_preview: false,
             dirty_tabs: false,
             shortcuts_open: false,
+            split_other: None,
+            header_focus: true,
             tabs: vec![None],
             active_tab: 0,
             closed: Vec::new(),
             tab_hot: None,
             preview_open: false,
             preview_hot: false,
+            split_hot: false,
             preview: luna_core::preview::Preview::None,
             preview_for: None,
             preview_gen: 0,

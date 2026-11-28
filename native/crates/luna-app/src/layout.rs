@@ -32,6 +32,12 @@ impl View {
 
 pub const VIEWS: [View; 2] = [View::Details, View::Grid];
 
+/// `(left, right)` of the split-view toggle, left of the preview toggle.
+pub fn split_button_x(width: f32, s: f32) -> (f32, f32) {
+    let right = preview_button_x(width, s).0 - 4.0 * s;
+    (right - 32.0 * s, right)
+}
+
 /// `(left, right)` of the preview-pane toggle, left of the view buttons.
 pub fn preview_button_x(width: f32, s: f32) -> (f32, f32) {
     let right = view_button_x(0, width, s).0 - 10.0 * s;
@@ -182,6 +188,8 @@ pub enum Hit {
     Tab(crate::tabstrip::TabHit),
     /// Status bar toggle for the preview pane.
     PreviewToggle,
+    /// Status bar toggle for split view.
+    SplitToggle,
     Nothing,
 }
 

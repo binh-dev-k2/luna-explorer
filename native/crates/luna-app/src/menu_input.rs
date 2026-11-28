@@ -6,6 +6,7 @@ impl App {
     /// Right button down: Explorer keeps a multi-selection when the row is already selected,
     /// otherwise selects just that row (or clears on empty space).
     pub(super) fn on_right_down(&mut self, x: f32, y: f32) -> Result<()> {
+        self.focus_pane_at(x, y)?;
         if !matches!(self.hit(x, y), Hit::List) {
             return Ok(());
         }
@@ -28,7 +29,7 @@ impl App {
                 - self.vp.offset
                 + self.vp.row_h;
             let mut pt = POINT {
-                x: (self.scene.sidebar_w as f32 + 48.0 * self.scene.scale) as i32,
+                x: (self.scene.list_x() as f32 + 48.0 * self.scene.scale) as i32,
                 y: y as i32,
             };
             // SAFETY: Converting a client point of our own window.

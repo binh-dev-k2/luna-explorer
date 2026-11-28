@@ -38,14 +38,15 @@ const NOTICE_DIP: f32 = 60.0;
 pub struct Scene {
     _target: IDCompositionTarget,
     _root: IDCompositionVisual2,
-    list_clip: IDCompositionVisual2,
-    list_content: IDCompositionVisual2,
-    list_surface: IDCompositionVirtualSurface,
+    /// Focused list pane (all list painting goes here).
+    pane: pane::ListPane,
+    /// Second pane, visible only in split view.
+    other: pane::ListPane,
+    /// Split view on.
+    pub split: bool,
+    /// Side of the focused pane: 0 = left, 1 = right.
+    pub side: usize,
     toolbar: IDCompositionVisual2,
-    header: IDCompositionVisual2,
-    thumb: IDCompositionVisual2,
-    thumb_h: u32,
-    notice: IDCompositionVisual2,
     sidebar: IDCompositionVisual2,
     home: IDCompositionVisual2,
     status: IDCompositionVisual2,
@@ -57,7 +58,6 @@ pub struct Scene {
     /// Preview pane width in pixels (0 when closed or too narrow).
     pub preview_w: u32,
     pub sidebar_w: u32,
-    valid: Range<usize>,
     pub crumbs: Vec<(f32, f32)>,
     crumb_paths: Vec<String>,
     pub width: u32,
@@ -88,6 +88,8 @@ fn full(w: u32, h: u32) -> DrawArea {
 
 #[path = "scene_chrome.rs"]
 mod chrome;
+#[path = "scene_pane.rs"]
+mod pane;
 
 impl Scene {
     pub fn new(gpu: &GpuDevice, hwnd: HWND) -> Result<Self> {
@@ -96,11 +98,7 @@ impl Scene {
         unsafe {
             let target = dc.CreateTargetForHwnd(hwnd, true)?;
             let root = dc.CreateVisual()?;
-            let v: [IDCompositionVisual2; 12] = [
-                dc.CreateVisual()?,
-                dc.CreateVisual()?,
-                dc.CreateVisual()?,
-                dc.CreateVisual()?,
+            let v: [IDCompositionVisual2; 8] = [
                 dc.CreateVisual()?,
                 dc.CreateVisual()?,
                 dc.CreateVisual()?,
@@ -110,19 +108,25 @@ impl Scene {
                 dc.CreateVisual()?,
                 dc.CreateVisual()?,
             ];
-            let list_surface = dc.CreateVirtualSurface(
-                1,
-                1,
-                DXGI_FORMAT_B8G8R8A8_UNORM,
-                DXGI_ALPHA_MODE_PREMULTIPLIED,
-            )?;
-            let [list_clip, list_content, toolbar, header, thumb, notice, sidebar, home, status, preview, tabs, overlay] =
-                v;
-            list_content.SetContent(&list_surface)?;
-            list_clip.AddVisual(&list_content, true, None::<&IDCompositionVisual>)?;
+            let [toolbar, sidebar, home, status, preview, tabs, overlay, _spare] = v;
+            let (pane, other) = (pane::ListPane::new(dc)?, pane::ListPane::new(dc)?);
+            other.hide()?;
             for child in [
-                &list_clip, &home, &header, &preview, &sidebar, &tabs, &toolbar, &thumb, &notice,
-                &status, &overlay,
+                &pane.clip,
+                &other.clip,
+                &home,
+                &pane.header,
+                &other.header,
+                &preview,
+                &sidebar,
+                &tabs,
+                &toolbar,
+                &pane.thumb,
+                &other.thumb,
+                &pane.notice,
+                &other.notice,
+                &status,
+                &overlay,
             ] {
                 // insertAbove = false with no reference puts each child on top of the
                 // previous ones, so this list is bottom-to-top z-order.
@@ -132,14 +136,11 @@ impl Scene {
             Ok(Self {
                 _target: target,
                 _root: root,
-                list_clip,
-                list_content,
-                list_surface,
+                pane,
+                other,
+                split: false,
+                side: 0,
                 toolbar,
-                header,
-                thumb,
-                thumb_h: 0,
-                notice,
                 sidebar,
                 preview,
                 tabs,
@@ -149,7 +150,6 @@ impl Scene {
                 sidebar_w: 0,
                 home,
                 status,
-                valid: 0..0,
                 crumbs: Vec::new(),
                 crumb_paths: Vec::new(),
                 width: 1,
@@ -192,20 +192,13 @@ impl Scene {
             .saturating_sub(self.list_top() + self.status_h()) as f32
     }
 
-    /// Width of the list/header area to the right of the sidebar.
-    pub fn list_w(&self) -> u32 {
-        self.width
-            .saturating_sub(self.sidebar_w + self.preview_w)
-            .max(1)
-    }
-
     pub fn crumb_path(&self, i: usize) -> Option<&str> {
         self.crumb_paths.get(i).map(String::as_str)
     }
 
     /// Forces the scrollbar thumb to be redrawn (new theme colours).
     pub fn force_thumb_repaint(&mut self) {
-        self.thumb_h = 0;
+        self.pane.thumb_h = 0;
     }
 
     pub fn layout(&mut self, width: u32, height: u32, scale: f32) -> Result<()> {
@@ -229,35 +222,26 @@ impl Scene {
             })?;
             self.preview.SetOffsetY2(self.toolbar_h() as f32)?;
         }
-        let clip = D2D_RECT_F {
-            left: 0.0,
-            top: 0.0,
-            right: self.list_w() as f32,
-            bottom: self.list_height(),
-        };
         // SAFETY: Positioning our own visuals.
         unsafe {
-            let x = self.sidebar_w as f32;
             self.toolbar.SetOffsetY2(self.tabs_h() as f32)?;
-            self.header.SetOffsetX2(x)?;
-            self.header.SetOffsetY2(self.toolbar_h() as f32)?;
-            self.list_clip.SetOffsetX2(x)?;
-            self.list_clip.SetOffsetY2(self.list_top() as f32)?;
             self.sidebar
                 .SetOffsetX2(if self.sidebar_w == 0 { -100_000.0 } else { 0.0 })?;
             self.sidebar.SetOffsetY2(self.toolbar_h() as f32)?;
-            self.list_clip.SetClip2(&raw const clip)?;
         }
-        self.thumb_h = 0;
+        self.position_panes()?;
+        self.pane.thumb_h = 0;
+        self.other.thumb_h = 0;
         Ok(())
     }
 
     /// Discards painted rows and resizes the list surface (new folder, batch, sort, width).
     pub fn invalidate_list(&mut self, content_h: f32) -> Result<()> {
-        self.valid = 0..0;
+        self.pane.valid = 0..0;
         // SAFETY: Resizing our own virtual surface.
         unsafe {
-            self.list_surface
+            self.pane
+                .surface
                 .Resize(self.list_w(), (content_h.ceil() as u32).max(1))
         }
     }
@@ -273,20 +257,20 @@ impl Scene {
     ) -> Result<usize> {
         let want = vp.wanted_rows(8);
         let mut painted = 0;
-        for range in missing_ranges(&self.valid, &want) {
+        for range in missing_ranges(&self.pane.valid, &want) {
             painted += range.len();
             self.paint_rows(fonts, icons, entries, range, style)?;
         }
-        if self.valid != want {
-            self.valid = want.clone();
+        if self.pane.valid != want {
+            self.pane.valid = want.clone();
             if !want.is_empty() {
                 let keep = self.rows_rect(vp.row_h, &want);
                 // SAFETY: Trimming our own surface to the retained rows.
-                unsafe { self.list_surface.Trim(Some(&[keep]))? };
+                unsafe { self.pane.surface.Trim(Some(&[keep]))? };
             }
         }
         // SAFETY: Integer offsets keep text crisp.
-        unsafe { self.list_content.SetOffsetY2(-vp.offset.round())? };
+        unsafe { self.pane.content.SetOffsetY2(-vp.offset.round())? };
         Ok(painted)
     }
 
@@ -300,7 +284,10 @@ impl Scene {
     ) -> Result<()> {
         let mut grid_rows: Vec<usize> = rows.iter().map(|&i| style.row_of(i)).collect();
         grid_rows.dedup();
-        for row in grid_rows.into_iter().filter(|r| self.valid.contains(r)) {
+        for row in grid_rows
+            .into_iter()
+            .filter(|r| self.pane.valid.contains(r))
+        {
             self.paint_rows(fonts, icons, entries, row..row + 1, style)?;
         }
         Ok(())
@@ -314,10 +301,10 @@ impl Scene {
         entries: &[FileEntry],
         style: &RowStyle,
     ) -> Result<()> {
-        if self.valid.is_empty() {
+        if self.pane.valid.is_empty() {
             return Ok(());
         }
-        self.paint_rows(fonts, icons, entries, self.valid.clone(), style)
+        self.paint_rows(fonts, icons, entries, self.pane.valid.clone(), style)
     }
 
     fn rows_rect(&self, row_h: f32, range: &Range<usize>) -> RECT {
@@ -344,7 +331,7 @@ impl Scene {
             right: r.right,
             bottom: r.bottom,
         };
-        draw_surface(&self.list_surface, area, palette().base, |dc| {
+        draw_surface(&self.pane.surface, area, palette().base, |dc| {
             let mut p = Painter::new(dc, fonts, self.scale)?;
             paint::rows(&mut p, icons, entries, range, style);
             Ok(())
@@ -355,7 +342,7 @@ impl Scene {
         let (h, y) = thumb_geometry(vp, MIN_THUMB_DIP * self.scale);
         let w = (SCROLLBAR_DIP * self.scale).round().max(2.0) as u32;
         let h_px = h.round().max(1.0) as u32;
-        if self.thumb_h != h_px {
+        if self.pane.thumb_h != h_px {
             let surface = new_surface(gpu, w, h_px)?;
             draw_surface(&surface, full(w, h_px), palette().transparent, |dc| {
                 let p = Painter::new(dc, fonts, self.scale)?;
@@ -364,18 +351,20 @@ impl Scene {
                 Ok(())
             })?;
             // SAFETY: Attaching a surface from the same device.
-            unsafe { self.thumb.SetContent(&surface)? };
-            self.thumb_h = h_px;
+            unsafe { self.pane.thumb.SetContent(&surface)? };
+            self.pane.thumb_h = h_px;
         }
         let x = if vp.max_offset() > 0.0 {
-            self.width as f32 - w as f32 - 3.0 * self.scale
+            (self.list_x() + self.list_w()) as f32 - w as f32 - 3.0 * self.scale
         } else {
             -1000.0
         };
         // SAFETY: Moving our own visual.
         unsafe {
-            self.thumb.SetOffsetX2(x)?;
-            self.thumb.SetOffsetY2((self.list_top() as f32 + y).round())
+            self.pane.thumb.SetOffsetX2(x)?;
+            self.pane
+                .thumb
+                .SetOffsetY2((self.list_top() as f32 + y).round())
         }
     }
 }

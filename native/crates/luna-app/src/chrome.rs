@@ -86,6 +86,11 @@ impl App {
             self.tab_hot = tab_hot;
             self.dirty_tabs = true;
         }
+        let split_hot = hit == Hit::SplitToggle;
+        if split_hot != self.split_hot {
+            self.split_hot = split_hot;
+            self.dirty_status = true;
+        }
         let preview_hot = hit == Hit::PreviewToggle;
         if preview_hot != self.preview_hot {
             self.preview_hot = preview_hot;
@@ -111,7 +116,7 @@ impl App {
             return None;
         }
         let (lx, ly) = (
-            x - self.scene.sidebar_w as f32,
+            x - self.scene.list_x() as f32,
             y - self.scene.toolbar_h() as f32,
         );
         if lx < 0.0 || ly < 0.0 {
@@ -188,6 +193,8 @@ impl App {
                 palette::set_mode(palette::mode().next());
                 self.apply_theme();
                 self.flash = Some(palette::mode().label().to_owned());
+                // Errors only leave the background pane with old colours until its next paint.
+                let _ = self.render().and_then(|()| self.refresh_other_pane());
             }
         }
     }

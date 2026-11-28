@@ -13,11 +13,24 @@ pub(super) struct TabState {
     offset: f32,
 }
 
+impl TabState {
+    /// A new pane/tab state around an already opened model.
+    pub(super) fn fresh(model: DirModel, view: crate::layout::View) -> Self {
+        Self {
+            model,
+            history: History::default(),
+            sel: Selection::default(),
+            view,
+            offset: 0.0,
+        }
+    }
+}
+
 /// Closed tabs remembered for Ctrl+Shift+T.
 const CLOSED_LIMIT: usize = 20;
 
 impl App {
-    fn park_current(&mut self) -> TabState {
+    pub(super) fn park_current(&mut self) -> TabState {
         TabState {
             model: std::mem::replace(&mut self.model, DirModel::new()),
             history: std::mem::take(&mut self.history),
@@ -27,7 +40,7 @@ impl App {
         }
     }
 
-    fn activate(&mut self, state: TabState) -> Result<()> {
+    pub(super) fn activate(&mut self, state: TabState) -> Result<()> {
         self.model = state.model;
         self.history = state.history;
         self.sel = state.sel;
@@ -52,7 +65,7 @@ impl App {
     }
 
     /// Notifier that wakes the UI when any tab's listing has results.
-    fn listing_notify(&self) -> impl Fn() + Send + 'static {
+    pub(super) fn listing_notify(&self) -> impl Fn() + Send + 'static {
         let hwnd = self.hwnd.0 as usize;
         move || {
             // SAFETY: Posting to our window from a worker; a destroyed window just drops it.

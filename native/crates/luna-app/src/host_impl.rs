@@ -29,7 +29,8 @@ impl HostApp for App {
         self.vp.height = self.scene.list_height();
         self.dirty_list = true;
         self.dirty_chrome = true;
-        self.render()
+        self.render()?;
+        self.refresh_other_pane()
     }
 
     fn message(&mut self, _hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
@@ -40,6 +41,7 @@ impl HostApp for App {
                 palette::refresh();
                 self.apply_theme();
                 self.render()?;
+                self.refresh_other_pane()?;
                 return Ok(false);
             }
             WM_DEVICECHANGE => {

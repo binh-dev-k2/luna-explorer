@@ -36,6 +36,7 @@ impl App {
             title,
             stats,
             grid: self.view == crate::layout::View::Grid,
+            focused: self.scene.split && self.header_focus,
         }
     }
 }
@@ -142,7 +143,7 @@ impl App {
         match self.view {
             crate::layout::View::Details => Some(row),
             crate::layout::View::Grid => {
-                let lx = x - self.scene.sidebar_w as f32;
+                let lx = x - self.scene.list_x() as f32;
                 self.grid().item_at(row, lx, self.model.entries.len())
             }
         }
@@ -179,6 +180,8 @@ impl App {
                 hot: self.status_hot,
                 preview_open: self.scene.preview_open,
                 preview_hot: self.preview_hot,
+                split_open: self.scene.split,
+                split_hot: self.split_hot,
             },
         )
     }

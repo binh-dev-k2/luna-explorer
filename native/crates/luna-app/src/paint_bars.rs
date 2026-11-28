@@ -10,6 +10,8 @@ pub struct StatusBar<'a> {
     pub hot: Option<crate::layout::View>,
     pub preview_open: bool,
     pub preview_hot: bool,
+    pub split_open: bool,
+    pub split_hot: bool,
 }
 
 pub fn status(p: &mut Painter, width: f32, height: f32, bar: &StatusBar) {
@@ -49,6 +51,30 @@ pub fn status(p: &mut Painter, width: f32, height: f32, bar: &StatusBar) {
         pal.text_muted
     };
     p.text("\u{E8A1}", &fonts.icons, r, color);
+    let (a, c) = crate::layout::split_button_x(width, s);
+    let r = px_rect(a, 3.0 * s, c, height - 3.0 * s);
+    if bar.split_open {
+        p.fill_round(r, 5.0 * s, pal.selected);
+    } else if bar.split_hot {
+        p.fill_round(r, 5.0 * s, pal.hover);
+    }
+    // Two side-by-side panels.
+    let color = if bar.split_open {
+        pal.text
+    } else {
+        pal.text_muted
+    };
+    let (cx, cy) = ((a + c) / 2.0, height / 2.0);
+    p.fill_round(
+        px_rect(cx - 8.0 * s, cy - 6.0 * s, cx - 1.0 * s, cy + 6.0 * s),
+        1.5 * s,
+        color,
+    );
+    p.fill_round(
+        px_rect(cx + 1.0 * s, cy - 6.0 * s, cx + 8.0 * s, cy + 6.0 * s),
+        1.5 * s,
+        color,
+    );
 }
 
 /// Grid header: "Sort by" label followed by one chip per sort key.

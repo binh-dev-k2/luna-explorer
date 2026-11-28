@@ -133,13 +133,13 @@ impl Scene {
     /// Switches between the Home page and the folder view by moving visuals on/off screen.
     pub fn set_home_mode(&self, on: bool) -> Result<()> {
         const OFF: f32 = -100_000.0;
-        let x = self.sidebar_w as f32;
+        let x = self.list_x() as f32;
         // SAFETY: Positioning our own visuals.
         unsafe {
             self.home.SetOffsetX2(if on { x } else { OFF })?;
             self.home.SetOffsetY2(self.toolbar_h() as f32)?;
-            self.header.SetOffsetX2(if on { OFF } else { x })?;
-            self.list_clip.SetOffsetX2(if on { OFF } else { x })
+            self.pane.header.SetOffsetX2(if on { OFF } else { x })?;
+            self.pane.clip.SetOffsetX2(if on { OFF } else { x })
         }
     }
 
@@ -150,7 +150,8 @@ impl Scene {
         fonts: &Fonts,
         bar: &paint::StatusBar,
     ) -> Result<()> {
-        let (w, h) = (self.list_w(), self.status_h());
+        // The status bar spans both panes in split view.
+        let (w, h) = (self.content_w(), self.status_h());
         let surface = new_surface(gpu, w, h)?;
         draw_surface(&surface, full(w, h), palette().transparent, |dc| {
             let mut p = Painter::new(dc, fonts, self.scale)?;
@@ -169,7 +170,7 @@ impl Scene {
     pub fn set_notice(&self, gpu: &GpuDevice, fonts: &Fonts, text: Option<&str>) -> Result<()> {
         let Some(text) = text else {
             // SAFETY: Hiding our own visual off-screen.
-            return unsafe { self.notice.SetOffsetX2(-100_000.0) };
+            return unsafe { self.pane.notice.SetOffsetX2(-100_000.0) };
         };
         let s = self.scale;
         let (w, h) = (self.list_w(), (NOTICE_DIP * s) as u32);
@@ -183,9 +184,11 @@ impl Scene {
         })?;
         // SAFETY: Attaching and positioning our own visual.
         unsafe {
-            self.notice.SetContent(&surface)?;
-            self.notice.SetOffsetX2(self.sidebar_w as f32)?;
-            self.notice.SetOffsetY2(self.list_top() as f32 + 40.0 * s)
+            self.pane.notice.SetContent(&surface)?;
+            self.pane.notice.SetOffsetX2(self.list_x() as f32)?;
+            self.pane
+                .notice
+                .SetOffsetY2(self.list_top() as f32 + 40.0 * s)
         }
     }
 
@@ -266,6 +269,6 @@ impl Scene {
             Ok(())
         })?;
         // SAFETY: Attaching a surface from the same device.
-        unsafe { self.header.SetContent(&surface) }
+        unsafe { self.pane.header.SetContent(&surface) }
     }
 }

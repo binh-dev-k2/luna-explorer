@@ -53,6 +53,8 @@ pub const GROUPS: [Group; 5] = [
             ("Ctrl+Shift+Tab", "Previous tab"),
             ("Ctrl+1\u{2026}9", "Go to tab"),
             ("Middle-click folder", "Open in new tab"),
+            ("Ctrl+\\", "Split view"),
+            ("F6", "Switch pane"),
         ],
     ),
     (
