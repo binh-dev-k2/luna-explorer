@@ -395,6 +395,7 @@ pub fn show_main_window(
     };
     let _ = window.set_background_color(Some(bg));
     let _ = window.show();
+    crate::perf_log::log_event("first_frame", "");
     let _ = window.set_focus();
     Ok(())
 }

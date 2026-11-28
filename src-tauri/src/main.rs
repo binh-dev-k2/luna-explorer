@@ -6,6 +6,7 @@ use luna_explorer_lib::shell::launch_args::{
 };
 
 fn main() {
+    luna_explorer_lib::perf_log::init();
     let exit_code = match classify_launch_args(std::env::args()) {
         LaunchAction::CleanupDefaultExplorer => {
             if let Err(err) = cleanup_default_explorer() {

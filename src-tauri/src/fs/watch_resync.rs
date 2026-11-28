@@ -183,6 +183,15 @@ pub(super) fn flush_pending<F>(
         }
     }
     if !added.is_empty() || !removed.is_empty() || !modified.is_empty() {
+        crate::perf_log::log_event(
+            "watch_flush",
+            &format!(
+                "path={display_path} added={} modified={} removed={}",
+                added.len(),
+                modified.len(),
+                removed.len()
+            ),
+        );
         let ev = DirChangeEvent {
             path: display_path.to_owned(),
             added,
@@ -203,10 +212,21 @@ pub(super) fn resync_directory<F>(
 ) where
     F: Fn(DirChangeEvent),
 {
+    let span = crate::perf_log::PerfSpan::start("watch_resync");
     if let Ok(fresh) = snapshot_dir_entries(extended_dir) {
-        if let Some(ev) = diff_dir_snapshots(known, &fresh, display_path) {
+        let count = fresh.len();
+        let diff = diff_dir_snapshots(known, &fresh, display_path);
+        let (a, m, r) = diff.as_ref().map_or((0, 0, 0), |ev| {
+            (ev.added.len(), ev.modified.len(), ev.removed.len())
+        });
+        if let Some(ev) = diff {
             on_change(ev);
         }
         *known = fresh;
+        span.finish(&format!(
+            "path={display_path} entries={count} added={a} modified={m} removed={r}"
+        ));
+    } else {
+        span.finish(&format!("path={display_path} ok=false"));
     }
 }

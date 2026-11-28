@@ -255,12 +255,17 @@ pub(crate) fn scan_subtree_with_frames(
     cancel: &CancelToken,
     on_progress: Option<&Sender<SubtreeEvent>>,
 ) -> Option<(DirSizeItem, Vec<(String, CachedDirMetrics)>)> {
+    let span = crate::perf_log::PerfSpan::start("dir_size_subtree");
     let mut buf = vec![0u64; ENUM_BUF_U64_LEN];
     let (mut live, mut last_emit) = (CachedDirMetrics::default(), Instant::now());
     let mut frames = vec![DirFrame::new(None, root_dir.to_owned())];
     let mut idx = 0usize;
     while idx < frames.len() {
         if cancel.is_cancelled() {
+            span.finish(&format!(
+                "path={root_dir} files={} folders={} cached_frames=0 cancelled=true",
+                live.files, live.folders
+            ));
             return None;
         }
         let dir = frames[idx].path.clone();
@@ -278,6 +283,10 @@ pub(crate) fn scan_subtree_with_frames(
         idx += 1;
     }
     if cancel.is_cancelled() {
+        span.finish(&format!(
+            "path={root_dir} files={} folders={} cached_frames=0 cancelled=true",
+            live.files, live.folders
+        ));
         return None;
     }
     for i in (1..frames.len()).rev() {
@@ -287,10 +296,16 @@ pub(crate) fn scan_subtree_with_frames(
         }
     }
     let item = make_dir_item(name.to_owned(), frames[0].metrics, false);
-    let cached = frames
+    let cached: Vec<(String, CachedDirMetrics)> = frames
         .into_iter()
         .filter(|f| f.readable)
         .map(|f| (f.key, f.metrics))
         .collect();
+    span.finish(&format!(
+        "path={root_dir} files={} folders={} cached_frames={} cancelled=false",
+        item.files,
+        item.folders,
+        cached.len()
+    ));
     Some((item, cached))
 }

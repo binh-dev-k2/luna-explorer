@@ -174,7 +174,13 @@ fn drain_throttled_rx<F: FnMut(DirSizeBatch) -> Result<(), AppError>>(
                 in_progress.remove(&item.name);
                 st.totals.add(metrics_of(&item));
                 if let Some(c) = cache {
-                    lock_cache(c).insert_many(frames);
+                    let n = frames.len();
+                    let mut guard = lock_cache(c);
+                    guard.insert_many(frames);
+                    crate::perf_log::log_event(
+                        "size_cache_insert",
+                        &format!("inserted={n} total_entries={} disk_bytes=0", guard.len()),
+                    );
                 }
                 buf.insert(item.name.clone(), item);
             }
@@ -194,7 +200,12 @@ fn drain_throttled_rx<F: FnMut(DirSizeBatch) -> Result<(), AppError>>(
     }
     flush_size_buf(st, &mut buf, &in_progress, req, cancel, on_batch)?;
     if let (Some(c), Some(k)) = (cache, rk) {
-        lock_cache(c).insert_many([(k.to_owned(), st.totals)]);
+        let mut guard = lock_cache(c);
+        guard.insert_many([(k.to_owned(), st.totals)]);
+        crate::perf_log::log_event(
+            "size_cache_insert",
+            &format!("inserted=1 total_entries={} disk_bytes=0", guard.len()),
+        );
     }
     on_batch(st.batch(req, Vec::new(), true, SizeSource::Scan))
 }
@@ -256,6 +267,10 @@ pub(super) fn finish_if_no_pending<F: FnMut(DirSizeBatch) -> Result<(), AppError
         let mut guard = lock_cache(c);
         let existed = guard.get(key).is_some();
         guard.insert_many([(key.to_owned(), st.totals)]);
+        crate::perf_log::log_event(
+            "size_cache_insert",
+            &format!("inserted=1 total_entries={} disk_bytes=0", guard.len()),
+        );
         existed
     });
     let src = if st.used_cache || root_was_cached {

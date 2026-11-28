@@ -3,7 +3,8 @@ use crate::model::CancelToken;
 pub use crate::search::index::MftDirMetrics;
 use crate::search::index::MftVolumeIndex;
 use crate::search::mft::{
-    get_ntfs_volume_data, open_volume_read, stream_mft_volume, NtfsVolumeInfo, ParsedMftRecord,
+    get_ntfs_volume_data, open_volume_read, stream_mft_volume, MftStreamStats, NtfsVolumeInfo,
+    ParsedMftRecord,
 };
 use crate::search::usn_io::{
     collect_usn_updates, lower_thread_priority, query_usn_journal, UsnSyncState,
@@ -64,8 +65,11 @@ fn parse_drive(path: &str, require_extended: bool) -> Option<char> {
         .then(|| (b[0] as char).to_ascii_uppercase())
 }
 
-fn drain_usn_with_sync(slot: &DriveSlot, sync: &mut UsnSyncState) -> bool {
-    match collect_usn_updates(sync) {
+fn drain_usn_with_sync(drive: char, slot: &DriveSlot, sync: &mut UsnSyncState) -> bool {
+    let span = crate::perf_log::PerfSpan::start("usn_drain");
+    let res = collect_usn_updates(sync);
+    let updates_len = res.as_ref().map_or(0, Vec::len);
+    let ok = match res {
         Ok(updates) if !updates.is_empty() => {
             if let Some(ref mut idx) = *write_rw(&slot.index) {
                 idx.apply_batch_updates(updates);
@@ -74,15 +78,17 @@ fn drain_usn_with_sync(slot: &DriveSlot, sync: &mut UsnSyncState) -> bool {
         }
         Ok(_) | Err(true) => true,
         Err(false) => false,
-    }
+    };
+    span.finish(&format!("drive={drive} updates={updates_len} ok={ok}"));
+    ok
 }
 
-fn drain_usn_for_slot(slot: &DriveSlot) -> bool {
+fn drain_usn_for_slot(drive: char, slot: &DriveSlot) -> bool {
     let ok = {
         let mut guard = lock_m(&slot.sync_state);
         guard
             .as_mut()
-            .is_some_and(|sync| drain_usn_with_sync(slot, sync))
+            .is_some_and(|sync| drain_usn_with_sync(drive, slot, sync))
     };
     if !ok {
         *lock_m(&slot.status) = DriveStatus::Unavailable;
@@ -91,8 +97,24 @@ fn drain_usn_for_slot(slot: &DriveSlot) -> bool {
     ok
 }
 
+fn poll_usn_loop(slot: &DriveSlot, drive: char) {
+    while !slot.shutdown.load(Ordering::Acquire) {
+        for _ in 0..4 {
+            if slot.shutdown.load(Ordering::Acquire) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        if !drain_usn_for_slot(drive, slot) {
+            break;
+        }
+    }
+}
+
 fn run_drive_worker(slot: Arc<DriveSlot>, drive: char, info: NtfsVolumeInfo) {
     lower_thread_priority();
+    let span = crate::perf_log::PerfSpan::start("mft_build");
+    let mut stats = MftStreamStats::default();
     let built_ok = {
         let mut guard = lock_m(&slot.sync_state);
         let Some(sync) = guard.as_mut() else { return };
@@ -105,32 +127,33 @@ fn run_drive_worker(slot: Arc<DriveSlot>, drive: char, info: NtfsVolumeInfo) {
             });
             drop(tx);
             let idx = builder.join().ok();
-            stream_res.and(idx.ok_or_else(|| AppError::Internal("MFT builder failed".into())))
+            match (stream_res, idx) {
+                (Ok(st), Some(built)) => Ok((st, built)),
+                (Err(e), _) => Err(e),
+                (Ok(_), None) => Err(AppError::Internal("MFT builder failed".into())),
+            }
         });
         match res {
-            Ok(idx) if !slot.shutdown.load(Ordering::Acquire) => {
+            Ok((st, idx)) if !slot.shutdown.load(Ordering::Acquire) => {
+                stats = st;
                 *write_rw(&slot.index) = Some(idx);
-                drain_usn_with_sync(&slot, sync)
+                drain_usn_with_sync(drive, &slot, sync)
             }
             _ => false,
         }
     };
+    span.finish(&format!(
+        "drive={drive} records={} mft_bytes={} ok={built_ok}",
+        stats.records, stats.bytes_read
+    ));
     *lock_m(&slot.status) = if built_ok {
         DriveStatus::Ready
     } else {
         DriveStatus::Unavailable
     };
     slot.cv.notify_all();
-    while built_ok && !slot.shutdown.load(Ordering::Acquire) {
-        for _ in 0..4 {
-            if slot.shutdown.load(Ordering::Acquire) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
-        if !drain_usn_for_slot(&slot) {
-            break;
-        }
+    if built_ok {
+        poll_usn_loop(&slot, drive);
     }
 }
 
@@ -165,6 +188,13 @@ impl MftManager {
     fn start_probe_locked(&self, slot: &Arc<DriveSlot>, drive: char, status: &mut DriveStatus) {
         match open_volume_read(drive).and_then(|v| get_ntfs_volume_data(&v).map(|i| (v, i))) {
             Ok((vol, info)) => {
+                crate::perf_log::log_event(
+                    "mft_probe",
+                    &format!(
+                        "drive={drive} ok=true est_records={}",
+                        info.estimated_records()
+                    ),
+                );
                 let cursor = query_usn_journal(&vol).ok();
                 *lock_m(&slot.sync_state) = Some(UsnSyncState {
                     vol,
@@ -183,7 +213,11 @@ impl MftManager {
                     slot.cv.notify_all();
                 }
             }
-            Err(_) => {
+            Err(err) => {
+                crate::perf_log::log_event(
+                    "mft_probe",
+                    &format!("drive={drive} ok=false err={err}"),
+                );
                 *status = DriveStatus::Unavailable;
                 slot.cv.notify_all();
             }
@@ -236,7 +270,7 @@ impl MftManager {
                 if cancel.is_cancelled() {
                     return MftQueryResult::Cancelled;
                 }
-                if force_sync && !drain_usn_for_slot(&slot) {
+                if force_sync && !drain_usn_for_slot(drive, &slot) {
                     return MftQueryResult::Fallback;
                 }
                 let guard = slot.index.read().unwrap_or_else(|p| p.into_inner());
@@ -281,16 +315,16 @@ impl MftManager {
         if drives.is_empty() {
             return;
         }
-        let slots: Vec<Arc<DriveSlot>> = {
+        let slots: Vec<(char, Arc<DriveSlot>)> = {
             let guard = lock_m(&self.drives);
             drives
                 .into_iter()
-                .filter_map(|d| guard.get(&d).cloned())
+                .filter_map(|d| guard.get(&d).cloned().map(|s| (d, s)))
                 .collect()
         };
-        for slot in slots {
+        for (drive, slot) in slots {
             if *lock_m(&slot.status) == DriveStatus::Ready {
-                let _ = drain_usn_for_slot(&slot);
+                let _ = drain_usn_for_slot(drive, &slot);
             }
         }
     }

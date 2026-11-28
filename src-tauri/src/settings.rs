@@ -24,13 +24,17 @@ fn load_json_or_default<T: DeserializeOwned + Default>(path: &Path) -> T {
 }
 
 fn save_json_atomic<T: Serialize>(dir: &Path, file_name: &str, value: &T) -> Result<(), AppError> {
+    let span = crate::perf_log::PerfSpan::start("config_write");
     fs::create_dir_all(dir).map_err(|e| AppError::Internal(e.to_string()))?;
     let target = dir.join(file_name);
     let tmp = dir.join(format!("{file_name}.tmp"));
     let json =
         serde_json::to_string_pretty(value).map_err(|e| AppError::Internal(e.to_string()))?;
+    let bytes = json.len();
     fs::write(&tmp, json).map_err(|e| AppError::Internal(e.to_string()))?;
-    fs::rename(&tmp, &target).map_err(|e| AppError::Internal(e.to_string()))
+    fs::rename(&tmp, &target).map_err(|e| AppError::Internal(e.to_string()))?;
+    span.finish(&format!("file={file_name} bytes={bytes}"));
+    Ok(())
 }
 
 /// Loads persisted user settings from `dir`, falling back to defaults when missing or corrupt.

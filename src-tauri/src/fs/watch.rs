@@ -243,7 +243,9 @@ fn run_watch_loop<F>(
     };
     let _io_event_guard = OwnedHandle(io_event_raw);
 
+    let start_span = crate::perf_log::PerfSpan::start("watch_start");
     let mut known = snapshot_dir_entries(&extended_dir).unwrap_or_default();
+    start_span.finish(&format!("path={display_path} entries={}", known.len()));
     let mut buf = vec![0u8; 64 * 1024];
     let mut ov = OVERLAPPED {
         hEvent: io_event_raw,

@@ -3,6 +3,7 @@ mod commands_tokens;
 pub mod error;
 pub mod fs;
 pub mod model;
+pub mod perf_log;
 pub mod search;
 pub mod settings;
 pub mod shell;
@@ -25,6 +26,7 @@ fn focus_and_open_tab(app: &tauri::AppHandle, target: &str) {
 
 /// Configures and runs the Tauri v2 application.
 pub fn run() -> Result<(), AppError> {
+    perf_log::init();
     tauri::Builder::default()
         .setup(|app| {
             let sync_handle = app.handle().clone();

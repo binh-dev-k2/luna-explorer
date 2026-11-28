@@ -236,13 +236,20 @@ fn process_mft_bytes<F: FnMut(ParsedMftRecord)>(
     }
 }
 
+/// Byte and record counters gathered during raw `$MFT` volume streaming.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MftStreamStats {
+    pub records: u64,
+    pub bytes_read: u64,
+}
+
 /// Streams and parses every valid record in `$MFT` directly from raw volume extents.
 pub fn stream_mft_volume<F: FnMut(ParsedMftRecord)>(
     vol: &VolumeHandle,
     info: &NtfsVolumeInfo,
     cancel: &CancelToken,
     mut on_record: F,
-) -> Result<(), AppError> {
+) -> Result<MftStreamStats, AppError> {
     if info.bytes_per_sector < 512
         || info.bytes_per_cluster < info.bytes_per_sector
         || info.bytes_per_record < 512
@@ -255,7 +262,12 @@ pub fn stream_mft_volume<F: FnMut(ParsedMftRecord)>(
         info.bytes_per_record as usize,
     );
     let chunk_cap = MFT_READ_CHUNK.div_ceil(cluster as usize) * cluster as usize;
-    let (mut buf, mut carry, mut idx) = (vec![0u8; chunk_cap], Vec::new(), 0u64);
+    let (mut buf, mut carry, mut idx, mut stats) = (
+        vec![0u8; chunk_cap],
+        Vec::new(),
+        0u64,
+        MftStreamStats::default(),
+    );
     let mut valid_left = if info.mft_valid_data_length > 0 {
         info.mft_valid_data_length
     } else {
@@ -275,22 +287,26 @@ pub fn stream_mft_volume<F: FnMut(ParsedMftRecord)>(
             let want = (run_left as usize).min(chunk_cap);
             let read_len = want.div_ceil(sector) * sector;
             let got = read_volume_chunk(vol.0, &mut buf[..read_len])?;
+            stats.bytes_read = stats.bytes_read.saturating_add(got as u64);
             let usable = got.min(want);
             if usable == 0 {
-                return Ok(());
+                return Ok(stats);
             }
             process_mft_bytes(
                 &mut carry,
                 &mut buf[..usable],
                 rec_size,
                 &mut idx,
-                &mut on_record,
+                &mut |rec| {
+                    stats.records = stats.records.saturating_add(1);
+                    on_record(rec);
+                },
             );
             run_left -= usable as u64;
             if got < read_len {
-                return Ok(());
+                return Ok(stats);
             }
         }
     }
-    Ok(())
+    Ok(stats)
 }

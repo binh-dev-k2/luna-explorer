@@ -185,6 +185,7 @@ pub async fn dir_size(
     cancel: CancelToken,
     engine: &SizeEngine,
 ) -> Result<(), AppError> {
+    let span = crate::perf_log::PerfSpan::start("dir_size_job");
     let ext = normalize_extended_path(&path)?;
     let key = canonical_cache_key(&ext);
     let force = lock_cache(&engine.cache).check_manual_rescan(&key);
@@ -194,6 +195,10 @@ pub async fn dir_size(
         .map_err(|e| AppError::Internal(e.to_string()))?
     {
         MftQueryResult::Hit(m) => {
+            span.finish(&format!(
+                "path={path} source=mft force={force} files={} folders={} size_bytes={} pending_dirs=0",
+                m.total_files, m.total_folders, m.total_size
+            ));
             return send_ipc(
                 &channel,
                 DirSizeBatch {
@@ -206,11 +211,55 @@ pub async fn dir_size(
                     done: true,
                     source: SizeSource::Mft,
                 },
-            )
+            );
         }
-        MftQueryResult::Cancelled => return Ok(()),
+        MftQueryResult::Cancelled => {
+            span.finish(&format!(
+                "path={path} source=cancelled force={force} stage=mft"
+            ));
+            return Ok(());
+        }
         MftQueryResult::Fallback => {}
     }
+    dir_size_fallback(
+        FallbackReq {
+            path,
+            ext,
+            key,
+            force,
+            request_id,
+        },
+        channel,
+        cancel,
+        engine,
+        span,
+    )
+    .await
+}
+
+struct FallbackReq {
+    path: String,
+    ext: String,
+    key: String,
+    force: bool,
+    request_id: u64,
+}
+
+async fn dir_size_fallback(
+    req: FallbackReq,
+    channel: Channel<DirSizeBatch>,
+    cancel: CancelToken,
+    engine: &SizeEngine,
+    span: crate::perf_log::PerfSpan,
+) -> Result<(), AppError> {
+    let FallbackReq {
+        path,
+        ext,
+        key,
+        force,
+        request_id,
+    } = req;
+    let log_path = path.clone();
     let (imm_dir, imm_cancel, imm_cache) = (ext, cancel.clone(), Arc::clone(&engine.cache));
     let (cluster, mut st) = tokio::task::spawn_blocking(move || {
         let cs = volume_cluster_size(&imm_dir);
@@ -220,13 +269,24 @@ pub async fn dir_size(
     .await
     .map_err(|e| AppError::Internal(e.to_string()))??;
     if cancel.is_cancelled() {
+        span.finish(&format!(
+            "path={log_path} source=cancelled force={force} stage=immediate"
+        ));
         return Ok(());
     }
+    let pending_cnt = st.pending_dirs.len();
     if let Some(res) =
         finish_if_no_pending(&mut st, &key, request_id, Some(&engine.cache), &mut |b| {
             send_ipc(&channel, b)
         })
     {
+        span.finish(&format!(
+            "path={log_path} source={} force={force} files={} folders={} size_bytes={} pending_dirs=0",
+            if st.used_cache { "cache" } else { "scan_imm" },
+            st.totals.files,
+            st.totals.folders,
+            st.totals.size
+        ));
         return res;
     }
     let immediate = std::mem::take(&mut st.items);
@@ -236,10 +296,13 @@ pub async fn dir_size(
     )?;
     let _gate = engine.scan_gate.lock().await;
     if cancel.is_cancelled() {
+        span.finish(&format!(
+            "path={log_path} source=cancelled force={force} stage=gate"
+        ));
         return Ok(());
     }
     let bg_cache = Arc::clone(&engine.cache);
-    tokio::task::spawn_blocking(move || {
+    let (res, totals, was_cancelled) = tokio::task::spawn_blocking(move || {
         let ctx = ScanCtx {
             root_key: Some(&key),
             req: request_id,
@@ -248,8 +311,17 @@ pub async fn dir_size(
             cache: Some(&bg_cache),
             emit_progress: true,
         };
-        stream_pending_subtrees(&mut st, &ctx, &mut |b| send_ipc(&channel, b))
+        let r = stream_pending_subtrees(&mut st, &ctx, &mut |b| send_ipc(&channel, b));
+        (r, st.totals, cancel.is_cancelled())
     })
     .await
-    .map_err(|e| AppError::Internal(e.to_string()))?
+    .map_err(|e| AppError::Internal(e.to_string()))?;
+    span.finish(&format!(
+        "path={log_path} source={} force={force} files={} folders={} size_bytes={} pending_dirs={pending_cnt}",
+        if was_cancelled { "cancelled" } else { "scan" },
+        totals.files,
+        totals.folders,
+        totals.size
+    ));
+    res
 }

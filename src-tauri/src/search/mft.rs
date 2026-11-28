@@ -1,6 +1,6 @@
 pub use super::mft_io::{
     get_ntfs_volume_data, io_err, open_volume_read, read_mft_record_via_fsctl, stream_mft_volume,
-    win32_err_code, VolumeHandle, USA_STRIDE,
+    win32_err_code, MftStreamStats, VolumeHandle, USA_STRIDE,
 };
 use crate::fs::list::filetime_to_unix_ms;
 use windows::Win32::Foundation::FILETIME;
