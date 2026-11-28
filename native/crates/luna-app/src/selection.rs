@@ -109,8 +109,7 @@ impl Selection {
             .or_else(|| self.marks.iter().position(|&m| m))
     }
 
-    /// Selected indices in ascending order (file operations will use this in M2).
-    #[cfg(test)]
+    /// Selected indices in ascending order.
     pub fn indices(&self) -> Vec<usize> {
         self.marks
             .iter()

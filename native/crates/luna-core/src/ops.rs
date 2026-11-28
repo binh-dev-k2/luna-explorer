@@ -1,0 +1,237 @@
+//! File operations through the Windows copy engine (`IFileOperation`): the same progress,
+//! conflict and confirmation dialogs as Explorer, Recycle Bin support, and Explorer's undo.
+//!
+//! [`perform`] blocks and must run on a COM STA thread (never the UI thread for big copies).
+
+use crate::path::to_wide_z;
+use crate::CoreError;
+use windows::core::{HRESULT, PCWSTR};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+use windows::Win32::UI::Shell::{
+    FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName, FILEOPERATION_FLAGS,
+    FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_RENAMEONCOLLISION,
+    FOF_SILENT,
+};
+
+/// `COPYENGINE_E_USER_CANCELLED`: the user pressed Cancel in a copy-engine dialog.
+const USER_CANCELLED: HRESULT = HRESULT(0x8027_0000_u32 as i32);
+/// `HRESULT_FROM_WIN32(ERROR_CANCELLED)`.
+const ERROR_CANCELLED: HRESULT = HRESULT(0x8007_04C7_u32 as i32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpKind {
+    Copy,
+    Move,
+    /// Delete to the Recycle Bin (undoable).
+    Recycle,
+    /// Permanent delete. Windows asks for confirmation when `interactive`.
+    Delete,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpRequest {
+    pub kind: OpKind,
+    pub sources: Vec<String>,
+    /// Destination folder for copy/move.
+    pub dest: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpOutcome {
+    Done,
+    Aborted,
+}
+
+/// Flags: interactive mode keeps Windows' own confirmations, conflict and error dialogs.
+fn flags(kind: OpKind, interactive: bool) -> FILEOPERATION_FLAGS {
+    let mut f = if interactive {
+        FOF_ALLOWUNDO.0
+    } else {
+        (FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI).0
+    };
+    match kind {
+        OpKind::Recycle => f |= FOF_ALLOWUNDO.0 | FOFX_RECYCLEONDELETE.0,
+        OpKind::Copy | OpKind::Move if !interactive => f |= FOF_RENAMEONCOLLISION.0,
+        _ => {}
+    }
+    FILEOPERATION_FLAGS(f)
+}
+
+fn shell_item(path: &str) -> Result<IShellItem, CoreError> {
+    let wide = to_wide_z(path);
+    // SAFETY: `wide` is a NUL-terminated path; no bind context.
+    unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None) }.map_err(|e| {
+        CoreError::Win32 {
+            code: e.code().0 as u32,
+            path: path.to_owned(),
+        }
+    })
+}
+
+fn win_err(e: &windows::core::Error, what: &str) -> CoreError {
+    CoreError::Win32 {
+        code: e.code().0 as u32,
+        path: what.to_owned(),
+    }
+}
+
+/// Runs `req`. `owner` parents the progress/confirmation dialogs.
+pub fn perform(
+    req: &OpRequest,
+    owner: Option<HWND>,
+    interactive: bool,
+) -> Result<OpOutcome, CoreError> {
+    if req.sources.is_empty() {
+        return Ok(OpOutcome::Done);
+    }
+    // SAFETY: Creating the in-proc copy engine on a COM-initialized thread.
+    let op: IFileOperation = unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL) }
+        .map_err(|e| win_err(&e, "IFileOperation"))?;
+    // SAFETY: Configuring our own operation object.
+    unsafe {
+        op.SetOperationFlags(flags(req.kind, interactive))
+            .map_err(|e| win_err(&e, "flags"))?;
+        if let Some(h) = owner {
+            op.SetOwnerWindow(h).map_err(|e| win_err(&e, "owner"))?;
+        }
+    }
+    let dest = match (&req.kind, &req.dest) {
+        (OpKind::Copy | OpKind::Move, Some(d)) => Some(shell_item(d)?),
+        (OpKind::Copy | OpKind::Move, None) => {
+            return Err(CoreError::InvalidPath("missing destination".into()))
+        }
+        _ => None,
+    };
+    for src in &req.sources {
+        let item = shell_item(src)?;
+        // SAFETY: Queueing work on our operation with live shell items.
+        let queued = unsafe {
+            match (req.kind, &dest) {
+                (OpKind::Copy, Some(d)) => op.CopyItem(&item, d, PCWSTR::null(), None),
+                (OpKind::Move, Some(d)) => op.MoveItem(&item, d, PCWSTR::null(), None),
+                _ => op.DeleteItem(&item, None),
+            }
+        };
+        queued.map_err(|e| win_err(&e, src))?;
+    }
+    // SAFETY: Executes the queued operations synchronously on this thread.
+    match unsafe { op.PerformOperations() } {
+        Ok(()) => {}
+        Err(e) if e.code() == USER_CANCELLED || e.code() == ERROR_CANCELLED => {
+            return Ok(OpOutcome::Aborted)
+        }
+        Err(e) => return Err(win_err(&e, "file operation")),
+    }
+    // SAFETY: Reading the result flag of the finished operation.
+    let aborted = unsafe { op.GetAnyOperationsAborted() }
+        .map(|b| b.as_bool())
+        .unwrap_or(false);
+    Ok(if aborted {
+        OpOutcome::Aborted
+    } else {
+        OpOutcome::Done
+    })
+}
+
+/// Creates "New folder", "New folder (2)", … in `dir` and returns the created name.
+pub fn new_folder(dir: &str) -> Result<String, CoreError> {
+    for n in 1..1000u32 {
+        let name = if n == 1 {
+            "New folder".to_owned()
+        } else {
+            format!("New folder ({n})")
+        };
+        let full = crate::path::join(dir, &name);
+        match std::fs::create_dir(&full) {
+            Ok(()) => return Ok(name),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(CoreError::from_win32(
+                    e.raw_os_error().unwrap_or(0) as u32,
+                    dir,
+                ))
+            }
+        }
+    }
+    Err(CoreError::InvalidPath(dir.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{new_folder, perform, OpKind, OpOutcome, OpRequest};
+    use std::fs;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+
+    fn com() {
+        // SAFETY: Each test thread initializes its own STA.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    }
+
+    fn s(p: &std::path::Path) -> String {
+        p.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn copy_move_and_permanent_delete_inside_temp_dirs() {
+        com();
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        let file = src.path().join("tệp.txt");
+        fs::write(&file, b"luna").unwrap();
+        let copy = OpRequest {
+            kind: OpKind::Copy,
+            sources: vec![s(&file)],
+            dest: Some(s(dst.path())),
+        };
+        assert_eq!(perform(&copy, None, false).unwrap(), OpOutcome::Done);
+        assert_eq!(fs::read(dst.path().join("tệp.txt")).unwrap(), b"luna");
+        // A second copy must not overwrite: RENAMEONCOLLISION creates a new name.
+        perform(&copy, None, false).unwrap();
+        assert_eq!(fs::read_dir(dst.path()).unwrap().count(), 2);
+        let mv = OpRequest {
+            kind: OpKind::Move,
+            sources: vec![s(&file)],
+            dest: Some(s(dst.path())),
+        };
+        perform(&mv, None, false).unwrap();
+        assert!(!file.exists());
+        let all: Vec<String> = fs::read_dir(dst.path())
+            .unwrap()
+            .map(|e| s(&e.unwrap().path()))
+            .collect();
+        let del = OpRequest {
+            kind: OpKind::Delete,
+            sources: all,
+            dest: None,
+        };
+        perform(&del, None, false).unwrap();
+        assert_eq!(fs::read_dir(dst.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn copy_without_destination_is_rejected() {
+        com();
+        let req = OpRequest {
+            kind: OpKind::Copy,
+            sources: vec!["C:\\x".into()],
+            dest: None,
+        };
+        assert!(perform(&req, None, false).is_err());
+        let empty = OpRequest {
+            kind: OpKind::Delete,
+            sources: vec![],
+            dest: None,
+        };
+        assert_eq!(perform(&empty, None, false).unwrap(), OpOutcome::Done);
+    }
+
+    #[test]
+    fn new_folder_picks_unique_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = s(dir.path());
+        assert_eq!(new_folder(&d).unwrap(), "New folder");
+        assert_eq!(new_folder(&d).unwrap(), "New folder (2)");
+        assert!(dir.path().join("New folder (2)").is_dir());
+    }
+}

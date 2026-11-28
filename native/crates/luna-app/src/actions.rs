@@ -1,0 +1,203 @@
+//! File actions (delete, copy/cut/paste, new folder, copy path) and reload-in-place.
+//!
+//! Copy-engine work runs on its own COM STA thread so the UI never blocks; Windows shows its
+//! own progress, conflict and confirmation dialogs. Results come back through a channel and a
+//! posted message, after which the folder is reloaded keeping scroll position and selection.
+
+use std::ffi::c_void;
+use std::sync::mpsc::Sender;
+
+use super::{App, WM_OPDONE};
+use luna_core::ops::{self, OpKind, OpOutcome, OpRequest};
+use luna_core::{clipboard, path, CoreError};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+/// What to restore after the current folder is listed again.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Restore {
+    pub offset: f32,
+    pub names: Vec<String>,
+    pub focus: Option<String>,
+}
+
+pub type OpResult = Result<OpOutcome, CoreError>;
+
+impl App {
+    /// Full paths of the selected entries (falls back to the focused row).
+    pub(super) fn selected_paths(&self) -> Vec<String> {
+        let mut idx = self.sel.indices();
+        if idx.is_empty() {
+            idx.extend(self.sel.focus);
+        }
+        idx.into_iter()
+            .filter_map(|i| self.model.entries.get(i))
+            .map(|e| path::join(&self.model.path, &e.name))
+            .collect()
+    }
+
+    fn selected_names(&self) -> Vec<String> {
+        self.sel
+            .indices()
+            .into_iter()
+            .filter_map(|i| self.model.entries.get(i))
+            .map(|e| e.name.clone())
+            .collect()
+    }
+
+    /// Re-lists the current folder, keeping scroll, selection and focus (by name).
+    pub(super) fn reload(&mut self, extra_select: Option<String>) {
+        let mut names = self.selected_names();
+        let focus = extra_select.clone().or_else(|| {
+            self.sel
+                .focus
+                .and_then(|i| self.model.entries.get(i))
+                .map(|e| e.name.clone())
+        });
+        if let Some(n) = extra_select {
+            names = vec![n];
+        }
+        let restore = Restore {
+            offset: self.vp.offset,
+            names,
+            focus,
+        };
+        let cur = self.model.path.clone();
+        self.navigate(cur, false);
+        self.restore = Some(restore);
+    }
+
+    /// Applies a pending [`Restore`] once the reloaded listing is complete.
+    pub(super) fn apply_restore(&mut self) {
+        let Some(r) = self.restore.take() else { return };
+        self.sel.reset(self.model.entries.len());
+        let find = |name: &str| {
+            self.model
+                .entries
+                .iter()
+                .position(|e| e.name.eq_ignore_ascii_case(name))
+        };
+        let hits: Vec<usize> = r.names.iter().filter_map(|n| find(n)).collect();
+        let focus = r.focus.as_deref().and_then(find);
+        for i in hits {
+            self.sel.toggle(i);
+        }
+        if let Some(f) = focus {
+            self.sel.focus = Some(f);
+            self.sel.anchor = Some(f);
+        }
+        self.vp.count = self.model.entries.len();
+        self.vp.jump_to(r.offset);
+        if let Some(f) = focus {
+            self.vp.ensure_visible(f);
+            self.vp.jump_to(self.vp.target);
+        }
+    }
+
+    /// Queues a copy-engine operation on a worker thread.
+    pub(super) fn run_op(&mut self, req: OpRequest) {
+        if req.sources.is_empty() {
+            return;
+        }
+        let tx: Sender<OpResult> = self.ops_tx.clone();
+        let hwnd = self.hwnd.0 as usize;
+        std::thread::spawn(move || {
+            // SAFETY: The copy engine requires an STA; this thread owns its COM lifetime.
+            let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            let owner = HWND(hwnd as *mut c_void);
+            // The receiver only disappears when the window is gone; nothing left to report to.
+            let _ = tx.send(ops::perform(&req, Some(owner), true));
+            if init.is_ok() {
+                // SAFETY: Balances the successful CoInitializeEx on this thread.
+                unsafe { CoUninitialize() };
+            }
+            // SAFETY: Posting (not sending) to our window from a worker thread.
+            let _ = unsafe { PostMessageW(Some(owner), WM_OPDONE, WPARAM(0), LPARAM(0)) };
+        });
+    }
+
+    /// Handles finished operations: shows failures in the status area and reloads.
+    pub(super) fn on_ops_done(&mut self) {
+        let mut any = false;
+        let mut message = None;
+        while let Ok(result) = self.ops_rx.try_recv() {
+            any = true;
+            message = match result {
+                Ok(OpOutcome::Done) => None,
+                Ok(OpOutcome::Aborted) => Some("Cancelled".to_owned()),
+                Err(e) => Some(e.to_string()),
+            };
+        }
+        if any {
+            // Reload clears the status message, so set the result afterwards.
+            self.reload(None);
+            self.flash = message;
+        }
+    }
+
+    pub(super) fn delete_selected(&mut self, permanent: bool) {
+        let kind = if permanent {
+            OpKind::Delete
+        } else {
+            OpKind::Recycle
+        };
+        let sources = self.selected_paths();
+        self.run_op(OpRequest {
+            kind,
+            sources,
+            dest: None,
+        });
+    }
+
+    pub(super) fn copy_selected(&mut self, cut: bool) {
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            return;
+        }
+        self.flash = match clipboard::set_files(self.hwnd, &paths, cut) {
+            Ok(()) => Some(format!(
+                "{} {} item(s)",
+                if cut { "Cut" } else { "Copied" },
+                paths.len()
+            )),
+            Err(e) => Some(e.to_string()),
+        };
+        self.dirty_chrome = true;
+    }
+
+    pub(super) fn copy_paths(&mut self) {
+        let text = self.selected_paths().join("\r\n");
+        if text.is_empty() {
+            return;
+        }
+        self.flash = Some(match clipboard::set_text(self.hwnd, &text) {
+            Ok(()) => "Path copied".to_owned(),
+            Err(e) => e.to_string(),
+        });
+        self.dirty_chrome = true;
+    }
+
+    pub(super) fn paste(&mut self) {
+        let Some((sources, cut)) = clipboard::get_files(self.hwnd) else {
+            return;
+        };
+        let kind = if cut { OpKind::Move } else { OpKind::Copy };
+        let dest = Some(self.model.path.clone());
+        self.run_op(OpRequest {
+            kind,
+            sources,
+            dest,
+        });
+    }
+
+    pub(super) fn create_folder(&mut self) {
+        match ops::new_folder(&self.model.path) {
+            Ok(name) => self.reload(Some(name)),
+            Err(e) => {
+                self.flash = Some(e.to_string());
+                self.dirty_chrome = true;
+            }
+        }
+    }
+}
