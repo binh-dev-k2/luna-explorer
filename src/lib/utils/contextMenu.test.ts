@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import type { ShellMenuItem } from '../api';
 import { en } from '../i18n/en';
 import type { ContextMenuState } from '../stores/fileActions.svelte';
-import { buildContextMenuGroups } from './contextMenu';
+import { buildContextMenuGroups, partitionShellItems } from './contextMenu';
 
 const t = (k: keyof typeof en) => en[k];
 
@@ -107,5 +108,98 @@ describe('buildContextMenuGroups', () => {
     expect(multiIds).not.toContain('open');
     expect(multiIds).not.toContain('properties');
     expect(multiIds).toContain('moreOptions');
+  });
+});
+
+function shellItem(id: number, label: string, opts: { disabled?: boolean; separator?: boolean; children?: ShellMenuItem[] } = {}): ShellMenuItem {
+  return {
+    id,
+    label,
+    icon: null,
+    disabled: opts.disabled ?? false,
+    separator: opts.separator ?? false,
+    children: opts.children ?? [],
+  };
+}
+
+describe('partitionShellItems', () => {
+  it('promotes high-value tools in priority order without duplicating them in remaining', () => {
+    const raw: ShellMenuItem[] = [
+      shellItem(1, 'Edit'),
+      shellItem(2, 'Print'),
+      shellItem(3, 'Ask Copilot'),
+      shellItem(4, 'WinRAR', { children: [shellItem(41, 'Extract Here')] }),
+      shellItem(5, 'Edit in Notepad'),
+      shellItem(6, 'Edit with Notepad++'),
+      shellItem(7, 'Edit with IntelliJ IDEA'),
+      shellItem(8, 'Add to Favorites'),
+      shellItem(9, 'Share with Zalo'),
+      shellItem(10, 'Open with', { children: [shellItem(101, 'Notepad')] }),
+      shellItem(11, 'Share'),
+      shellItem(12, 'Restore previous versions'),
+      shellItem(13, 'Send to', { children: [shellItem(131, 'Desktop (create shortcut)')] }),
+      shellItem(14, 'Create shortcut'),
+    ];
+
+    const res = partitionShellItems(raw);
+    expect(res.promoted.map((i) => i.label)).toEqual([
+      'Open with',
+      'WinRAR',
+      'Edit with Notepad++',
+      'Edit with IntelliJ IDEA',
+      'Send to',
+    ]);
+    expect(res.remaining.map((i) => i.label)).toEqual([
+      'Edit',
+      'Print',
+      'Ask Copilot',
+      'Edit in Notepad',
+      'Add to Favorites',
+      'Share with Zalo',
+      'Share',
+      'Restore previous versions',
+      'Create shortcut',
+    ]);
+  });
+
+  it('promotes Notepad fallback, 7-Zip, VS Code, Git Bash, and Vietnamese labels when within cap', () => {
+    const raw: ShellMenuItem[] = [
+      shellItem(1, '7-Zip'),
+      shellItem(2, 'Open with Code'),
+      shellItem(3, 'Edit in Notepad'),
+      shellItem(4, 'Open Git Bash here'),
+      shellItem(5, 'Gửi tới'),
+      shellItem(6, 'Mở bằng'),
+    ];
+
+    const res = partitionShellItems(raw);
+    expect(res.promoted.map((i) => i.label)).toEqual([
+      'Mở bằng',
+      '7-Zip',
+      'Open with Code',
+      'Open Git Bash here',
+      'Gửi tới',
+    ]);
+    expect(res.remaining.map((i) => i.label)).toEqual(['Edit in Notepad']);
+  });
+
+  it('skips disabled candidates and cleans up adjacent/edge separators in remaining', () => {
+    const raw: ShellMenuItem[] = [
+      shellItem(0, '', { separator: true }),
+      shellItem(1, 'WinRAR'),
+      shellItem(0, '', { separator: true }),
+      shellItem(0, '', { separator: true }),
+      shellItem(2, 'Share'),
+      shellItem(3, 'Edit with Notepad++', { disabled: true }),
+      shellItem(4, 'Send to'),
+      shellItem(0, '', { separator: true }),
+    ];
+
+    const res = partitionShellItems(raw);
+    expect(res.promoted.map((i) => i.label)).toEqual(['WinRAR', 'Send to']);
+    expect(res.remaining.map((i) => (i.separator ? '---' : i.label))).toEqual([
+      'Share',
+      'Edit with Notepad++',
+    ]);
   });
 });

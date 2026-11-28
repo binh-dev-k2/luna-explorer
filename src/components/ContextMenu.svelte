@@ -24,6 +24,7 @@
   $effect(() => {
     const current = menu;
     const el = menuEl;
+    void shellItems.length;
     if (!el) return;
     if (!current) {
       addonsRef?.close();

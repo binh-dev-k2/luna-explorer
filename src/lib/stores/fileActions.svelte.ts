@@ -349,6 +349,7 @@ export function createFileActions({ explorer, selection, sizes, fileOps, runOp }
         copyPathTarget,
         propertiesTarget,
       };
+      shellMenu.ensureLoaded(dir, names);
     },
     requestShellAddons() {
       if (!contextMenu) return;

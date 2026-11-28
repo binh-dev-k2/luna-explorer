@@ -1,3 +1,4 @@
+import type { ShellMenuItem } from '../api';
 import type { TranslationKey } from '../i18n/vi';
 import type { ContextMenuActionId, ContextMenuState } from '../stores/fileActions.svelte';
 
@@ -98,4 +99,63 @@ export function handleMenuArrowNav(
   else return false;
   ev.preventDefault();
   return true;
+}
+
+export interface PartitionedShellMenu {
+  promoted: ShellMenuItem[];
+  remaining: ShellMenuItem[];
+}
+
+const PROMOTED_RULES: readonly { priority: number; pattern: RegExp }[] = [
+  { priority: 1, pattern: /^(open with|mở bằng)(\.{3}|…)?$/i },
+  { priority: 2, pattern: /\b(winrar|7-zip|nanazip|bandizip|peazip)\b|^(extract\b|compress to|giải nén|nén thành)/i },
+  {
+    priority: 3,
+    pattern:
+      /\bnotepad\+\+(?!\w)|\b(intellij|webstorm|pycharm|rider|goland|clion|phpstorm|android studio|visual studio|vs\s?code|open with code|cursor|antigravity|sublime|git bash|git gui|tortoisegit|tortoisesvn)\b/i,
+  },
+  { priority: 4, pattern: /^(send to|gửi tới|gửi đến)\b/i },
+  { priority: 5, pattern: /\bnotepad\b/i },
+];
+
+function promotedShellPriority(label: string): number | null {
+  for (const rule of PROMOTED_RULES) {
+    if (rule.pattern.test(label)) return rule.priority;
+  }
+  return null;
+}
+
+function stripSeparators(items: ShellMenuItem[]): ShellMenuItem[] {
+  const out: ShellMenuItem[] = [];
+  for (const item of items) {
+    if (item.separator && (out.length === 0 || out[out.length - 1].separator)) continue;
+    out.push(item);
+  }
+  while (out.length > 0 && out[out.length - 1].separator) out.pop();
+  return out;
+}
+
+/** Splits top-level shell extensions into high-value main-menu actions and overflow items without duplicates. */
+export function partitionShellItems(items: readonly ShellMenuItem[], maxPromoted = 5): PartitionedShellMenu {
+  if (maxPromoted <= 0 || items.length === 0) {
+    return { promoted: [], remaining: stripSeparators([...items]) };
+  }
+  const candidates: { item: ShellMenuItem; index: number; priority: number }[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (item.separator || item.disabled) continue;
+    const priority = promotedShellPriority(item.label);
+    if (priority !== null) candidates.push({ item, index: i, priority });
+  }
+  candidates.sort((a, b) => a.priority - b.priority || a.index - b.index);
+  const chosen = candidates.slice(0, maxPromoted);
+  const chosenIndices = new Set(chosen.map((c) => c.index));
+  const remainingRaw: ShellMenuItem[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    if (!chosenIndices.has(i)) remainingRaw.push(items[i]);
+  }
+  return {
+    promoted: chosen.map((c) => c.item),
+    remaining: stripSeparators(remainingRaw),
+  };
 }
