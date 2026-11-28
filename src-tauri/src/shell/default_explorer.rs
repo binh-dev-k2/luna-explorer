@@ -1,12 +1,13 @@
 use crate::error::AppError;
-use crate::shell::default_explorer_clsid::{
-    inspect_win_e_handler, write_win_e_handler, WIN_E_REG_TARGET,
-};
+use crate::shell::default_explorer_clsid::{write_win_e_handler, WIN_E_REG_TARGET};
 use crate::shell::default_explorer_reg::{
     backup_target_if_needed, command_subkey_for, create_key_write_hkcu, read_string_value_hkcu,
     remove_verb_tree, restore_target_from_backup, shell_subkey, write_reg_sz, RegTarget,
 };
-use serde::Serialize;
+use crate::shell::default_explorer_status::build_status_under;
+pub use crate::shell::default_explorer_status::{
+    DefaultExplorerPolicy, DefaultExplorerState, DefaultExplorerStatus,
+};
 use std::path::Path;
 use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
 
@@ -27,17 +28,6 @@ const LUNA_EXE_NAME: &str = "luna-explorer.exe";
 
 fn all_targets() -> [RegTarget<'static>; 3] {
     [DIR_TARGET, DRV_TARGET, WIN_E_REG_TARGET]
-}
-
-/// Current HKCU registration state reported to the UI settings panel.
-#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct DefaultExplorerStatus {
-    pub enabled: bool,
-    pub debug_blocked: bool,
-    pub stale_path_detected: bool,
-    pub registered_command: Option<String>,
-    pub current_exe: String,
 }
 
 /// Formats the Windows Explorer shell open command line for `exe_path`.
@@ -98,36 +88,12 @@ pub fn get_status_under(
     exe_path: &Path,
     is_debug: bool,
 ) -> DefaultExplorerStatus {
-    let expected = format_open_command(exe_path);
-    let dir_cmd =
-        read_string_value_hkcu(&command_subkey_for(classes_base, "Directory", "open"), None);
-    let drv_cmd = read_string_value_hkcu(&command_subkey_for(classes_base, "Drive", "open"), None);
-    let dir_shell = read_string_value_hkcu(&shell_subkey(classes_base, "Directory"), None);
-    let drv_shell = read_string_value_hkcu(&shell_subkey(classes_base, "Drive"), None);
-    let (clsid_ok, clsid_luna, clsid_cmd) = inspect_win_e_handler(classes_base, exe_path);
-    let matches_current = |c: &Option<String>| {
-        c.as_deref()
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case(&expected))
-    };
-    let is_open_verb = |s: &Option<String>| {
-        s.as_deref()
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case("open"))
-    };
-    let enabled = matches_current(&dir_cmd)
-        && matches_current(&drv_cmd)
-        && is_open_verb(&dir_shell)
-        && is_open_verb(&drv_shell)
-        && clsid_ok;
-    let has_luna = dir_cmd.as_deref().is_some_and(is_luna_command)
-        || drv_cmd.as_deref().is_some_and(is_luna_command)
-        || clsid_luna;
-    DefaultExplorerStatus {
-        enabled,
-        debug_blocked: is_debug,
-        stale_path_detected: !enabled && has_luna,
-        registered_command: dir_cmd.or(drv_cmd).or(clsid_cmd),
-        current_exe: exe_path.to_string_lossy().into_owned(),
-    }
+    build_status_under(
+        classes_base,
+        exe_path,
+        is_debug,
+        DefaultExplorerPolicy::UserChoice,
+    )
 }
 
 /// Returns `true` only when Directory, Drive, and the Win+E Home CLSID all point to `exe_path`.

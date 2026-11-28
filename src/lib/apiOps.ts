@@ -5,6 +5,36 @@ import type { ThemeMode } from './stores/theme.svelte';
 
 export type FileOpPhase = 'preparing' | 'running' | 'done' | 'cancelled';
 
+export type DefaultExplorerPolicy = 'userChoice' | 'forceEnabled' | 'forceDisabled';
+
+export type DefaultExplorerState =
+  | 'enabled'
+  | 'disabled'
+  | 'hijacked'
+  | 'stalePath'
+  | 'policyDisabled'
+  | 'policyEnabled';
+
+export interface DefaultExplorerStatus {
+  enabled: boolean;
+  debugBlocked: boolean;
+  stalePathDetected: boolean;
+  registeredCommand: string | null;
+  currentExe: string;
+  state: DefaultExplorerState;
+  policy: DefaultExplorerPolicy;
+}
+
+/** Checks HKCU Directory, Drive & Win+E CLSID registration state plus active policy. */
+export async function getDefaultExplorerStatus(): Promise<DefaultExplorerStatus> {
+  return invoke<DefaultExplorerStatus>('get_default_explorer_status');
+}
+
+/** Registers (release only) or reverts Luna Explorer by restoring backed-up HKCU values. */
+export async function setDefaultExplorer(enabled: boolean): Promise<DefaultExplorerStatus> {
+  return invoke<DefaultExplorerStatus>('set_default_explorer', { enabled });
+}
+
 export interface FileOpProgressEvent {
   opId: number;
   kind: FileOpKind;

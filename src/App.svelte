@@ -25,15 +25,14 @@
   import ConfirmDialog from './components/ConfirmDialog.svelte';
   import ContextMenu from './components/ContextMenu.svelte';
   import CreateItemDialog from './components/CreateItemDialog.svelte';
+  import DefaultExplorerBanner from './components/DefaultExplorerBanner.svelte';
   import FileGrid from './components/FileGrid.svelte';
   import FileList from './components/FileList.svelte';
   import Sidebar from './components/Sidebar.svelte';
   import TabBar from './components/TabBar.svelte';
   import TitleBar from './components/TitleBar.svelte';
 
-  const i18n = createI18nStore();
-  const theme = createThemeStore();
-  const explorer = createExplorerStore();
+  const i18n = createI18nStore(); const theme = createThemeStore(); const explorer = createExplorerStore();
   const settings = createSettingsStore();
   const tabManager = createTabManager(explorer, i18n.t('homeTab'));
   const sizes = createSizeStore(); const icons = createIconStore(); const thumbnails = createThumbnailStore();
@@ -130,6 +129,7 @@
     <main class="main-pane">
       <h1 class="visually-hidden">{i18n.t('appTitle')}</h1>
       {#if opError}<div class="op-error-banner" role="alert"><span>{opError}</span><button type="button" class="banner-close" aria-label={i18n.t('closeNotice')} onclick={() => (rawOpError = null)}>✕</button></div>{/if}
+      <DefaultExplorerBanner {settings} {i18n} />
       {#if !explorer.path}<DrivesHomeView {drives} loading={drivesLoading} error={drivesError} {i18n} onOpenDrive={(letter) => void explorer.navigate(`${letter}\\`)} onRetry={() => void loadDrives(false)} />
       {:else if settings.viewMode === 'details'}
         <FileList {...viewProps} sortKey={explorer.sortKey} sortDir={explorer.sortDir} {columns} {sizes} onSort={(k) => explorer.setSort(k, sizes.snapshot())} onOpenColumnPicker={() => addressBar?.toggleColumnPicker()} />

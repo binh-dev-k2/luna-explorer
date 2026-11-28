@@ -40,11 +40,11 @@ pub(crate) fn write_win_e_handler(classes_base: &str, exe_path: &Path) -> Result
     write_reg_sz(guard.0, Some("DelegateExecute"), "", &cmd_key)
 }
 
-/// Returns `(matches_current_exe, points_to_any_luna, raw_command)` for the Win+E CLSID key.
-pub(crate) fn inspect_win_e_handler(
+/// Returns `(matches_current_exe, points_to_any_luna, raw_command, delegate_execute)` for the Win+E CLSID key.
+pub(crate) fn inspect_win_e_details(
     classes_base: &str,
     exe_path: &Path,
-) -> (bool, bool, Option<String>) {
+) -> (bool, bool, Option<String>, Option<String>) {
     let cmd_key = command_subkey_for(classes_base, WIN_E_CLASS_SUBKEY, WIN_E_VERB);
     let cmd = read_string_value_hkcu(&cmd_key, None);
     let delegate = read_string_value_hkcu(&cmd_key, Some("DelegateExecute"));
@@ -54,7 +54,7 @@ pub(crate) fn inspect_win_e_handler(
         .is_some_and(|v| v.trim().eq_ignore_ascii_case(&expected))
         && delegate.as_deref() == Some("");
     let has_luna = cmd.as_deref().is_some_and(is_luna_command);
-    (matches_current, has_luna, cmd)
+    (matches_current, has_luna, cmd, delegate)
 }
 
 #[cfg(test)]

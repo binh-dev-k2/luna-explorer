@@ -1,5 +1,12 @@
-import { getSettings, setSettings, type AppSettings, type ViewMode } from '../api';
+import {
+  getSettings,
+  setSettings,
+  type AppSettings,
+  type DefaultExplorerPrompt,
+  type ViewMode,
+} from '../api';
 
+export const DEFAULT_EXPLORER_SNOOZE_MS = 7 * 24 * 60 * 60 * 1000;
 const VIEW_MODES: readonly ViewMode[] = ['details', 'grid96', 'grid192'];
 
 export interface SettingsTransport {
@@ -12,17 +19,30 @@ const defaultTransport: SettingsTransport = {
   save: setSettings,
 };
 
-/** Reactive store managing persisted visibility, view mode, and preview pane settings. */
+function parsePrompt(raw: unknown): DefaultExplorerPrompt {
+  return raw === 'snoozed' || raw === 'dismissed' ? raw : 'unasked';
+}
+
+/** Reactive store managing persisted visibility, view mode, preview pane, and default-explorer prompt settings. */
 export function createSettingsStore(transport: SettingsTransport = defaultTransport) {
   let showHidden = $state(true);
   let showExtensions = $state(true);
   let viewMode = $state<ViewMode>('details');
   let previewOpen = $state(false);
+  let defaultExplorerPrompt = $state<DefaultExplorerPrompt>('unasked');
+  let defaultExplorerSnoozeUntil = $state(0);
   let loaded = $state(false);
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
 
   function snapshot(): AppSettings {
-    return { showHidden, showExtensions, viewMode, previewOpen };
+    return {
+      showHidden,
+      showExtensions,
+      viewMode,
+      previewOpen,
+      defaultExplorerPrompt,
+      defaultExplorerSnoozeUntil,
+    };
   }
 
   function scheduleSave() {
@@ -39,6 +59,8 @@ export function createSettingsStore(transport: SettingsTransport = defaultTransp
     get showExtensions() { return showExtensions; },
     get viewMode() { return viewMode; },
     get previewOpen() { return previewOpen; },
+    get defaultExplorerPrompt() { return defaultExplorerPrompt; },
+    get defaultExplorerSnoozeUntil() { return defaultExplorerSnoozeUntil; },
     get loaded() { return loaded; },
     async load() {
       try {
@@ -47,6 +69,11 @@ export function createSettingsStore(transport: SettingsTransport = defaultTransp
         showExtensions = s.showExtensions;
         viewMode = s.viewMode;
         previewOpen = s.previewOpen;
+        defaultExplorerPrompt = parsePrompt(s.defaultExplorerPrompt);
+        defaultExplorerSnoozeUntil =
+          typeof s.defaultExplorerSnoozeUntil === 'number' && Number.isFinite(s.defaultExplorerSnoozeUntil)
+            ? s.defaultExplorerSnoozeUntil
+            : 0;
       } catch {
         // Keep defaults if settings read fails.
       } finally {
@@ -72,6 +99,16 @@ export function createSettingsStore(transport: SettingsTransport = defaultTransp
     },
     togglePreview() {
       previewOpen = !previewOpen;
+      scheduleSave();
+    },
+    snoozeDefaultExplorerPrompt(nowMs = Date.now()) {
+      defaultExplorerPrompt = 'snoozed';
+      defaultExplorerSnoozeUntil = nowMs + DEFAULT_EXPLORER_SNOOZE_MS;
+      scheduleSave();
+    },
+    dismissDefaultExplorerPrompt() {
+      defaultExplorerPrompt = 'dismissed';
+      defaultExplorerSnoozeUntil = 0;
       scheduleSave();
     },
     dispose() {

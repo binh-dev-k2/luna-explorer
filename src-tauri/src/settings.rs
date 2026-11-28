@@ -76,7 +76,7 @@ pub fn save_session(session: &AppSession) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::{load_session_from, load_settings_from, save_session_to, save_settings_to};
-    use crate::model::{AppSession, AppSettings, TabSnapshot, ViewMode};
+    use crate::model::{AppSession, AppSettings, DefaultExplorerPrompt, TabSnapshot, ViewMode};
     use std::fs;
     use tempfile::tempdir;
 
@@ -88,11 +88,26 @@ mod tests {
         fs::write(dir.path().join("settings.json"), "{invalid json").unwrap();
         assert_eq!(load_settings_from(dir.path()), AppSettings::default());
 
+        // Legacy settings JSON without default-explorer prompt fields falls back cleanly.
+        fs::write(
+            dir.path().join("settings.json"),
+            r#"{"showHidden":false,"viewMode":"grid96"}"#,
+        )
+        .unwrap();
+        let legacy = load_settings_from(dir.path());
+        assert_eq!(
+            legacy.default_explorer_prompt,
+            DefaultExplorerPrompt::Unasked
+        );
+        assert_eq!(legacy.default_explorer_snooze_until, 0);
+
         let custom = AppSettings {
             show_hidden: false,
             show_extensions: false,
             view_mode: ViewMode::Grid192,
             preview_open: true,
+            default_explorer_prompt: DefaultExplorerPrompt::Snoozed,
+            default_explorer_snooze_until: 1_800_000_000_000,
         };
         save_settings_to(dir.path(), &custom).expect("save settings");
         assert_eq!(load_settings_from(dir.path()), custom);

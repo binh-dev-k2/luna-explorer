@@ -1,69 +1,59 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import {
-    getDefaultExplorerStatus,
-    setDefaultExplorer,
-    type DefaultExplorerStatus,
-  } from '../lib/api';
+  import type { DefaultExplorerState } from '../lib/api';
   import type { createI18nStore } from '../lib/i18n/index.svelte';
+  import { defaultExplorerStore } from '../lib/stores/defaultExplorer.svelte';
 
   let { i18n }: { i18n: ReturnType<typeof createI18nStore> } = $props();
 
-  let status = $state<DefaultExplorerStatus | null>(null);
-  let loading = $state(true);
-  let busy = $state(false);
-  let rawError = $state<unknown>(null);
+  const status = $derived(defaultExplorerStore.status);
+  const state = $derived<DefaultExplorerState>(status?.state ?? 'disabled');
+  const policyLocked = $derived(state === 'policyDisabled' || state === 'policyEnabled');
+  const needsRepair = $derived(state === 'hijacked' || state === 'stalePath');
+  const debugBlocked = $derived(Boolean(status?.debugBlocked && state !== 'enabled' && !policyLocked));
+  const errorMessage = $derived(
+    defaultExplorerStore.rawError !== null ? i18n.tError(defaultExplorerStore.rawError) : null,
+  );
 
-  const errorMessage = $derived(rawError !== null ? i18n.tError(rawError) : null);
-  const enabled = $derived(status?.enabled ?? false);
-  const enableBlocked = $derived(Boolean(status?.debugBlocked && !enabled));
-
-  onMount(async () => {
-    try {
-      status = await getDefaultExplorerStatus();
-    } catch (err) {
-      rawError = err;
-    } finally {
-      loading = false;
-    }
-  });
-
-  async function toggleDefault() {
-    if (loading || busy || enableBlocked) return;
-    busy = true;
-    rawError = null;
-    try {
-      status = await setDefaultExplorer(!enabled);
-    } catch (err) {
-      rawError = err;
-    } finally {
-      busy = false;
+  function stateLabel(current: DefaultExplorerState): string {
+    switch (current) {
+      case 'enabled': return i18n.t('defaultExplorerStateEnabled');
+      case 'hijacked': return i18n.t('defaultExplorerStateHijacked');
+      case 'stalePath': return i18n.t('defaultExplorerStateStalePath');
+      case 'policyDisabled':
+      case 'policyEnabled': return i18n.t('defaultExplorerStatePolicyLocked');
+      default: return i18n.t('defaultExplorerStateDisabled');
     }
   }
+
+  onMount(() => {
+    void defaultExplorerStore.refresh();
+  });
 </script>
 
 <div class="def-exp">
   <div class="def-exp-title">{i18n.t('windowsSection')}</div>
-  {#if loading}
+  {#if defaultExplorerStore.loading && !status}
     <p class="def-exp-note">{i18n.t('defaultExplorerLoading')}</p>
   {:else}
-    {#if enabled}
-      <p class="def-exp-active">{i18n.t('defaultExplorerActive')}</p>
-    {:else if status?.stalePathDetected}
-      <p class="def-exp-warn">{i18n.t('defaultExplorerStale')}</p>
+    <p class="def-exp-state" class:active={state === 'enabled'} class:warn={needsRepair} class:locked={policyLocked}>
+      {stateLabel(state)}
+    </p>
+    {#if !policyLocked}
+      <button
+        type="button"
+        class="def-exp-btn"
+        class:revert={state === 'enabled'}
+        disabled={defaultExplorerStore.busy || debugBlocked}
+        onclick={() => void defaultExplorerStore.apply(state !== 'enabled')}
+      >
+        {state === 'enabled' ? i18n.t('defaultExplorerRevert') : needsRepair ? i18n.t('defaultExplorerRepair') : i18n.t('defaultExplorerEnable')}
+      </button>
     {/if}
-    <button
-      type="button"
-      class="def-exp-btn"
-      class:revert={enabled}
-      disabled={busy || enableBlocked}
-      onclick={toggleDefault}
-    >
-      {enabled ? i18n.t('defaultExplorerRevert') : i18n.t('defaultExplorerEnable')}
-    </button>
-    {#if enableBlocked}
+    {#if debugBlocked}
       <p class="def-exp-warn">{i18n.t('defaultExplorerDebugBlocked')}</p>
     {/if}
+    <p class="def-exp-note">{i18n.t('defaultExplorerExceptionsNote')}</p>
     <p class="def-exp-note">{i18n.t('defaultExplorerNote')}</p>
   {/if}
   {#if errorMessage}
@@ -72,12 +62,12 @@
 </div>
 
 <style>
-  .def-exp { display: flex; flex-direction: column; gap: 6px; max-inline-size: 230px; }
-  .def-exp-title {
-    padding: 2px 6px 0; font-size: 10.5px; font-weight: 600;
-    letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted);
-  }
-  .def-exp-active { margin: 0 6px; font-size: 11.5px; font-weight: 600; color: var(--accent-strong); }
+  .def-exp { display: flex; flex-direction: column; gap: 6px; max-inline-size: 240px; }
+  .def-exp-title { padding: 2px 6px 0; font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); }
+  .def-exp-state { margin: 0 6px; font-size: 11.5px; font-weight: 600; color: var(--text-muted); }
+  .def-exp-state.active { color: var(--accent-strong); }
+  .def-exp-state.warn { color: var(--danger); }
+  .def-exp-state.locked { color: var(--text-secondary); }
   .def-exp-warn { margin: 0 6px; font-size: 11px; color: var(--text-secondary); }
   .def-exp-btn {
     width: 100%; min-block-size: 28px; padding: 4px 8px; border: 1px solid var(--border-subtle);

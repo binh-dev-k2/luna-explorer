@@ -268,12 +268,15 @@ export async function closeShellMenu(sessionId: number): Promise<void> {
 }
 
 export type ViewMode = 'details' | 'grid96' | 'grid192';
+export type DefaultExplorerPrompt = 'unasked' | 'snoozed' | 'dismissed';
 
 export interface AppSettings {
   showHidden: boolean;
   showExtensions: boolean;
   viewMode: ViewMode;
   previewOpen: boolean;
+  defaultExplorerPrompt?: DefaultExplorerPrompt;
+  defaultExplorerSnoozeUntil?: number;
 }
 
 export interface TabSnapshot {
@@ -347,23 +350,13 @@ export async function searchFiles(
   });
 }
 
-export interface DefaultExplorerStatus {
-  enabled: boolean;
-  debugBlocked: boolean;
-  stalePathDetected: boolean;
-  registeredCommand: string | null;
-  currentExe: string;
-}
-
-/** Checks HKCU Directory & Drive default-explorer registration status. */
-export async function getDefaultExplorerStatus(): Promise<DefaultExplorerStatus> {
-  return invoke<DefaultExplorerStatus>('get_default_explorer_status');
-}
-
-/** Registers (release only) or reverts Luna Explorer by restoring backed-up HKCU values. */
-export async function setDefaultExplorer(enabled: boolean): Promise<DefaultExplorerStatus> {
-  return invoke<DefaultExplorerStatus>('set_default_explorer', { enabled });
-}
+export {
+  getDefaultExplorerStatus,
+  setDefaultExplorer,
+  type DefaultExplorerPolicy,
+  type DefaultExplorerState,
+  type DefaultExplorerStatus,
+} from './apiOps';
 
 /** Takes the optional folder path passed on cold launch, clearing it once consumed. */
 export async function takeInitialOpenPath(): Promise<string | null> {

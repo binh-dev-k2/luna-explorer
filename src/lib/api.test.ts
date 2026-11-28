@@ -63,8 +63,15 @@ describe('parseAppError and extractErrorMessage', () => {
       stalePathDetected: false,
       registeredCommand: null,
       currentExe: 'C:\\Apps\\luna-explorer.exe',
+      state: 'disabled' as const,
+      policy: 'userChoice' as const,
     };
-    const statusOn = { ...statusOff, enabled: true, registeredCommand: '"C:\\Apps\\luna-explorer.exe" "%1"' };
+    const statusOn = {
+      ...statusOff,
+      enabled: true,
+      state: 'enabled' as const,
+      registeredCommand: '"C:\\Apps\\luna-explorer.exe" "%1"',
+    };
     vi.mocked(invoke)
       .mockResolvedValueOnce(statusOff)
       .mockResolvedValueOnce(statusOn)

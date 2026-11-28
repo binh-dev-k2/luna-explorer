@@ -4,6 +4,7 @@ mod context_menu_win;
 pub mod default_explorer;
 pub mod default_explorer_clsid;
 mod default_explorer_reg;
+pub mod default_explorer_status;
 pub mod icon;
 pub mod launch_args;
 pub mod open;

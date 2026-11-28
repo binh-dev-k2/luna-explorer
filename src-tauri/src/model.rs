@@ -218,6 +218,16 @@ fn default_true() -> bool {
     true
 }
 
+/// Persisted first-run / banner prompt decision for default-explorer integration.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum DefaultExplorerPrompt {
+    #[default]
+    Unasked,
+    Snoozed,
+    Dismissed,
+}
+
 /// User-configurable Explorer view and visibility preferences persisted to `%APPDATA%/luna/settings.json`.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -230,6 +240,10 @@ pub struct AppSettings {
     pub view_mode: ViewMode,
     #[serde(default)]
     pub preview_open: bool,
+    #[serde(default)]
+    pub default_explorer_prompt: DefaultExplorerPrompt,
+    #[serde(default)]
+    pub default_explorer_snooze_until: i64,
 }
 
 impl Default for AppSettings {
@@ -239,6 +253,8 @@ impl Default for AppSettings {
             show_extensions: true,
             view_mode: ViewMode::Details,
             preview_open: false,
+            default_explorer_prompt: DefaultExplorerPrompt::Unasked,
+            default_explorer_snooze_until: 0,
         }
     }
 }
