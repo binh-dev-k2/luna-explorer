@@ -1,23 +1,13 @@
-# Node / Vite / Svelte / TypeScript
-node_modules/
-dist/
-dist-ssr/
-*.local
-*.tsbuildinfo
-.vite/
-coverage/
-logs/
-*.log
-npm-debug.log*
-yarn-debug.log*
-pnpm-debug.log*
-
-# Rust / Tauri
-target/
-src-tauri/target/
-src-tauri/gen/schemas/
+# Rust
+/target/
 **/*.rs.bk
 *.pdb
+
+# Release output (tools/make-release.ps1)
+/dist/
+
+# Logs and traces
+*.log
 
 # Environment
 .env

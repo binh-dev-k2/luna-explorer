@@ -5,7 +5,7 @@
 # Upload both files as assets of a GitHub release; the app reads
 # https://github.com/<owner>/<repo>/releases/latest/download/latest.json
 #
-# Usage: powershell -File tools\make-release.ps1 [-Repo owner/name]
+# Usage (from the repo root): powershell -File tools\make-release.ps1 [-Repo owner/name]
 param(
     [string]$Repo = "binh-dev-k2/luna-explorer"
 )
@@ -19,6 +19,9 @@ try {
     New-Item -ItemType Directory -Force $dist | Out-Null
     $exe = Join-Path $dist "luna.exe"
     Copy-Item "target\release\luna.exe" $exe -Force
+    # Sign before hashing (no-op unless LUNA_SIGN_* is configured; see tools\sign.ps1).
+    & (Join-Path $PSScriptRoot "sign.ps1") $exe
+    if ($LASTEXITCODE -ne 0) { throw "signing failed" }
     $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
     $manifest = [ordered]@{
         version = $version
