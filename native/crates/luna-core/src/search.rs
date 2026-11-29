@@ -79,9 +79,77 @@ where
     Ok(())
 }
 
+/// What a folder holds, counted recursively.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub bytes: u64,
+    pub files: u64,
+    pub folders: u64,
+}
+
+/// Adds up everything below `root` (junctions are not followed). `progress` gets the running
+/// total after each folder; the final total is returned. Unreadable subfolders are skipped.
+pub fn folder_size<F>(root: &str, cancel: &CancelToken, mut progress: F) -> Result<Tally, CoreError>
+where
+    F: FnMut(Tally),
+{
+    let mut queue: VecDeque<String> = VecDeque::from([root.to_owned()]);
+    let mut tally = Tally::default();
+    let mut first = true;
+    while let Some(dir) = queue.pop_front() {
+        if cancel.is_cancelled() {
+            return Ok(tally);
+        }
+        let mut listed = Vec::new();
+        match stream_dir(&dir, 1024, cancel, |batch, _| listed.extend(batch)) {
+            Err(e) if first => return Err(e),
+            Err(_) => continue,
+            Ok(()) => {}
+        }
+        first = false;
+        for e in listed {
+            if e.is_dir {
+                tally.folders += 1;
+                if e.attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+                    queue.push_back(crate::path::join(&dir, &e.name));
+                }
+            } else {
+                tally.files += 1;
+                tally.bytes += e.size;
+            }
+        }
+        progress(tally);
+    }
+    Ok(tally)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::search_tree;
+    use super::{folder_size, search_tree, Tally};
+
+    #[test]
+    fn folder_size_counts_everything_below() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("a").join("b")).unwrap();
+        std::fs::write(dir.path().join("x.bin"), [0u8; 100]).unwrap();
+        std::fs::write(dir.path().join("a").join("b").join("y.bin"), [0u8; 50]).unwrap();
+        let mut calls = 0;
+        let t = folder_size(
+            dir.path().to_str().unwrap(),
+            &CancelToken::default(),
+            |_| calls += 1,
+        )
+        .unwrap();
+        assert_eq!(
+            t,
+            Tally {
+                bytes: 150,
+                files: 2,
+                folders: 2
+            }
+        );
+        assert_eq!(calls, 3, "one report per folder");
+    }
     use crate::list::CancelToken;
 
     #[test]

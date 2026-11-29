@@ -74,10 +74,27 @@ fn draw_pixels(
     };
 }
 
-fn details(e: &FileEntry) -> Vec<(&'static str, String)> {
+fn details(e: &FileEntry, preview: &Preview) -> Vec<(&'static str, String)> {
     let mut rows = vec![("Type", format::type_label(e))];
     if !e.is_dir {
         rows.push(("Size", format::size(e)));
+    } else if let Preview::Folder {
+        bytes,
+        files,
+        folders,
+        done,
+    } = *preview
+    {
+        let size = format::bytes(bytes);
+        let size = if done {
+            size
+        } else {
+            format!("{size}\u{2026}")
+        };
+        rows.push(("Size", size));
+        rows.push(("Contains", crate::i18n::contains(files, folders)));
+    } else {
+        rows.push(("Size", crate::i18n::counting()));
     }
     rows.push(("Modified", format::filetime(e.modified)));
     rows
@@ -125,7 +142,7 @@ pub fn paint(p: &mut Painter, icons: &IconCache, info: &PaneInfo, w: f32, h: f32
                 pal.text,
             );
         }
-        Preview::None => {
+        Preview::None | Preview::Folder { .. } => {
             let icon = 96.0 * s;
             let x = (w - icon) / 2.0;
             let y = pad + (media_bottom - pad - icon) / 2.0;
@@ -153,7 +170,7 @@ pub fn paint(p: &mut Painter, icons: &IconCache, info: &PaneInfo, w: f32, h: f32
         pal.text,
     );
     y += 48.0 * s;
-    for (label, value) in details(e) {
+    for (label, value) in details(e, info.preview) {
         p.text(
             label,
             &fonts.header,
@@ -173,10 +190,11 @@ pub fn paint(p: &mut Painter, icons: &IconCache, info: &PaneInfo, w: f32, h: f32
 #[cfg(test)]
 mod tests {
     use super::details;
+    use luna_core::preview::Preview;
     use luna_core::FileEntry;
 
     #[test]
-    fn folder_details_skip_size() {
+    fn folder_details_show_the_counted_size() {
         let f = FileEntry {
             name: "a.txt".into(),
             is_dir: false,
@@ -185,10 +203,19 @@ mod tests {
             created: 0,
             attrs: 0,
         };
-        assert_eq!(details(&f).len(), 3);
+        assert_eq!(details(&f, &Preview::None).len(), 3);
         let d = FileEntry { is_dir: true, ..f };
-        let rows = details(&d);
-        assert_eq!(rows.len(), 2);
+        let rows = details(&d, &Preview::None);
         assert_eq!(rows[0].1, "File folder");
+        assert_eq!(rows[1], ("Size", "Calculating\u{2026}".to_owned()));
+        let counted = Preview::Folder {
+            bytes: 2048,
+            files: 3,
+            folders: 1,
+            done: true,
+        };
+        let rows = details(&d, &counted);
+        assert_eq!(rows[1], ("Size", "2.0 KB".to_owned()));
+        assert_eq!(rows[2], ("Contains", "3 files, 1 folder".to_owned()));
     }
 }

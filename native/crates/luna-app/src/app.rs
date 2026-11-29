@@ -14,6 +14,8 @@ mod col_ctl;
 mod dnd_ctl;
 #[path = "edit_ctl.rs"]
 mod edit_ctl;
+#[path = "extras_ctl.rs"]
+mod extras_ctl;
 #[path = "host_impl.rs"]
 mod host_impl;
 #[path = "input.rs"]
@@ -148,6 +150,8 @@ pub struct App {
     /// Path the pane currently describes.
     preview_for: Option<String>,
     preview_gen: u64,
+    /// Folder-size count in progress for the preview pane.
+    preview_cancel: Option<luna_core::CancelToken>,
     preview_tx: Sender<(u64, luna_core::preview::Preview)>,
     preview_rx: Receiver<(u64, luna_core::preview::Preview)>,
     /// Search box has keyboard focus.
@@ -231,6 +235,7 @@ impl App {
             preview: luna_core::preview::Preview::None,
             preview_for: None,
             preview_gen: 0,
+            preview_cancel: None,
             preview_tx,
             preview_rx,
             search_active: false,

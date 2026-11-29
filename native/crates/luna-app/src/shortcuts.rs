@@ -18,6 +18,7 @@ pub const GROUPS: [Group; 6] = [
             ("F5 / Ctrl+R", "Refresh"),
             ("F2", "Rename"),
             ("Mouse back / forward", "Back / Forward"),
+            ("Ctrl+`", "Open in Terminal"),
         ],
     ),
     (
@@ -42,6 +43,7 @@ pub const GROUPS: [Group; 6] = [
             ("Ctrl+Shift+N", "New folder"),
             ("Ctrl+Shift+C", "Copy path"),
             ("Shift+F10 / Menu", "Context menu"),
+            ("Alt+Enter", "Properties"),
         ],
     ),
     (

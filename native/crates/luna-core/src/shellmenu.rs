@@ -111,6 +111,14 @@ fn populate(menu: &IContextMenu, extended: bool) -> Result<Menu, CoreError> {
     Ok(hmenu)
 }
 
+/// Opens the shell's Properties dialog for `paths` (one or many; modeless).
+pub fn properties(owner: HWND, paths: &[String]) -> Result<(), CoreError> {
+    let data: windows::Win32::System::Com::IDataObject = ui_object(owner, paths)?;
+    // SAFETY: A live shell data object for existing items; the dialog runs on its own.
+    unsafe { windows::Win32::UI::Shell::SHMultiFileProperties(&data, 0) }
+        .map_err(|e| win(&e, "Properties"))
+}
+
 /// Number of top-level entries a menu produces (diagnostics/tests).
 pub fn item_count(menu: &IContextMenu) -> Result<i32, CoreError> {
     let hmenu = populate(menu, false)?;

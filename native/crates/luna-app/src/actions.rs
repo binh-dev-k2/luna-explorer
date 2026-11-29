@@ -238,7 +238,7 @@ impl App {
             Vec::new()
         };
         let dir = self.model.path.clone();
-        let extra = self.pin_menu_items(&names);
+        let extra = self.menu_extras(&names);
         let menu = if names.is_empty() {
             shellmenu::for_background(self.hwnd, &dir)
         } else {
@@ -255,7 +255,7 @@ impl App {
         match result {
             // Shell verbs (rename, delete, new, paste, …) may change the folder.
             Ok(shellmenu::Picked::Shell) => self.reload(None),
-            Ok(shellmenu::Picked::Extra(id)) => self.on_pin_menu(id, &names),
+            Ok(shellmenu::Picked::Extra(id)) => self.on_menu_extra(id, &names),
             Ok(shellmenu::Picked::Nothing) => {}
             Err(e) => {
                 self.flash = Some(e.to_string());

@@ -6,8 +6,7 @@ use crate::i18n::ts;
 use luna_core::popup::{popup, Item};
 use luna_core::settings::{self, Settings};
 
-/// Shell-menu item id for "Pin to sidebar" / "Unpin from sidebar".
-const PIN_CMD: u32 = 1;
+use super::extras_ctl::PIN_CMD;
 const UNPIN: u32 = 1;
 const MOVE_UP: u32 = 2;
 const MOVE_DOWN: u32 = 3;

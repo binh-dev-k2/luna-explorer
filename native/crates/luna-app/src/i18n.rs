@@ -100,6 +100,7 @@ fn exact(s: &str) -> Option<&'static str> {
         "Size" => "Kích thước",
         "Attributes" => "Thuộc tính",
         "Modified" => "Sửa đổi",
+        "Contains" => "Gồm",
         "File folder" => "Thư mục tệp",
         "File" => "Tệp",
         "Reset columns" => "Đặt lại cột",
@@ -164,6 +165,9 @@ fn exact(s: &str) -> Option<&'static str> {
         "New folder" => "Thư mục mới",
         "Copy path" => "Sao chép đường dẫn",
         "Context menu" => "Menu chuột phải",
+        "Properties" => "Thuộc tính",
+        "Open in Terminal" => "Mở trong Terminal",
+        "Copy name" => "Sao chép tên",
         "New tab" => "Tab mới",
         "Close tab" => "Đóng tab",
         "Reopen closed tab" => "Mở lại tab vừa đóng",
@@ -322,6 +326,27 @@ pub fn cant_find(q: &str) -> String {
     pick(
         format!("Can't find \u{201C}{q}\u{201D}"),
         format!("Không tìm thấy \u{201C}{q}\u{201D}"),
+    )
+}
+
+pub fn contains(files: u64, folders: u64) -> String {
+    let en = |n: u64, one: &str| {
+        if n == 1 {
+            format!("1 {one}")
+        } else {
+            format!("{n} {one}s")
+        }
+    };
+    pick(
+        format!("{}, {}", en(files, "file"), en(folders, "folder")),
+        format!("{files} tệp, {folders} thư mục"),
+    )
+}
+
+pub fn counting() -> String {
+    pick(
+        "Calculating\u{2026}".to_owned(),
+        "Đang tính\u{2026}".to_owned(),
     )
 }
 

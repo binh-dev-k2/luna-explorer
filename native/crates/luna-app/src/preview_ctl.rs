@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::preview_pane::{PaneInfo, DECODE_PX};
-use luna_core::preview::{kind_of, Kind, Preview};
+use luna_core::preview::Preview;
 use luna_core::FileEntry;
 
 impl App {
@@ -58,10 +58,14 @@ impl App {
         let (Some(e), Some(path)) = (target, path) else {
             return;
         };
-        let ext = e.ext();
-        if e.is_dir || kind_of(&ext) == Kind::Other {
+        if let Some(old) = self.preview_cancel.take() {
+            old.cancel();
+        }
+        if e.is_dir {
+            self.count_folder(path);
             return;
         }
+        let ext = e.ext();
         let (tx, gen, hwnd) = (
             self.preview_tx.clone(),
             self.preview_gen,
@@ -86,6 +90,52 @@ impl App {
                     LPARAM(0),
                 )
             };
+        });
+    }
+
+    /// Counts a folder's size in the background, reporting a few times a second.
+    fn count_folder(&mut self, path: String) {
+        let token = luna_core::CancelToken::default();
+        self.preview_cancel = Some(token.clone());
+        let (tx, gen, hwnd) = (
+            self.preview_tx.clone(),
+            self.preview_gen,
+            self.hwnd.0 as usize,
+        );
+        std::thread::spawn(move || {
+            let post = || {
+                // SAFETY: Posting to our window from a worker thread.
+                let _ = unsafe {
+                    PostMessageW(
+                        Some(HWND(hwnd as *mut c_void)),
+                        WM_PREVIEW,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
+                };
+            };
+            let folder = |t: luna_core::search::Tally, done| Preview::Folder {
+                bytes: t.bytes,
+                files: t.files,
+                folders: t.folders,
+                done,
+            };
+            let mut last = std::time::Instant::now();
+            let result = luna_core::search::folder_size(&path, &token, |t| {
+                if last.elapsed() >= Duration::from_millis(250) {
+                    last = std::time::Instant::now();
+                    // A closed receiver only means the window is gone.
+                    let _ = tx.send((gen, folder(t, false)));
+                    post();
+                }
+            });
+            if token.is_cancelled() {
+                return;
+            }
+            if let Ok(t) = result {
+                let _ = tx.send((gen, folder(t, true)));
+                post();
+            }
         });
     }
 

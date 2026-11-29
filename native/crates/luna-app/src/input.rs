@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// `VK_OEM_3`: the ` key (Ctrl+` opens a terminal, as in code editors).
+const VK_BACKTICK: u16 = 0xC0;
+
 impl App {
     pub(super) fn on_key(&mut self, vk: VIRTUAL_KEY, alt: bool) -> Result<bool> {
         // SAFETY: Reads the current keyboard state of this thread.
@@ -22,6 +25,9 @@ impl App {
         }
         if alt {
             let button = match vk {
+                VK_RETURN => {
+                    return self.show_properties().map(|()| true);
+                }
                 VK_LEFT => Button::Back,
                 VK_RIGHT => Button::Forward,
                 VK_UP => Button::Up,
@@ -56,6 +62,9 @@ impl App {
                 .toggle_preview()
                 .and_then(|()| self.render())
                 .map(|()| true);
+        }
+        if ctrl && vk.0 == VK_BACKTICK {
+            return self.terminal_here().map(|()| true);
         }
         if ctrl && vk == VK_OEM_5 {
             return self

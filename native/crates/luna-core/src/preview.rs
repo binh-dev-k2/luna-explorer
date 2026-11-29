@@ -39,6 +39,13 @@ pub enum Preview {
         pixels: Vec<u8>,
     },
     Text(String),
+    /// A folder's recursive size, while counting (`done == false`) and when finished.
+    Folder {
+        bytes: u64,
+        files: u64,
+        folders: u64,
+        done: bool,
+    },
     /// Nothing to show beyond file details.
     None,
 }
@@ -65,10 +72,24 @@ pub fn kind_of(ext: &str) -> Kind {
 /// Failures degrade to [`Preview::None`] (the pane then shows file details only).
 pub fn load(path: &str, ext: &str, max_px: u32) -> Preview {
     match kind_of(ext) {
-        Kind::Image => load_image(path, max_px).unwrap_or(Preview::None),
+        // Formats WIC can't read (HEIC without the codec, RAW…) still get the shell's image.
+        Kind::Image => load_image(path, max_px)
+            .or_else(|| shell_image(path, max_px))
+            .unwrap_or(Preview::None),
         Kind::Text => load_text(path).unwrap_or(Preview::None),
-        Kind::Other => Preview::None,
+        // Videos, PDFs, documents…: whatever the shell's thumbnail handler can draw.
+        Kind::Other => shell_image(path, max_px).unwrap_or(Preview::None),
     }
+}
+
+/// The shell's thumbnail (first frame, first page…) at up to `max_px`.
+fn shell_image(path: &str, max_px: u32) -> Option<Preview> {
+    let img = crate::thumbs::fetch(path, max_px, crate::thumbs::Want::Thumb)?;
+    Some(Preview::Image {
+        width: img.width,
+        height: img.height,
+        pixels: img.pixels,
+    })
 }
 
 fn load_text(path: &str) -> Option<Preview> {
