@@ -114,7 +114,7 @@ pub fn paint_rows(
                 continue;
             }
             p.text(
-                &e.name,
+                crate::display::shown_name(&e.name, e.is_dir),
                 &fonts.caption,
                 // Exactly two caption lines; the format trims the rest with an ellipsis.
                 px_rect(
@@ -137,7 +137,11 @@ fn thumbnail(
     st: &RowStyle,
     px: f32,
 ) -> Option<ID2D1Bitmap1> {
-    if e.is_dir || st.dir == crate::home::HOME || !has_thumbnail(&e.ext()) {
+    if e.is_dir
+        || st.dir == crate::home::HOME
+        || !crate::display::opts().thumbnails
+        || !has_thumbnail(&e.ext())
+    {
         return None;
     }
     let full = path::join(st.dir, &e.name);

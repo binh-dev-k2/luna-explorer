@@ -7,7 +7,7 @@ use luna_ui::Painter;
 pub type Group = (&'static str, &'static [(&'static str, &'static str)]);
 
 /// Every shortcut Luna supports, grouped for the help overlay.
-pub const GROUPS: [Group; 5] = [
+pub const GROUPS: [Group; 6] = [
     (
         "Navigation",
         &[
@@ -54,10 +54,15 @@ pub const GROUPS: [Group; 5] = [
             ("Ctrl+Shift+Tab", "Previous tab"),
             ("Ctrl+1\u{2026}9", "Go to tab"),
             ("Middle-click folder", "Open in new tab"),
+        ],
+    ),
+    (
+        "Split view",
+        &[
             ("Ctrl+\\", "Split view"),
-            ("F6 / Tab", "Switch pane (split)"),
-            ("F5 (split)", "Copy to other pane"),
-            ("Shift+F5 (split)", "Move to other pane"),
+            ("F6 / Tab", "Switch pane"),
+            ("F5", "Copy to other pane"),
+            ("Shift+F5", "Move to other pane"),
         ],
     ),
     (
@@ -72,13 +77,14 @@ pub const GROUPS: [Group; 5] = [
             ("Ctrl+Shift+2", "Grid view"),
             ("Ctrl+H", "Show hidden files"),
             ("Ctrl+N / drag tab out", "New window"),
+            ("Ctrl+,", "Settings"),
             ("F1", "Keyboard shortcuts"),
         ],
     ),
 ];
 
 /// Which groups go in each of the three columns.
-const COLUMNS: [&[usize]; 3] = [&[0, 1], &[2, 3], &[4]];
+const COLUMNS: [&[usize]; 3] = [&[0, 1], &[2, 3], &[5, 4]];
 const ROW_DIP: f32 = 27.0;
 
 /// Card rectangle centered in a `w` x `h` window.

@@ -130,7 +130,7 @@ impl App {
     }
 
     fn drop_destination(&mut self, x: f32, y: f32) -> Result<(Option<String>, Option<usize>)> {
-        if self.shortcuts_open {
+        if self.overlay_open() {
             return Ok((None, None));
         }
         if let Some(i) = self.sidebar_hit(x, y) {

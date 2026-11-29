@@ -3,6 +3,7 @@
 
 mod app;
 mod columns;
+mod display;
 mod grid;
 mod home;
 mod icons;
@@ -14,6 +15,7 @@ mod paint_rows;
 mod preview_pane;
 mod scene;
 mod selection;
+mod settings_panel;
 mod shortcuts;
 mod sidebar;
 mod tabstrip;
@@ -26,12 +28,14 @@ use windows::Win32::System::Ole::OleInitialize;
 fn main() {
     // SAFETY: Initializes OLE (COM STA plus drag and drop/clipboard) once on the UI thread.
     let _ = unsafe { OleInitialize(None) };
-    let start = start_folder(std::env::args().nth(1));
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let start = start_folder(args.iter().find(|a| !a.starts_with("--")).cloned());
+    let at = args.iter().find_map(|a| app::parse_at(a));
     let result = luna_ui::host::run(
         w!("LunaExplorerMain"),
         w!("Luna Explorer"),
         (1200.0, 780.0),
-        |hwnd, dpi| app::App::new(hwnd, dpi, start),
+        |hwnd, dpi| app::App::new(hwnd, dpi, start, at),
     );
     if let Err(e) = result {
         eprintln!("luna failed: {e}");

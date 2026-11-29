@@ -28,6 +28,8 @@ mod prefs_ctl;
 mod preview_ctl;
 #[path = "search.rs"]
 mod search;
+#[path = "settings_ctl.rs"]
+mod settings_ctl;
 #[path = "split.rs"]
 mod split;
 #[path = "tab_drag.rs"]
@@ -60,6 +62,7 @@ use luna_ui::host::{mouse_point, HostApp, WM_MOUSELEAVE};
 use luna_ui::palette;
 use luna_ui::theme::Fonts;
 use luna_ui::viewport::{thumb_geometry, Viewport};
+pub use tab_drag::parse_at;
 use view::row_style;
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
@@ -127,6 +130,8 @@ pub struct App {
     dirty_preview: bool,
     dirty_tabs: bool,
     shortcuts_open: bool,
+    settings_open: bool,
+    settings_hot: Option<crate::settings_panel::Choice>,
     /// Background pane state in split view.
     split_other: Option<tabs::TabState>,
     /// Draw the focus mark on the header (off while painting a pane going to the background).
@@ -159,6 +164,8 @@ pub struct App {
     drives: Vec<Drive>,
     side_items: Vec<sidebar::Item>,
     side_hover: Option<usize>,
+    /// Sidebar scroll offset in pixels.
+    side_scroll: f32,
     home_cards: Vec<home::Card>,
     home_sections: Vec<home::Section>,
     home_hover: Option<usize>,
@@ -170,7 +177,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(hwnd: HWND, dpi: u32, start: String) -> Result<Self> {
+    pub fn new(hwnd: HWND, dpi: u32, start: String, at: Option<(i32, i32)>) -> Result<Self> {
         let gpu = GpuDevice::new()?;
         let scene = Scene::new(&gpu, hwnd)?;
         let scale = dpi as f32 / 96.0;
@@ -208,6 +215,8 @@ impl App {
             dirty_preview: false,
             dirty_tabs: false,
             shortcuts_open: false,
+            settings_open: false,
+            settings_hot: None,
             split_other: None,
             header_focus: true,
             tabs: vec![None],
@@ -223,7 +232,7 @@ impl App {
             preview_tx,
             preview_rx,
             search_active: false,
-            view: crate::layout::View::Details,
+            view: crate::display::opts().view,
             status_hot: None,
             hot: paint::Hot::default(),
             header_hot: None,
@@ -234,6 +243,7 @@ impl App {
             drives: places::drives(),
             side_items: Vec::new(),
             side_hover: None,
+            side_scroll: 0.0,
             home_cards: Vec::new(),
             home_sections: Vec::new(),
             home_hover: None,
@@ -242,6 +252,8 @@ impl App {
             restore: None,
             flash: None,
         };
+        app.apply_theme();
+        tab_drag::place_window(hwnd, at, scale);
         app.register_drop_target();
         app.navigate(start, false);
         app.load_recent();

@@ -86,6 +86,36 @@ pub(super) fn resolve_typed(text: &str, cur: &str) -> Typed {
     Typed::NotFound(t.to_owned())
 }
 
+/// Most suggestions shown under the address bar.
+pub(super) const SUGGEST_MAX: usize = 8;
+
+/// Suggestions for typed `text`: remembered paths that start with it, then matching
+/// subfolders. Network paths only use history (listing a share could stall the UI).
+pub(super) fn suggestions(text: &str, history: &[String]) -> Vec<String> {
+    let t = text.trim().trim_matches('"');
+    let lower = t.to_lowercase();
+    let mut out: Vec<String> = history
+        .iter()
+        .filter(|h| h.to_lowercase().starts_with(&lower) && !h.eq_ignore_ascii_case(t))
+        .cloned()
+        .collect();
+    let expanded = expand_env(t);
+    if let Some(cut) = expanded
+        .rfind(['\\', '/'])
+        .filter(|_| !expanded.starts_with("\\\\"))
+    {
+        let (dir, prefix) = (&expanded[..=cut], &expanded[cut + 1..]);
+        for name in subfolders_starting(dir, prefix) {
+            let full = format!("{dir}{name}");
+            if !out.iter().any(|o| o.eq_ignore_ascii_case(&full)) {
+                out.push(full);
+            }
+        }
+    }
+    out.truncate(SUGGEST_MAX);
+    out
+}
+
 /// Subfolders of `dir` whose names start with `prefix` (case-insensitive), sorted.
 fn subfolders_starting(dir: &str, prefix: &str) -> Vec<String> {
     let lower = prefix.to_lowercase();
@@ -108,8 +138,12 @@ impl App {
         match resolve_typed(text, &self.model.path) {
             Typed::Empty => {}
             Typed::Home => self.navigate(HOME.to_owned(), true),
-            Typed::Folder(p) => self.navigate(p, true),
+            Typed::Folder(p) => {
+                self.remember_typed(&p);
+                self.navigate(p, true);
+            }
             Typed::File { dir, name } => {
+                self.remember_typed(&dir);
                 self.navigate(dir, true);
                 self.restore = Some(Restore {
                     offset: 0.0,
@@ -221,6 +255,34 @@ mod tests {
         assert_eq!(tidy("C:"), r"C:\");
         assert_eq!(tidy(r"D:\a\b\"), r"D:\a\b");
         assert_eq!(tidy("D:/a/b"), r"D:\a\b");
+    }
+
+    #[test]
+    fn suggests_history_then_subfolders() {
+        let dir = tempfile::tempdir().unwrap();
+        for d in ["Music", "movies"] {
+            std::fs::create_dir(dir.path().join(d)).unwrap();
+        }
+        let root = dir.path().to_string_lossy().into_owned();
+        let hist = vec![format!("{root}\\Mail"), r"C:\Other".to_owned()];
+        let got = super::suggestions(&format!("{root}\\m"), &hist);
+        assert_eq!(
+            got,
+            vec![
+                format!("{root}\\Mail"),
+                format!("{root}\\movies"),
+                format!("{root}\\Music")
+            ]
+        );
+        assert_eq!(
+            super::suggestions("", &hist),
+            hist,
+            "empty text lists history"
+        );
+        assert!(
+            super::suggestions(r"\\server\sh", &[]).is_empty(),
+            "no share listing"
+        );
     }
 
     #[test]

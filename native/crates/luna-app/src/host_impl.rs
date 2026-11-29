@@ -89,11 +89,17 @@ impl HostApp for App {
                 };
                 // SAFETY: Converting a local point for our own window.
                 let _ = unsafe { ScreenToClient(self.hwnd, &raw mut pt) };
+                let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
                 if pt.x < self.scene.sidebar_w as i32 {
+                    let step = f32::from(delta) / 120.0 * WHEEL_ROWS * 32.0 * self.scene.scale;
+                    self.side_scroll -= step;
+                    self.rebuild_sidebar();
+                    self.side_hover = None;
+                    self.paint_sidebar()?;
+                    self.render()?;
                     return Ok(true);
                 }
                 self.focus_pane_at(pt.x as f32, pt.y as f32)?;
-                let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
                 self.start_animation();
                 self.vp
                     .scroll_by(-f32::from(delta) / 120.0 * WHEEL_ROWS * self.vp.row_h);
@@ -101,8 +107,10 @@ impl HostApp for App {
             WM_KEYDOWN => return self.on_key(VIRTUAL_KEY(wparam.0 as u16), false),
             WM_SYSKEYDOWN => return self.on_key(VIRTUAL_KEY(wparam.0 as u16), true),
             WM_CHAR => return self.on_char(char::from_u32(wparam.0 as u32).unwrap_or('\0')),
+            WM_MOUSEMOVE if self.settings_open => self.settings_hover(x, y)?,
             WM_MOUSEMOVE => {
-                if !self.col_drag_to(x)? && !self.tab_drag_to(x, y)? {
+                self.suggest_hover(x, y)?;
+                if !self.field_drag(x)? && !self.col_drag_to(x)? && !self.tab_drag_to(x, y)? {
                     self.col_hover(x, y);
                     self.on_mouse_move(x, y)?;
                 }
@@ -128,7 +136,7 @@ impl HostApp for App {
             dnd_ctl::WM_DROPPED => self.on_dropped(true)?,
             WM_TIMER if wparam.0 == dnd_ctl::DROP_REFRESH_TIMER => self.on_dropped(false)?,
             WM_LBUTTONUP => {
-                if self.end_col_drag()? || self.end_tab_drag()? {
+                if self.end_field_drag() || self.end_col_drag()? || self.end_tab_drag()? {
                     return Ok(true);
                 }
                 self.release_row()?;

@@ -31,6 +31,11 @@ pub(super) struct EditState {
     pub after_rename: Option<String>,
     /// Start renaming this entry once the listing has it (New folder).
     pub rename_when_listed: Option<String>,
+    /// Mouse is selecting text inside the field.
+    pub dragging: bool,
+    /// Address-bar suggestions and the highlighted one.
+    pub suggest: Vec<String>,
+    pub pick: Option<usize>,
 }
 
 impl EditState {
@@ -48,6 +53,9 @@ impl EditState {
 
     /// Drops any edit without repainting (navigation repaints everything anyway).
     pub fn reset(&mut self) {
+        self.dragging = false;
+        self.suggest.clear();
+        self.pick = None;
         self.active = None;
         self.complete = None;
     }
@@ -96,6 +104,9 @@ impl App {
                 () => None,
             };
         }
+        if let Some(r) = self.suggest_key(vk) {
+            return Some(r);
+        }
         // Every other key is swallowed so file shortcuts never act while typing.
         let Some(key) = key_of(vk, ctrl) else {
             return Some(Ok(true));
@@ -117,6 +128,7 @@ impl App {
         let done = match result {
             FieldKey::Edited => {
                 self.edit.complete = None;
+                self.refresh_suggestions();
                 self.edit_changed()
             }
             FieldKey::Moved => self.edit_changed(),
@@ -135,22 +147,28 @@ impl App {
             field.insert(ch.encode_utf8(&mut [0; 4]));
         }
         self.edit.complete = None;
+        self.refresh_suggestions();
         self.edit_changed().map(|()| true)
     }
 
     /// A click while editing: inside the field it is swallowed (`true`); elsewhere rename
     /// commits and the address bar cancels, then the click proceeds.
-    pub(super) fn edit_click(&mut self, x: f32, y: f32) -> Result<bool> {
+    pub(super) fn edit_click(&mut self, x: f32, y: f32, double: bool) -> Result<bool> {
         let inside = match &self.edit.active {
             None => return Ok(false),
             Some((Target::Rename { index, .. }, _)) => {
                 self.hit(x, y) == Hit::List
                     && self.item_at(x, y - self.scene.list_top() as f32) == Some(*index)
             }
-            Some((Target::Address, _)) => matches!(self.hit(x, y), Hit::Address | Hit::Crumb(_)),
+            Some((Target::Address, _)) => {
+                if let Some(i) = self.suggest_at(x, y) {
+                    return self.pick_suggestion(i).map(|()| true);
+                }
+                matches!(self.hit(x, y), Hit::Address | Hit::Crumb(_))
+            }
         };
         if inside {
-            return Ok(true);
+            return self.field_press(x, double).map(|()| true);
         }
         match self.edit.active {
             Some((Target::Rename { .. }, _)) => self.commit_edit()?,
@@ -220,12 +238,18 @@ impl App {
             Some(i) => self.repaint_rows(&[i])?,
             None => self.dirty_toolbar = true,
         }
+        self.paint_suggestions()?;
         self.render()
     }
 
     /// Leaves editing without applying anything.
     pub(super) fn end_edit(&mut self) -> Result<()> {
         self.edit.complete = None;
+        if !self.edit.suggest.is_empty() {
+            self.edit.suggest.clear();
+            self.edit.pick = None;
+            self.paint_suggestions()?;
+        }
         match self.edit.active.take() {
             None => Ok(()),
             Some((Target::Rename { index, .. }, _)) => {
@@ -311,5 +335,9 @@ impl App {
     }
 }
 
+#[path = "edit_mouse.rs"]
+mod edit_mouse;
 #[path = "edit_path.rs"]
 mod edit_path;
+#[path = "suggest_ctl.rs"]
+mod suggest_ctl;

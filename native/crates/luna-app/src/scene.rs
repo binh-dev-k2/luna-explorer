@@ -53,6 +53,8 @@ pub struct Scene {
     preview: IDCompositionVisual2,
     tabs: IDCompositionVisual2,
     overlay: IDCompositionVisual2,
+    /// Address-bar suggestions, above everything else.
+    popup: IDCompositionVisual2,
     /// Preview pane requested (set by the app before `layout`).
     pub preview_open: bool,
     /// Preview pane width in pixels (0 when closed or too narrow).
@@ -108,7 +110,7 @@ impl Scene {
                 dc.CreateVisual()?,
                 dc.CreateVisual()?,
             ];
-            let [toolbar, sidebar, home, status, preview, tabs, overlay, _spare] = v;
+            let [toolbar, sidebar, home, status, preview, tabs, overlay, popup] = v;
             let (pane, other) = (pane::ListPane::new(dc)?, pane::ListPane::new(dc)?);
             other.hide()?;
             for child in [
@@ -127,6 +129,7 @@ impl Scene {
                 &other.notice,
                 &status,
                 &overlay,
+                &popup,
             ] {
                 // insertAbove = false with no reference puts each child on top of the
                 // previous ones, so this list is bottom-to-top z-order.
@@ -145,6 +148,7 @@ impl Scene {
                 preview,
                 tabs,
                 overlay,
+                popup,
                 preview_open: false,
                 preview_w: 0,
                 sidebar_w: 0,

@@ -88,6 +88,12 @@ impl App {
         self.columns_changed()
     }
 
+    /// Settings "Reset columns".
+    pub(super) fn reset_columns(&mut self) -> Result<()> {
+        set_cfg(ColCfg::default());
+        self.columns_changed()
+    }
+
     /// Saves the column setup and repaints both panes.
     fn columns_changed(&mut self) -> Result<()> {
         let now = cfg();

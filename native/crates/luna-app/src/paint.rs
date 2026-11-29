@@ -73,11 +73,11 @@ pub fn toolbar(p: &mut Painter, width: f32, height: f32, st: &ToolbarState) {
         );
     }
     let (ta, tb) = theme_button_x(width, s);
-    if st.hot.button == Some(Button::Theme) {
+    if st.hot.button == Some(Button::Settings) {
         hot_fill(p, px_rect(ta, top, tb, bottom), st.hot.pressed);
     }
     p.text(
-        Button::Theme.glyph(),
+        Button::Settings.glyph(),
         &fonts.icons,
         px_rect(ta, top, tb, bottom),
         palette().text,

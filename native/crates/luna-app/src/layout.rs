@@ -57,8 +57,8 @@ pub enum Button {
     Forward,
     Up,
     Refresh,
-    /// Cycles System / Light / Dark theme (right side of the toolbar).
-    Theme,
+    /// Opens the settings card (right side of the toolbar).
+    Settings,
     /// Opens the keyboard shortcut reference.
     Help,
 }
@@ -73,7 +73,7 @@ impl Button {
             Self::Forward => "\u{E72A}",
             Self::Up => "\u{E74A}",
             Self::Refresh => "\u{E72C}",
-            Self::Theme => "\u{E793}",
+            Self::Settings => "\u{E713}",
             Self::Help => "\u{E765}",
         }
     }
@@ -184,7 +184,7 @@ pub fn hit_test(x: f32, y: f32, width: f32, s: f32, crumbs: &[(f32, f32)]) -> Hi
         }
         let (ta, tb) = theme_button_x(width, s);
         if x >= ta && x < tb {
-            return Hit::Button(Button::Theme);
+            return Hit::Button(Button::Settings);
         }
         let (ha, hb) = help_button_x(width, s);
         if x >= ha && x < hb {

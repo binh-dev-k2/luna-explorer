@@ -129,7 +129,7 @@ pub fn rows(
                 crate::paint::field(p, r, view);
             }
             _ => p.text(
-                &e.name,
+                crate::display::shown_name(&e.name, e.is_dir),
                 &fonts.body,
                 px_rect(c.name.0, top, c.name.1, bottom),
                 name_color,

@@ -36,7 +36,6 @@ pub struct DirModel {
     pub state: LoadState,
     pub sort: SortKey,
     pub descending: bool,
-    pub show_hidden: bool,
     generation: u64,
     cancel: Option<CancelToken>,
     /// Background re-list in progress: results collect here and replace `all` when complete,
@@ -57,7 +56,6 @@ impl DirModel {
             state: LoadState::Ready,
             sort: SortKey::Name,
             descending: false,
-            show_hidden: false,
             generation: 0,
             cancel: None,
             staging: None,
@@ -167,7 +165,7 @@ impl DirModel {
         if let Some(staging) = self.staging.as_mut() {
             staging.extend(batch);
             if done {
-                let show_hidden = self.show_hidden;
+                let show_hidden = crate::display::opts().hidden;
                 let mut fresh = self.staging.take().unwrap_or_default();
                 fresh.retain(|e| show_hidden || !e.is_hidden());
                 self.all = fresh;
@@ -178,7 +176,7 @@ impl DirModel {
             return;
         }
         let first = self.all.is_empty();
-        let show_hidden = self.show_hidden;
+        let show_hidden = crate::display::opts().hidden;
         let start = self.all.len();
         self.all
             .extend(batch.into_iter().filter(|e| show_hidden || !e.is_hidden()));

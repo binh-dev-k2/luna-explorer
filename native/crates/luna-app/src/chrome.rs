@@ -23,8 +23,7 @@ impl App {
             self.paint_status()?;
             self.paint_preview()?;
             self.paint_tabs()?;
-            self.scene
-                .paint_shortcuts(&self.gpu, &self.fonts, self.shortcuts_open)?;
+            self.paint_overlay()?;
         } else {
             if self.dirty_toolbar {
                 self.paint_toolbar()?;
@@ -258,19 +257,14 @@ impl App {
             }
             Button::Refresh => self.navigate(cur, false),
             Button::Help => self.toggle_shortcuts(),
-            Button::Theme => {
-                palette::set_mode(palette::mode().next());
-                self.apply_theme();
-                self.flash = Some(palette::mode().label().to_owned());
-                // Errors only leave the background pane with old colours until its next paint.
-                let _ = self.render().and_then(|()| self.refresh_other_pane());
-            }
+            Button::Settings => self.toggle_settings(),
         }
     }
 
     /// F1 / toolbar help button.
     pub(super) fn toggle_shortcuts(&mut self) {
         self.shortcuts_open = !self.shortcuts_open;
+        self.settings_open = false;
         self.dirty_chrome = true;
     }
 }

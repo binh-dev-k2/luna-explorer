@@ -13,8 +13,11 @@ impl App {
         };
         if let Some(r) = self
             .edit_key(vk, ctrl, shift, alt)
-            .filter(|_| !self.shortcuts_open)
+            .filter(|_| !self.overlay_open())
         {
+            return r;
+        }
+        if let Some(r) = self.settings_key(vk, ctrl) {
             return r;
         }
         if alt {
@@ -92,10 +95,10 @@ impl App {
             VK_F5 => return self.act(|a| a.press(Button::Refresh)),
             _ if ctrl && vk.0 == u16::from(b'R') => return self.act(|a| a.press(Button::Refresh)),
             _ if ctrl && vk.0 == u16::from(b'H') => {
-                return self.act(|a| {
-                    a.model.show_hidden = !a.model.show_hidden;
-                    a.press(Button::Refresh);
-                })
+                let show = !crate::display::opts().hidden;
+                return self
+                    .apply_choice(crate::settings_panel::Choice::Hidden(show))
+                    .map(|()| true);
             }
             VK_DELETE => return self.act(|a| a.delete_selected(shift)),
             _ if ctrl && shift && vk.0 == u16::from(b'6') => {
@@ -182,12 +185,16 @@ impl App {
     }
 
     pub(super) fn rebuild_sidebar(&mut self) {
-        self.side_items = sidebar::build(
+        let items = sidebar::build(
             &self.places,
             &self.prefs.pins,
             &self.drives,
             self.scene.scale,
         );
+        let visible = self.scene.height.saturating_sub(self.scene.toolbar_h()) as f32;
+        let (items, scroll) = sidebar::scrolled(items, self.side_scroll, visible, self.scene.scale);
+        self.side_items = items;
+        self.side_scroll = scroll;
         let input = home::Input {
             places: &self.places,
             drives: &self.drives,
@@ -265,7 +272,10 @@ impl App {
     }
 
     pub(super) fn on_left_down(&mut self, x: f32, y: f32, double: bool, keys: usize) -> Result<()> {
-        if self.edit_click(x, y)? {
+        if self.settings_open {
+            return self.settings_click(x, y);
+        }
+        if self.edit_click(x, y, double)? {
             return Ok(());
         }
         if !self.shortcuts_open {

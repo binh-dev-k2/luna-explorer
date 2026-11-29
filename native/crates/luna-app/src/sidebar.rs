@@ -129,6 +129,22 @@ pub fn build(places: &[Place], pins: &[String], drives: &[Drive], s: f32) -> Vec
     items
 }
 
+/// Shifts items up by `scroll` (clamped so the last item stays reachable). Returns the items
+/// and the scroll actually applied.
+pub fn scrolled(items: Vec<Item>, scroll: f32, visible: f32, s: f32) -> (Vec<Item>, f32) {
+    let content = items.last().map_or(0.0, |it| it.bottom) + PAD_DIP * s;
+    let scroll = scroll.clamp(0.0, (content - visible).max(0.0));
+    let items = items
+        .into_iter()
+        .map(|it| Item {
+            top: it.top - scroll,
+            bottom: it.bottom - scroll,
+            ..it
+        })
+        .collect();
+    (items, scroll)
+}
+
 /// Clickable item at a y coordinate relative to the sidebar top.
 pub fn hit(items: &[Item], y: f32) -> Option<usize> {
     items
@@ -225,7 +241,7 @@ pub fn paint(p: &mut Painter, items: &[Item], w: f32, h: f32, current: &str, hov
 
 #[cfg(test)]
 mod tests {
-    use super::{build, hit, is_current, width_for, ItemKind};
+    use super::{build, hit, is_current, scrolled, width_for, ItemKind, PAD_DIP};
     use luna_core::places::{Drive, DriveKind, Place, PlaceKind};
 
     fn sample() -> (Vec<Place>, Vec<Drive>) {
@@ -251,6 +267,20 @@ mod tests {
             },
         ];
         (places, drives)
+    }
+
+    #[test]
+    fn scrolling_is_clamped_to_the_content() {
+        let (p, d) = sample();
+        let items = build(&p, &[], &d, 1.0);
+        let bottom = items.last().unwrap().bottom;
+        let (moved, s) = scrolled(items.clone(), 50.0, bottom - 100.0, 1.0);
+        assert_eq!(s, 50.0);
+        assert_eq!(moved[0].top, items[0].top - 50.0);
+        let (_, s) = scrolled(items.clone(), 9999.0, bottom - 100.0, 1.0);
+        assert!((s - (100.0 + PAD_DIP)).abs() < 0.01, "clamped");
+        let (_, s) = scrolled(items, 30.0, 5000.0, 1.0);
+        assert_eq!(s, 0.0, "fits: no scroll");
     }
 
     #[test]

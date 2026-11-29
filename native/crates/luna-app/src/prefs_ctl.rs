@@ -15,6 +15,8 @@ const NEW_TAB: u32 = 4;
 pub(super) struct Prefs {
     path: Option<std::path::PathBuf>,
     pub pins: Vec<String>,
+    /// Paths typed into the address bar, newest first.
+    pub typed: Vec<String>,
 }
 
 impl Prefs {
@@ -23,9 +25,11 @@ impl Prefs {
         let path = settings::default_path();
         let s = path.as_deref().map(Settings::load).unwrap_or_default();
         columns::set_cfg(ColCfg::load(&s));
+        super::settings_ctl::apply_loaded(crate::display::Display::load(&s));
         Self {
             path,
             pins: s.all("pin"),
+            typed: s.all("typed"),
         }
     }
 
@@ -37,10 +41,22 @@ impl Prefs {
         let mut s = Settings::load(&path);
         f(&mut s);
         self.pins = s.all("pin");
+        self.typed = s.all("typed");
         s.save(&path).map_err(|e| {
             windows::core::Error::new(windows::Win32::Foundation::E_FAIL, e.to_string())
         })
     }
+}
+
+/// Typed paths remembered for suggestions.
+const TYPED_MAX: usize = 15;
+
+/// `list` with `path` moved to the front (case-insensitive), capped.
+pub(super) fn remember(list: &[String], path: &str) -> Vec<String> {
+    std::iter::once(path.to_owned())
+        .chain(list.iter().filter(|p| !same(p, path)).cloned())
+        .take(TYPED_MAX)
+        .collect()
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -48,6 +64,14 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 impl App {
+    /// Remembers a folder reached by typing its path.
+    pub(super) fn remember_typed(&mut self, path: &str) {
+        let list = remember(&self.prefs.typed, path);
+        if let Err(e) = self.prefs.update(|s| s.set_all("typed", &list)) {
+            self.flash = Some(format!("Couldn't save settings: {}", e.message()));
+        }
+    }
+
     /// Folder a shell menu acts on: the single selected folder, or the open folder itself.
     fn pin_target(&self, names: &[String]) -> Option<String> {
         match names {

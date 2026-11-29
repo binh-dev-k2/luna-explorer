@@ -20,6 +20,8 @@ pub struct Fonts {
     pub body: IDWriteTextFormat,
     pub body_right: IDWriteTextFormat,
     pub header: IDWriteTextFormat,
+    /// Semi-bold, centred (buttons and chips).
+    pub header_center: IDWriteTextFormat,
     pub mono: IDWriteTextFormat,
     /// Segoe MDL2 Assets glyph font (present on Windows 10 and 11).
     pub icons: IDWriteTextFormat,
@@ -52,6 +54,12 @@ impl Fonts {
                 size * 0.92,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?,
+            header_center: make(
+                dwrite,
+                size * 0.92,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
             )?,
             mono: make_family(
                 dwrite,

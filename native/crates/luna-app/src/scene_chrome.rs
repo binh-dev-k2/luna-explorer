@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Paints an overlay or popup surface `(painter, width, height)`.
+pub type PaintFn<'a> = &'a dyn Fn(&mut Painter, f32, f32);
+
 impl Scene {
     // One call per toolbar repaint; grouping these into a struct would only move the list.
     #[allow(clippy::too_many_arguments)]
@@ -236,17 +239,48 @@ impl Scene {
         unsafe { self.tabs.SetContent(&surface) }
     }
 
-    /// Shows the keyboard shortcut overlay over the whole window, or hides it.
-    pub fn paint_shortcuts(&self, gpu: &GpuDevice, fonts: &Fonts, open: bool) -> Result<()> {
-        if !open {
+    /// Shows a popup at `(x, y)` sized `w` x `h` painted by `paint`, or hides it (`None`).
+    pub fn paint_popup(
+        &self,
+        gpu: &GpuDevice,
+        fonts: &Fonts,
+        at: Option<(f32, f32, u32, u32)>,
+        paint: &dyn Fn(&mut Painter, f32, f32),
+    ) -> Result<()> {
+        let Some((x, y, w, h)) = at else {
+            // SAFETY: Hiding our own visual off-screen.
+            return unsafe { self.popup.SetOffsetX2(-100_000.0) };
+        };
+        let surface = new_surface(gpu, w.max(1), h.max(1))?;
+        draw_surface(&surface, full(w, h), palette().transparent, |dc| {
+            let mut p = Painter::new(dc, fonts, self.scale)?;
+            paint(&mut p, w as f32, h as f32);
+            Ok(())
+        })?;
+        // SAFETY: Attaching and placing our own visual.
+        unsafe {
+            self.popup.SetContent(&surface)?;
+            self.popup.SetOffsetX2(x.round())?;
+            self.popup.SetOffsetY2(y.round())
+        }
+    }
+
+    /// Paints a full-window overlay (shortcuts, settings) with `paint`, or hides it (`None`).
+    pub fn paint_overlay(
+        &self,
+        gpu: &GpuDevice,
+        fonts: &Fonts,
+        paint: Option<PaintFn>,
+    ) -> Result<()> {
+        let Some(paint) = paint else {
             // SAFETY: Hiding our own visual off-screen.
             return unsafe { self.overlay.SetOffsetX2(-100_000.0) };
-        }
+        };
         let (w, h) = (self.width, self.height);
         let surface = new_surface(gpu, w, h)?;
         draw_surface(&surface, full(w, h), palette().transparent, |dc| {
             let mut p = Painter::new(dc, fonts, self.scale)?;
-            crate::shortcuts::paint(&mut p, w as f32, h as f32);
+            paint(&mut p, w as f32, h as f32);
             Ok(())
         })?;
         // SAFETY: Attaching and showing our own visual.
