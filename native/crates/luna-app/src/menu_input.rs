@@ -6,6 +6,7 @@ impl App {
     /// Right button down: Explorer keeps a multi-selection when the row is already selected,
     /// otherwise selects just that row (or clears on empty space).
     pub(super) fn on_right_down(&mut self, x: f32, y: f32) -> Result<()> {
+        self.dismiss_menu()?;
         self.focus_pane_at(x, y)?;
         if !matches!(self.hit(x, y), Hit::List) {
             return Ok(());
@@ -66,7 +67,10 @@ impl App {
             );
             (screen, row.is_some_and(|r| self.sel.contains(r)))
         };
-        self.context_menu(at, on_items, extended);
-        self.render().map(|()| true)
+        if extended {
+            self.context_menu(at, on_items, true);
+            return self.render().map(|()| true);
+        }
+        self.open_menu(at, on_items).map(|()| true)
     }
 }

@@ -19,6 +19,7 @@ pub const GROUPS: [Group; 6] = [
             ("F2", "Rename"),
             ("Mouse back / forward", "Back / Forward"),
             ("Ctrl+`", "Open in Terminal"),
+            ("Ctrl+K / Win+Alt+E", "Quick launcher"),
         ],
     ),
     (

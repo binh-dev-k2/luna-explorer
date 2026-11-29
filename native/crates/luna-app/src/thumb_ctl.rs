@@ -16,7 +16,9 @@ pub(super) struct Thumbs {
 impl Thumbs {
     pub fn new(hwnd: HWND) -> Self {
         let h = hwnd.0 as usize;
-        let (worker, rx) = ThumbWorker::start(move || {
+        // Thumbnail handlers run in a helper copy of this exe (falls back to in-process).
+        let helper = std::env::current_exe().ok();
+        let (worker, rx) = ThumbWorker::start(helper, move || {
             // SAFETY: Posting to our window from the worker; a destroyed window drops it.
             let _ = unsafe {
                 PostMessageW(

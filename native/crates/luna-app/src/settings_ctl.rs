@@ -10,7 +10,7 @@ const VK_COMMA: u16 = 0xBC;
 impl App {
     /// The shortcut reference or the settings card covers the window.
     pub(super) fn overlay_open(&self) -> bool {
-        self.shortcuts_open || self.settings_open
+        self.shortcuts_open || self.settings_open || self.launcher_open()
     }
 
     pub(super) fn toggle_settings(&mut self) {
@@ -76,6 +76,18 @@ impl App {
             Choice::Extensions(b) => d.extensions = b,
             Choice::Thumbnails(b) => d.thumbnails = b,
             Choice::Language(l) => d.lang = l,
+            Choice::DefaultFm(on) => {
+                self.set_default_fm(on);
+                return self.render();
+            }
+            Choice::Install => {
+                self.install_app();
+                return self.render();
+            }
+            Choice::Updates => {
+                self.update_clicked();
+                return self.render();
+            }
             Choice::ResetColumns => return self.reset_columns(),
             Choice::Close => return Ok(()),
         }
@@ -120,6 +132,16 @@ impl App {
 
     /// Draws whichever overlay is open (or hides it).
     pub(super) fn paint_overlay(&mut self) -> Result<()> {
+        if self.settings_open {
+            // System state can change outside Luna; read it each time the card paints.
+            let mut d = display::opts();
+            d.default_fm = super::system_ctl::default_fm_on();
+            d.installed = super::system_ctl::installed_here();
+            display::set(d);
+        }
+        if self.paint_launcher()? {
+            return Ok(());
+        }
         if self.settings_open {
             let (d, hot) = (display::opts(), self.settings_hot);
             let paint = move |p: &mut luna_ui::Painter, w: f32, h: f32| {

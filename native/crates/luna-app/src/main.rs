@@ -3,11 +3,13 @@
 
 mod app;
 mod columns;
+mod ctxmenu;
 mod display;
 mod grid;
 mod home;
 mod i18n;
 mod icons;
+mod launcher;
 mod layout;
 mod model;
 mod nav;
@@ -17,6 +19,7 @@ mod preview_pane;
 mod scene;
 mod selection;
 mod settings_panel;
+mod setup;
 mod shortcuts;
 mod sidebar;
 mod tabstrip;
@@ -27,8 +30,18 @@ use windows::core::w;
 use windows::Win32::System::Ole::OleInitialize;
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some(luna_core::thumb_proc::HELPER_ARG) {
+        luna_core::thumb_proc::serve();
+        return;
+    }
     // SAFETY: Initializes OLE (COM STA plus drag and drop/clipboard) once on the UI thread.
     let _ = unsafe { OleInitialize(None) };
+    if let Some(code) = setup::run(std::env::args().nth(1).as_deref()) {
+        std::process::exit(code);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        luna_core::update::cleanup(&exe);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let start = start_folder(args.iter().find(|a| !a.starts_with("--")).cloned());
     let at = args.iter().find_map(|a| app::parse_at(a));

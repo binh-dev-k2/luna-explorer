@@ -70,7 +70,7 @@ impl EditState {
     }
 }
 
-fn key_of(vk: VIRTUAL_KEY, ctrl: bool) -> Option<Key> {
+pub(super) fn key_of(vk: VIRTUAL_KEY, ctrl: bool) -> Option<Key> {
     let letter = |c: u8| ctrl && vk.0 == u16::from(c);
     Some(match vk {
         VK_LEFT => Key::Left,

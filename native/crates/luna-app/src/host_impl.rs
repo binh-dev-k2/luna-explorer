@@ -108,6 +108,9 @@ impl HostApp for App {
             WM_SYSKEYDOWN => return self.on_key(VIRTUAL_KEY(wparam.0 as u16), true),
             WM_CHAR => return self.on_char(char::from_u32(wparam.0 as u32).unwrap_or('\0')),
             WM_MOUSEMOVE if self.settings_open => self.settings_hover(x, y)?,
+            WM_MOUSEMOVE if self.menu_hover(x, y)? || self.launcher_hover(x, y)? => {}
+            launcher_ctl::WM_HOTKEY => self.on_hotkey()?,
+            system_ctl::WM_UPDATE => self.on_update()?,
             WM_MOUSEMOVE => {
                 self.suggest_hover(x, y)?;
                 if !self.drag_pin(x, y)?

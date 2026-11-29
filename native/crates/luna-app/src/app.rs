@@ -10,6 +10,8 @@ mod actions;
 mod chrome;
 #[path = "col_ctl.rs"]
 mod col_ctl;
+#[path = "ctxmenu_ctl.rs"]
+mod ctxmenu_ctl;
 #[path = "dnd_ctl.rs"]
 mod dnd_ctl;
 #[path = "edit_ctl.rs"]
@@ -20,6 +22,8 @@ mod extras_ctl;
 mod host_impl;
 #[path = "input.rs"]
 mod input;
+#[path = "launcher_ctl.rs"]
+mod launcher_ctl;
 #[path = "menu_input.rs"]
 mod menu_input;
 #[path = "pointer.rs"]
@@ -32,8 +36,12 @@ mod preview_ctl;
 mod search;
 #[path = "settings_ctl.rs"]
 mod settings_ctl;
+#[path = "sidebar_ctl.rs"]
+mod sidebar_ctl;
 #[path = "split.rs"]
 mod split;
+#[path = "system_ctl.rs"]
+mod system_ctl;
 #[path = "tab_drag.rs"]
 mod tab_drag;
 #[path = "tabs.rs"]
@@ -121,6 +129,15 @@ pub struct App {
     /// Column edge being dragged.
     col_drag: Option<crate::columns::Col>,
     tab_drag: Option<tab_drag::TabDrag>,
+    /// Luna's context menu while open.
+    menu: Option<ctxmenu_ctl::MenuState>,
+    launcher: Option<launcher_ctl::LauncherState>,
+    /// A found update waiting for the user to install it.
+    update_ready: Option<luna_core::update::Manifest>,
+    /// The running check was automatic: only report a found update.
+    update_quiet: bool,
+    update_tx: Sender<system_ctl::UpdateMsg>,
+    update_rx: Receiver<system_ctl::UpdateMsg>,
     last_tick: Option<Instant>,
     typed: String,
     typed_at: Instant,
@@ -191,6 +208,7 @@ impl App {
         let (ops_tx, ops_rx) = channel();
         let (recent_tx, recent_rx) = channel();
         let (preview_tx, preview_rx) = channel();
+        let (update_tx, update_rx) = channel();
         let mut app = Self {
             hwnd,
             gpu,
@@ -210,6 +228,12 @@ impl App {
             thumbs: thumb_ctl::Thumbs::new(hwnd),
             col_drag: None,
             tab_drag: None,
+            menu: None,
+            launcher: None,
+            update_ready: None,
+            update_quiet: false,
+            update_tx,
+            update_rx,
             last_tick: None,
             typed: String::new(),
             typed_at: Instant::now(),
@@ -263,6 +287,8 @@ impl App {
         app.apply_theme();
         tab_drag::place_window(hwnd, at, scale);
         app.register_drop_target();
+        launcher_ctl::register_hotkey(hwnd);
+        app.auto_check_updates();
         app.navigate(start, false);
         app.load_recent();
         Ok(app)

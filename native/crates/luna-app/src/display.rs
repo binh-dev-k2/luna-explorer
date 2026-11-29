@@ -16,6 +16,9 @@ pub struct Display {
     pub theme: Mode,
     pub view: View,
     pub lang: Lang,
+    /// Live system state (registry/disk), shown in Settings but not stored in the file.
+    pub default_fm: bool,
+    pub installed: bool,
 }
 
 impl Default for Display {
@@ -27,6 +30,8 @@ impl Default for Display {
             theme: Mode::System,
             view: View::Details,
             lang: Lang::English,
+            default_fm: false,
+            installed: false,
         }
     }
 }
@@ -68,6 +73,8 @@ impl Display {
                 Some("en") => Lang::English,
                 _ => i18n::system_lang(),
             },
+            default_fm: false,
+            installed: false,
         }
     }
 
@@ -130,6 +137,8 @@ mod tests {
             theme: Mode::Dark,
             view: View::Grid,
             lang: Lang::Vietnamese,
+            default_fm: false,
+            installed: false,
         };
         let mut s = Settings::default();
         d.store(&mut s);

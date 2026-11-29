@@ -17,6 +17,9 @@ pub enum Choice {
     Extensions(bool),
     Thumbnails(bool),
     Language(Lang),
+    DefaultFm(bool),
+    Install,
+    Updates,
     ResetColumns,
     Close,
 }
@@ -27,7 +30,7 @@ struct Row {
     options: &'static [(Choice, &'static str)],
 }
 
-const ROWS: [Row; 7] = [
+const ROWS: [Row; 9] = [
     Row {
         label: "Language",
         hint: "Menus, labels and messages",
@@ -78,6 +81,19 @@ const ROWS: [Row; 7] = [
         ],
     },
     Row {
+        label: "Default file manager",
+        hint: "Open folders and Win+E in Luna",
+        options: &[
+            (Choice::DefaultFm(false), "Off"),
+            (Choice::DefaultFm(true), "On"),
+        ],
+    },
+    Row {
+        label: "Installation",
+        hint: "Start menu, uninstall from Windows Settings",
+        options: &[(Choice::Install, "Install"), (Choice::Updates, "Updates")],
+    },
+    Row {
         label: "Columns",
         hint: "Right-click the column header to pick columns",
         options: &[(Choice::ResetColumns, "Reset")],
@@ -88,7 +104,7 @@ const ROWS: [Row; 7] = [
 type Rect = (f32, f32, f32, f32);
 
 const CARD_W_DIP: f32 = 600.0;
-const CARD_H_DIP: f32 = 526.0;
+const CARD_H_DIP: f32 = 638.0;
 const ROW_H_DIP: f32 = 56.0;
 const CHIP_W_DIP: f32 = 78.0;
 
@@ -108,6 +124,9 @@ fn selected(c: Choice, d: &Display) -> bool {
         Choice::Extensions(b) => d.extensions == b,
         Choice::Thumbnails(b) => d.thumbnails == b,
         Choice::Language(l) => d.lang == l,
+        Choice::DefaultFm(b) => d.default_fm == b,
+        Choice::Install => d.installed,
+        Choice::Updates => false,
         Choice::ResetColumns | Choice::Close => false,
     }
 }

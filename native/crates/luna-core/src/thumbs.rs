@@ -70,13 +70,23 @@ pub struct ThumbWorker {
 
 impl ThumbWorker {
     /// Starts the worker; `notify` runs on it after each result is queued on the receiver.
-    pub fn start(notify: impl Fn() + Send + 'static) -> (Self, Receiver<(String, Outcome)>) {
+    /// With `helper` (the path of `luna.exe`) images are made in a child process, so a
+    /// crashing thumbnail handler never takes the window down; without it, in-process.
+    pub fn start(
+        helper: Option<std::path::PathBuf>,
+        notify: impl Fn() + Send + 'static,
+    ) -> (Self, Receiver<(String, Outcome)>) {
         let (tx, rx) = channel();
         let (out_tx, out_rx) = channel();
         let thread = std::thread::spawn(move || {
             // SAFETY: This thread owns its STA for the shell's image factories.
             let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-            run(&rx, &out_tx, &notify);
+            let mut helper = helper.map(crate::thumb_proc::Helper::new);
+            let mut get = |r: &Request| match helper.as_mut() {
+                Some(h) => h.fetch(&r.path, r.px, r.want),
+                None => fetch(&r.path, r.px, r.want),
+            };
+            run(&rx, &out_tx, &notify, &mut get);
             if init.is_ok() {
                 // SAFETY: Balances the successful CoInitializeEx above.
                 unsafe { CoUninitialize() };
@@ -129,7 +139,12 @@ fn apply(queue: &mut VecDeque<Request>, cmd: Cmd) -> Vec<Request> {
     }
 }
 
-fn run(rx: &Receiver<Cmd>, out: &Sender<(String, Outcome)>, notify: &dyn Fn()) {
+fn run(
+    rx: &Receiver<Cmd>,
+    out: &Sender<(String, Outcome)>,
+    notify: &dyn Fn(),
+    get: &mut dyn FnMut(&Request) -> Option<Image>,
+) {
     let mut queue = VecDeque::new();
     loop {
         // Block only while idle; otherwise just pick up whatever arrived meanwhile.
@@ -155,7 +170,7 @@ fn run(rx: &Receiver<Cmd>, out: &Sender<(String, Outcome)>, notify: &dyn Fn()) {
             Err(RecvTimeoutError::Timeout) => {}
         }
         let Some(r) = queue.pop_front() else { continue };
-        let outcome = fetch(&r.path, r.px, r.want).map_or(Outcome::Missing, Outcome::Ready);
+        let outcome = get(&r).map_or(Outcome::Missing, Outcome::Ready);
         if out.send((r.key, outcome)).is_err() {
             return;
         }

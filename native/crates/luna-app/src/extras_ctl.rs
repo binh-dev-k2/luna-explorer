@@ -8,7 +8,7 @@ use luna_core::{clipboard, shellmenu};
 /// Context-menu item ids (below the shell's range).
 pub(super) const PIN_CMD: u32 = 1;
 const TERMINAL_CMD: u32 = 2;
-const COPY_NAME_CMD: u32 = 3;
+pub(super) const COPY_NAME_CMD: u32 = 3;
 
 /// `CREATE_NEW_CONSOLE`: a shell started from a GUI app gets its own window.
 const CREATE_NEW_CONSOLE: u32 = 0x10;
