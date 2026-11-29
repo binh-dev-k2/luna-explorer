@@ -84,7 +84,13 @@ impl App {
             &self.fonts,
             &cur,
             enabled,
-            (self.model.filter(), self.search_active),
+            (
+                self.model
+                    .searching
+                    .as_deref()
+                    .unwrap_or(self.model.filter()),
+                self.search_active,
+            ),
             self.hot,
             self.edit.address_view(),
         )
@@ -196,19 +202,24 @@ impl App {
     pub(super) fn status(&self) -> String {
         let n = self.model.entries.len();
         if self.is_home() {
-            return format!("{} drives", self.drives.len());
+            return crate::i18n::drives(self.drives.len());
+        }
+        if let Some(q) = &self.model.searching {
+            return match &self.model.state {
+                LoadState::Loading => crate::i18n::searching(q, n),
+                _ if n >= crate::model::SEARCH_MAX => crate::i18n::first_results(n),
+                _ if self.sel.count() > 0 => crate::i18n::selected(self.sel.count(), n),
+                _ => crate::i18n::results(n),
+            };
         }
         match &self.model.state {
-            LoadState::Loading => format!("Loading\u{2026} {n}"),
+            LoadState::Loading => crate::i18n::loading(n),
             LoadState::Ready if self.flash.is_some() => self.flash.clone().unwrap_or_default(),
             LoadState::Ready if !self.model.filter().is_empty() => {
-                format!("{n} of {} items match", self.model.total())
+                crate::i18n::matching(n, self.model.total())
             }
-            LoadState::Ready if self.sel.count() > 0 => {
-                format!("{} of {n} selected", self.sel.count())
-            }
-            LoadState::Ready if n == 1 => "1 item".to_owned(),
-            LoadState::Ready => format!("{n} items"),
+            LoadState::Ready if self.sel.count() > 0 => crate::i18n::selected(self.sel.count(), n),
+            LoadState::Ready => crate::i18n::items(n),
             LoadState::Failed(_) => String::new(),
         }
     }
@@ -219,16 +230,21 @@ impl App {
         }
         match &self.model.state {
             LoadState::Failed(msg) => Some(msg.clone()),
+            LoadState::Loading
+                if self.model.entries.is_empty() && self.model.searching.is_some() =>
+            {
+                Some("Searching\u{2026}".to_owned())
+            }
             LoadState::Loading if self.model.entries.is_empty() => {
                 Some("Loading\u{2026}".to_owned())
+            }
+            LoadState::Ready if self.model.entries.is_empty() && self.model.searching.is_some() => {
+                Some("Nothing found in this folder or its subfolders".to_owned())
             }
             LoadState::Ready
                 if self.model.entries.is_empty() && !self.model.filter().is_empty() =>
             {
-                Some(format!(
-                    "No items match \u{201C}{}\u{201D}",
-                    self.model.filter()
-                ))
+                Some(crate::i18n::no_match(self.model.filter()))
             }
             LoadState::Ready if self.model.entries.is_empty() => {
                 Some("This folder is empty".to_owned())

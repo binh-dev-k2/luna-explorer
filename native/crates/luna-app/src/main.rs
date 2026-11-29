@@ -6,6 +6,7 @@ mod columns;
 mod display;
 mod grid;
 mod home;
+mod i18n;
 mod icons;
 mod layout;
 mod model;

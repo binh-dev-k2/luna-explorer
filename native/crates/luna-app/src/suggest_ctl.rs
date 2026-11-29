@@ -144,7 +144,7 @@ impl App {
                     px_rect(8.0 * s, top, 32.0 * s, top + ROW_DIP * s),
                     pal.accent,
                 );
-                p.text(
+                p.text_raw(
                     item,
                     &fonts.body,
                     px_rect(38.0 * s, top, w - 12.0 * s, top + ROW_DIP * s),

@@ -113,7 +113,7 @@ pub fn paint_rows(
                 crate::paint::field(p, r, view);
                 continue;
             }
-            p.text(
+            p.text_raw(
                 crate::display::shown_name(&e.name, e.is_dir),
                 &fonts.caption,
                 // Exactly two caption lines; the format trims the rest with an ellipsis.

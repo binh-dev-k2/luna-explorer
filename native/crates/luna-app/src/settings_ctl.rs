@@ -75,6 +75,7 @@ impl App {
             Choice::Hidden(b) => d.hidden = b,
             Choice::Extensions(b) => d.extensions = b,
             Choice::Thumbnails(b) => d.thumbnails = b,
+            Choice::Language(l) => d.lang = l,
             Choice::ResetColumns => return self.reset_columns(),
             Choice::Close => return Ok(()),
         }
@@ -88,6 +89,10 @@ impl App {
         if d.theme != old.theme {
             palette::set_mode(d.theme);
             self.apply_theme();
+        }
+        if d.lang != old.lang {
+            crate::i18n::set_lang(d.lang);
+            self.rebuild_sidebar();
         }
         if d.view != old.view {
             self.set_view(d.view);
@@ -138,4 +143,5 @@ impl App {
 pub(super) fn apply_loaded(d: Display) {
     display::set(d);
     palette::set_mode(d.theme);
+    crate::i18n::set_lang(d.lang);
 }

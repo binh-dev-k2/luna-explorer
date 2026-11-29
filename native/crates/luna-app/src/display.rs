@@ -1,8 +1,9 @@
-//! Display preferences shared by every pane: hidden files, extensions, thumbnails, theme and
-//! the default view. Read during painting, so they live in a UI-thread cell like the palette.
+//! Display preferences shared by every pane: hidden files, extensions, thumbnails, theme,
+//! the default view and the UI language. Read during painting, so they live in a UI-thread cell like the palette.
 
 use std::cell::Cell;
 
+use crate::i18n::{self, Lang};
 use crate::layout::View;
 use luna_core::settings::Settings;
 use luna_ui::palette::Mode;
@@ -14,6 +15,7 @@ pub struct Display {
     pub thumbnails: bool,
     pub theme: Mode,
     pub view: View,
+    pub lang: Lang,
 }
 
 impl Default for Display {
@@ -24,6 +26,7 @@ impl Default for Display {
             thumbnails: true,
             theme: Mode::System,
             view: View::Details,
+            lang: Lang::English,
         }
     }
 }
@@ -60,6 +63,11 @@ impl Display {
                 Some("grid") => View::Grid,
                 _ => View::Details,
             },
+            lang: match s.get("language") {
+                Some("vi") => Lang::Vietnamese,
+                Some("en") => Lang::English,
+                _ => i18n::system_lang(),
+            },
         }
     }
 
@@ -78,6 +86,11 @@ impl Display {
             View::Grid => "grid",
         };
         s.set("view", view);
+        let lang = match self.lang {
+            Lang::English => "en",
+            Lang::Vietnamese => "vi",
+        };
+        s.set("language", lang);
     }
 }
 
@@ -116,11 +129,24 @@ mod tests {
             thumbnails: false,
             theme: Mode::Dark,
             view: View::Grid,
+            lang: Lang::Vietnamese,
         };
         let mut s = Settings::default();
         d.store(&mut s);
         assert_eq!(Display::load(&s), d);
-        assert_eq!(Display::load(&Settings::default()), Display::default());
+        let fresh = Display::load(&Settings::default());
+        assert_eq!(
+            fresh.lang,
+            i18n::system_lang(),
+            "language follows Windows by default"
+        );
+        assert_eq!(
+            Display {
+                lang: Lang::English,
+                ..fresh
+            },
+            Display::default()
+        );
     }
 
     #[test]

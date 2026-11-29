@@ -157,7 +157,7 @@ pub(super) fn search_box(p: &mut Painter, width: f32, top: f32, bottom: f32, sb:
             pal.text_disabled,
         );
     } else {
-        p.text(
+        p.text_raw(
             sb.query,
             &fonts.body,
             px_rect(tx, top, x1 - 8.0 * s, bottom),
@@ -233,7 +233,7 @@ pub fn field(p: &mut Painter, r: luna_render::RectF, view: &crate::textfield::Fi
         p.fill(px_rect(x + a, y0, x + b, y1), band);
     }
     // A very wide box so the format never trims the text being edited.
-    p.text(
+    p.text_raw(
         &view.text,
         &fonts.body,
         px_rect(x, r.top, x + 100_000.0, r.bottom),

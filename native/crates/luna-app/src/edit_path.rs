@@ -167,7 +167,7 @@ impl App {
                 };
             }
             Typed::NotFound(t) => {
-                self.flash = Some(format!("Can't find \u{201C}{t}\u{201D}"));
+                self.flash = Some(crate::i18n::cant_find(&t));
                 self.dirty_status = true;
             }
         }

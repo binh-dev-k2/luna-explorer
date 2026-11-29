@@ -71,6 +71,7 @@ pub const GROUPS: [Group; 6] = [
             ("Ctrl+F / Ctrl+E", "Search this folder"),
             ("Ctrl+L / Alt+D / F4", "Type a path"),
             ("Tab (address bar)", "Complete folder name"),
+            ("Enter (search box)", "Search subfolders"),
             ("Esc", "Clear search / close"),
             ("Space / Alt+P", "Preview pane"),
             ("Ctrl+Shift+6", "Details view"),

@@ -187,7 +187,7 @@ pub fn header(
     if summary.focused {
         p.fill(px_rect(0.0, 0.0, width, 2.0 * s), palette().accent);
     }
-    p.text(
+    p.text_raw(
         &summary.title,
         &fonts.title,
         px_rect(c.name.0 - 28.0 * s, 8.0 * s, width - 16.0 * s, 30.0 * s),

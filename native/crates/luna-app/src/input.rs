@@ -47,6 +47,10 @@ impl App {
             // While typing, file shortcuts (Delete, Ctrl+C, …) must not act on the selection.
             return self.search_key(vk, ctrl).unwrap_or(Ok(false));
         }
+        if vk == VK_ESCAPE && self.model.searching.is_some() {
+            // Esc in the result list also leaves the recursive search.
+            return self.end_deep_search().map(|()| true);
+        }
         if vk == VK_SPACE && !ctrl {
             return self
                 .toggle_preview()
@@ -295,6 +299,9 @@ impl App {
             self.dirty_toolbar = true;
         }
         let s = self.scene.scale;
+        if let Some(i) = self.sidebar_hit(x, y) {
+            self.press_pin(i);
+        }
         if let Some(path) = self
             .sidebar_hit(x, y)
             .and_then(|i| self.side_items[i].path.clone())

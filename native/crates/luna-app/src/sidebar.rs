@@ -145,6 +145,15 @@ pub fn scrolled(items: Vec<Item>, scroll: f32, visible: f32, s: f32) -> (Vec<Ite
     (items, scroll)
 }
 
+/// Where dropping folders pins them: the "Quick access" heading, or the empty space below
+/// the last item.
+pub fn is_pin_zone(items: &[Item], y: f32) -> bool {
+    match items.iter().find(|it| y >= it.top && y < it.bottom) {
+        Some(it) => it.kind == ItemKind::Section && it.label == "Quick access",
+        None => items.last().is_some_and(|it| y >= it.bottom),
+    }
+}
+
 /// Clickable item at a y coordinate relative to the sidebar top.
 pub fn hit(items: &[Item], y: f32) -> Option<usize> {
     items
@@ -209,12 +218,13 @@ pub fn paint(p: &mut Painter, items: &[Item], w: f32, h: f32, current: &str, hov
         let line_h = PLACE_DIP * s;
         let glyph_rect = px_rect(14.0 * s, it.top, 40.0 * s, it.top + line_h);
         p.text(glyph(&it.kind), &fonts.icons, glyph_rect, palette().accent);
-        p.text(
-            &it.label,
-            &fonts.body,
-            px_rect(44.0 * s, it.top, w - 12.0 * s, it.top + line_h),
-            palette().text,
-        );
+        let label_rect = px_rect(44.0 * s, it.top, w - 12.0 * s, it.top + line_h);
+        if it.kind == ItemKind::Pinned {
+            // A folder name, not a UI label.
+            p.text_raw(&it.label, &fonts.body, label_rect, palette().text);
+        } else {
+            p.text(&it.label, &fonts.body, label_rect, palette().text);
+        }
         if let Some(used) = it.usage {
             let (x0, x1) = (44.0 * s, w - 16.0 * s);
             let y = it.top + line_h - 4.0 * s;
@@ -267,6 +277,19 @@ mod tests {
             },
         ];
         (places, drives)
+    }
+
+    #[test]
+    fn pin_zone_is_the_heading_and_the_space_below() {
+        let (p, d) = sample();
+        let items = build(&p, &[], &d, 1.0);
+        let heading = &items[1];
+        assert!(super::is_pin_zone(&items, heading.top + 1.0));
+        assert!(!super::is_pin_zone(&items, items[2].top + 1.0), "a place");
+        assert!(super::is_pin_zone(
+            &items,
+            items.last().unwrap().bottom + 5.0
+        ));
     }
 
     #[test]

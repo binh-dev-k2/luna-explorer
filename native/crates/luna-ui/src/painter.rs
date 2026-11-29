@@ -10,6 +10,18 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, DWRITE_MEASURING_MODE_NATURAL};
 
+/// Maps a UI label to the current language (`None` = keep it).
+pub type Translator = fn(&str) -> Option<String>;
+
+thread_local! {
+    static TRANSLATE: std::cell::Cell<Option<Translator>> = const { std::cell::Cell::new(None) };
+}
+
+/// Sets the hook `Painter::text` runs labels through (`None` = no translation).
+pub fn set_translator(t: Option<Translator>) {
+    TRANSLATE.with(|c| c.set(t));
+}
+
 /// Reusable drawing state for one Direct2D update.
 pub struct Painter<'a> {
     pub dc: &'a ID2D1DeviceContext,
@@ -83,7 +95,22 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Draws a UI label, translated into the current language.
     pub fn text(&mut self, s: &str, format: &IDWriteTextFormat, rect: D2D_RECT_F, color: Color) {
+        match TRANSLATE.with(std::cell::Cell::get).and_then(|t| t(s)) {
+            Some(local) => self.text_raw(&local, format, rect, color),
+            None => self.text_raw(s, format, rect, color),
+        }
+    }
+
+    /// Draws text exactly as given (file names, paths and other user content).
+    pub fn text_raw(
+        &mut self,
+        s: &str,
+        format: &IDWriteTextFormat,
+        rect: D2D_RECT_F,
+        color: Color,
+    ) {
         if s.is_empty() || rect.right <= rect.left {
             return;
         }

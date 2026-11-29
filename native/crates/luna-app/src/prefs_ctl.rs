@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::columns::{self, ColCfg};
+use crate::i18n::ts;
 use luna_core::popup::{popup, Item};
 use luna_core::settings::{self, Settings};
 
@@ -95,7 +96,7 @@ impl App {
         } else {
             "Pin to sidebar"
         };
-        vec![(PIN_CMD, label)]
+        vec![(PIN_CMD, crate::i18n::ts(label))]
     }
 
     pub(super) fn on_pin_menu(&mut self, id: u32, names: &[String]) {
@@ -118,12 +119,96 @@ impl App {
         self.save_pins(pins);
     }
 
-    fn save_pins(&mut self, pins: Vec<String>) {
+    pub(super) fn save_pins(&mut self, pins: Vec<String>) {
         if let Err(e) = self.prefs.update(|s| s.set_all("pin", &pins)) {
             self.flash = Some(format!("Couldn't save settings: {}", e.message()));
         }
         self.rebuild_sidebar();
         self.dirty_chrome = true;
+    }
+
+    /// Sidebar point (window coordinates) where a drop pins folders.
+    pub(super) fn in_pin_zone(&self, x: f32, y: f32) -> bool {
+        let top = self.scene.toolbar_h() as f32;
+        x >= 0.0
+            && x < self.scene.sidebar_w as f32
+            && y >= top
+            && sidebar::is_pin_zone(&self.side_items, y - top)
+    }
+
+    /// `WM_PINDROP`: pin every dropped folder not pinned yet.
+    pub(super) fn on_pin_drop(&mut self) -> Result<()> {
+        let dropped: Vec<String> = self.drag.pin_drop.borrow_mut().drain(..).collect();
+        let mut pins = self.prefs.pins.clone();
+        let before = pins.len();
+        for p in dropped {
+            let is_dir = std::path::Path::new(&p).is_dir();
+            if is_dir && !pins.iter().any(|q| same(q, &p)) {
+                pins.push(p);
+            }
+        }
+        let added = pins.len() - before;
+        if added == 0 {
+            self.flash = Some("Only folders can be pinned".to_owned());
+            self.dirty_status = true;
+            return self.render();
+        }
+        self.save_pins(pins);
+        self.flash = Some(if added == 1 {
+            "Pinned to the sidebar".to_owned()
+        } else {
+            crate::i18n::pinned_n(added)
+        });
+        self.render()
+    }
+
+    /// Mouse down on a pinned sidebar folder: it may be dragged to a new position.
+    pub(super) fn press_pin(&mut self, item: usize) {
+        let pinned = self
+            .side_items
+            .get(item)
+            .is_some_and(|it| it.kind == sidebar::ItemKind::Pinned);
+        self.side_drag = pinned.then_some(item);
+    }
+
+    /// Mouse move while a pinned folder is pressed: moves it over the pin under the pointer.
+    pub(super) fn drag_pin(&mut self, x: f32, y: f32) -> Result<bool> {
+        let Some(from) = self.side_drag else {
+            return Ok(false);
+        };
+        // SAFETY: Reads this thread's mouse button state.
+        if unsafe {
+            GetKeyState(i32::from(
+                windows::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON.0,
+            ))
+        } >= 0
+        {
+            self.side_drag = None;
+            return Ok(false);
+        }
+        let Some(to) = self.sidebar_hit(x, y) else {
+            return Ok(true);
+        };
+        let is_pin = |i: usize| {
+            self.side_items
+                .get(i)
+                .is_some_and(|it| it.kind == sidebar::ItemKind::Pinned)
+        };
+        if to == from || !is_pin(to) {
+            return Ok(true);
+        }
+        let first = (0..self.side_items.len()).find(|&i| is_pin(i)).unwrap_or(0);
+        let (a, b) = (from - first, to - first);
+        let mut pins = self.prefs.pins.clone();
+        if a < pins.len() && b < pins.len() {
+            let moved = pins.remove(a);
+            pins.insert(b, moved);
+            self.save_pins(pins);
+            self.side_drag = Some(to);
+            self.side_hover = Some(to);
+            self.render()?;
+        }
+        Ok(true)
     }
 
     /// Right-click on a pinned sidebar folder: unpin, reorder, open in a new tab.
@@ -136,8 +221,8 @@ impl App {
                 self.hwnd,
                 at,
                 &[
-                    Item::action(NEW_TAB, "Open in new tab"),
-                    Item::action(PIN_CMD, "Pin to sidebar"),
+                    Item::action(NEW_TAB, ts("Open in new tab")),
+                    Item::action(PIN_CMD, ts("Pin to sidebar")),
                 ],
             );
             match id {
@@ -149,22 +234,22 @@ impl App {
         };
         let n = self.prefs.pins.len();
         let items = [
-            Item::action(NEW_TAB, "Open in new tab"),
+            Item::action(NEW_TAB, ts("Open in new tab")),
             Item::Separator,
             Item::Action {
                 id: MOVE_UP,
-                label: "Move up",
+                label: ts("Move up"),
                 checked: false,
                 enabled: pos > 0,
             },
             Item::Action {
                 id: MOVE_DOWN,
-                label: "Move down",
+                label: ts("Move down"),
                 checked: false,
                 enabled: pos + 1 < n,
             },
             Item::Separator,
-            Item::action(UNPIN, "Unpin from sidebar"),
+            Item::action(UNPIN, ts("Unpin from sidebar")),
         ];
         let mut pins = self.prefs.pins.clone();
         match popup(self.hwnd, at, &items) {

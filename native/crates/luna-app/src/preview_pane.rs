@@ -146,7 +146,7 @@ pub fn paint(p: &mut Painter, icons: &IconCache, info: &PaneInfo, w: f32, h: f32
         }
     }
     let mut y = media_bottom + 18.0 * s;
-    p.text(
+    p.text_raw(
         &e.name,
         &fonts.caption,
         px_rect(pad, y, w - pad, y + 40.0 * s),

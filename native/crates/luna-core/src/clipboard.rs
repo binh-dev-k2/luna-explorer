@@ -151,7 +151,7 @@ pub fn get_text(owner: HWND) -> Option<String> {
 }
 
 /// Paths of an `HDROP` block.
-fn read_hdrop(hdrop: HDROP) -> Vec<String> {
+pub(crate) fn read_hdrop(hdrop: HDROP) -> Vec<String> {
     // SAFETY: Querying a valid HDROP; buffers are sized from the reported lengths.
     unsafe {
         let count = DragQueryFileW(hdrop, u32::MAX, None);

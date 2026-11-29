@@ -3,10 +3,13 @@
 
 use std::sync::mpsc::{channel, Receiver, Sender};
 
+use luna_core::search::search_tree;
 use luna_core::sort::{sort_entries, SortKey};
 use luna_core::{stream_dir, CancelToken, CoreError, FileEntry};
 
 const BATCH: usize = 1024;
+/// Recursive search stops after this many matches.
+pub const SEARCH_MAX: usize = 5000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LoadState {
@@ -41,6 +44,8 @@ pub struct DirModel {
     /// Background re-list in progress: results collect here and replace `all` when complete,
     /// so the visible list never empties or flickers.
     staging: Option<Vec<FileEntry>>,
+    /// Query of a recursive search shown instead of the folder listing.
+    pub searching: Option<String>,
     tx: Sender<Event>,
     rx: Receiver<Event>,
 }
@@ -59,6 +64,7 @@ impl DirModel {
             generation: 0,
             cancel: None,
             staging: None,
+            searching: None,
             tx,
             rx,
         }
@@ -73,8 +79,49 @@ impl DirModel {
         self.entries.clear();
         self.all.clear();
         self.filter.clear();
+        self.searching = None;
         self.state = LoadState::Loading;
         self.spawn_listing(path, notify);
+    }
+
+    /// Replaces the listing with a recursive search below the current folder.
+    pub fn search<N>(&mut self, query: &str, notify: N)
+    where
+        N: Fn() + Send + 'static,
+    {
+        self.entries.clear();
+        self.all.clear();
+        self.staging = None;
+        self.filter.clear();
+        self.searching = Some(query.to_owned());
+        self.state = LoadState::Loading;
+        if let Some(old) = self.cancel.take() {
+            old.cancel();
+        }
+        self.generation += 1;
+        let token = CancelToken::default();
+        self.cancel = Some(token.clone());
+        let (tx, generation) = (self.tx.clone(), self.generation);
+        let (root, query) = (self.path.clone(), query.to_owned());
+        let hidden = crate::display::opts().hidden;
+        std::thread::spawn(move || {
+            let send = |payload| {
+                // A closed channel only means the window is gone.
+                let _ = tx.send(Event {
+                    generation,
+                    payload,
+                });
+                notify();
+            };
+            let result = search_tree(&root, &query, hidden, SEARCH_MAX, &token, |batch, done| {
+                send(Payload::Batch(batch, done))
+            });
+            if let Err(e) = result {
+                if !token.is_cancelled() {
+                    send(Payload::Error(e));
+                }
+            }
+        });
     }
 
     /// Re-lists the current folder in the background, keeping entries, filter and sort on
@@ -83,8 +130,8 @@ impl DirModel {
     where
         N: Fn() + Send + 'static,
     {
-        if self.state == LoadState::Loading {
-            // A full listing is already on its way and will include the change.
+        if self.state == LoadState::Loading || self.searching.is_some() {
+            // A full listing is on its way, or search results are shown (not a listing).
             return;
         }
         self.staging = Some(Vec::new());
@@ -136,6 +183,7 @@ impl DirModel {
         self.generation += 1;
         self.staging = None;
         self.path = home.to_owned();
+        self.searching = None;
         self.entries.clear();
         self.all.clear();
         self.filter.clear();

@@ -12,13 +12,38 @@ use crate::CoreError;
 use windows::core::{implement, Ref, Result as WinResult};
 use windows::Win32::Foundation::{HWND, POINT, POINTL};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
-use windows::Win32::System::Com::{CoCreateInstance, IDataObject, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Com::{
+    CoCreateInstance, IDataObject, CLSCTX_INPROC_SERVER, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL,
+};
 use windows::Win32::System::Ole::{
-    IDropTarget, IDropTarget_Impl, RegisterDragDrop, RevokeDragDrop, DROPEFFECT, DROPEFFECT_COPY,
-    DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE,
+    IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop, CF_HDROP,
+    DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
-use windows::Win32::UI::Shell::{CLSID_DragDropHelper, IDropTargetHelper, SHDoDragDrop};
+use windows::Win32::UI::Shell::{CLSID_DragDropHelper, IDropTargetHelper, SHDoDragDrop, HDROP};
+
+/// What a [`Resolver`] returns for "pin the dragged folders" instead of a folder path.
+pub const PIN_TARGET: &str = "\u{1}pin";
+
+/// File system paths carried by a data object (`CF_HDROP`), empty when it has none.
+fn paths_of(data: &IDataObject) -> Vec<String> {
+    let fmt = FORMATETC {
+        cfFormat: CF_HDROP.0,
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+    };
+    // SAFETY: Asking the source for an HDROP; the medium is released below.
+    let Ok(mut medium) = (unsafe { data.GetData(&raw const fmt) }) else {
+        return Vec::new();
+    };
+    // SAFETY: TYMED_HGLOBAL was requested, so the union holds an HGLOBAL with a DROPFILES block.
+    let paths = unsafe { crate::clipboard::read_hdrop(HDROP(medium.u.hGlobal.0)) };
+    // SAFETY: Releases the medium GetData handed us, once.
+    unsafe { ReleaseStgMedium(&raw mut medium) };
+    paths
+}
 
 /// Maps a client point to the folder a drop there goes into; `None` point = drag left/ended.
 pub type Resolver = Box<dyn Fn(Option<POINT>) -> Option<String>>;
@@ -71,6 +96,7 @@ pub fn register(
     hwnd: HWND,
     resolve: Resolver,
     dropped: Box<dyn Fn()>,
+    pinned: Box<dyn Fn(Vec<String>)>,
 ) -> Result<DropRegistration, CoreError> {
     // SAFETY: Creating the in-process shell drag-image helper; optional.
     let helper: Option<IDropTargetHelper> =
@@ -79,6 +105,7 @@ pub fn register(
         hwnd,
         resolve,
         dropped,
+        pinned,
         helper,
         state: RefCell::new(State::default()),
     }
@@ -96,6 +123,8 @@ struct State {
     data: Option<IDataObject>,
     /// Folder under the cursor and its shell drop target.
     current: Option<(String, IDropTarget)>,
+    /// Pointer is over the pin zone: a drop pins folders instead of moving files.
+    pin: bool,
 }
 
 #[implement(IDropTarget)]
@@ -103,6 +132,7 @@ struct Target {
     hwnd: HWND,
     resolve: Resolver,
     dropped: Box<dyn Fn()>,
+    pinned: Box<dyn Fn(Vec<String>)>,
     helper: Option<IDropTargetHelper>,
     state: RefCell<State>,
 }
@@ -135,6 +165,20 @@ impl Target {
         // SAFETY: OLE passes a valid in/out effect pointer.
         let allowed = unsafe { *effect };
         let dest = self.destination(pt);
+        let pin = dest.as_deref() == Some(PIN_TARGET);
+        self.state.borrow_mut().pin = pin;
+        if pin {
+            // Pinning only links: the source must never delete anything.
+            self.leave_current();
+            let out = if allowed & DROPEFFECT_LINK != DROPEFFECT_NONE {
+                DROPEFFECT_LINK
+            } else {
+                allowed & DROPEFFECT_COPY
+            };
+            // SAFETY: Writing the result back through OLE's pointer.
+            unsafe { *effect = out };
+            return;
+        }
         let same = {
             let st = self.state.borrow();
             match (&st.current, &dest) {
@@ -174,6 +218,7 @@ impl Target {
 
     fn reset(&self) {
         self.leave_current();
+        self.state.borrow_mut().pin = false;
         self.state.borrow_mut().data = None;
         (self.resolve)(None);
     }
@@ -237,6 +282,14 @@ impl IDropTarget_Impl for Target_Impl {
             let p = POINT { x: pt.x, y: pt.y };
             // SAFETY: Ends the drag image.
             let _ = unsafe { h.Drop(&data, &raw const p, probe) };
+        }
+        if self.state.borrow().pin {
+            let paths = paths_of(&data);
+            self.reset();
+            // SAFETY: Writing the result back through OLE's pointer.
+            unsafe { *pdweffect = DROPEFFECT_LINK };
+            (self.pinned)(paths);
+            return Ok(());
         }
         let current = self.state.borrow_mut().current.take();
         let mut out = DROPEFFECT_NONE;

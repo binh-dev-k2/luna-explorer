@@ -20,10 +20,44 @@ impl App {
         self.dirty_chrome = true;
     }
 
+    /// Enter in the search box: search every subfolder (results stream into the list).
+    pub(super) fn deep_search(&mut self, query: &str) -> Result<()> {
+        if self.is_home() {
+            return Ok(());
+        }
+        self.search_active = false;
+        self.model.search(query, self.listing_notify());
+        self.sel.reset(0);
+        self.hover = None;
+        self.edit.reset();
+        self.clear_thumb_queue();
+        self.vp.count = 0;
+        self.vp.jump_to(0.0);
+        self.dirty_list = true;
+        self.dirty_chrome = true;
+        self.render()
+    }
+
+    /// Esc after a recursive search: back to the folder listing.
+    pub(super) fn end_deep_search(&mut self) -> Result<()> {
+        let path = self.model.path.clone();
+        self.navigate(path, false);
+        self.render()
+    }
+
     /// Characters typed while the search box has focus.
     pub(super) fn search_char(&mut self, ch: char) -> Result<bool> {
         if ch.is_control() {
             return Ok(true);
+        }
+        if self.model.searching.is_some() {
+            // Typing again after a recursive search goes back to filtering this folder.
+            let q = self.model.searching.take().unwrap_or_default();
+            let path = self.model.path.clone();
+            self.navigate(path, false);
+            self.search_active = true;
+            self.apply_filter(&format!("{q}{ch}"));
+            return self.render().map(|()| true);
         }
         let mut q = self.model.filter().to_owned();
         q.push(ch);
@@ -45,6 +79,12 @@ impl App {
             VK_ESCAPE => {
                 q.clear();
                 self.search_active = false;
+                if self.model.searching.is_some() {
+                    return Some(self.end_deep_search().map(|()| true));
+                }
+            }
+            VK_RETURN if !q.trim().is_empty() && self.model.searching.is_none() => {
+                return Some(self.deep_search(q.trim()).map(|()| true));
             }
             VK_RETURN | VK_DOWN => {
                 self.search_active = false;

@@ -13,6 +13,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub(super) const WM_DROPQUERY: u32 = WM_APP + 5;
 /// Posted after a drag we started ended, or after a drop onto us was handed to the shell.
 pub(super) const WM_DROPPED: u32 = WM_APP + 6;
+/// Posted after folders were dropped on the sidebar's pin zone.
+pub(super) const WM_PINDROP: u32 = WM_APP + 9;
 /// Timer id for the second refresh after a drop (shell copies run asynchronously).
 pub(super) const DROP_REFRESH_TIMER: usize = 0x4C44;
 const DROP_REFRESH_MS: u32 = 900;
@@ -27,6 +29,8 @@ pub(super) struct DragState {
     /// Folder row highlighted as the drop destination.
     pub drop_row: Option<usize>,
     registration: Option<dnd::DropRegistration>,
+    /// Paths dropped on the pin zone, waiting for `WM_PINDROP`.
+    pub pin_drop: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
 }
 
 /// Question from the drop target: which folder is under `pt` (client pixels)?
@@ -53,7 +57,12 @@ impl App {
             q.dest
         });
         let dropped = Box::new(move || post(hwnd, WM_DROPPED));
-        match dnd::register(self.hwnd, resolve, dropped) {
+        let inbox = self.drag.pin_drop.clone();
+        let pinned = Box::new(move |paths: Vec<String>| {
+            inbox.borrow_mut().extend(paths);
+            post(hwnd, WM_PINDROP);
+        });
+        match dnd::register(self.hwnd, resolve, dropped, pinned) {
             Ok(r) => self.drag.registration = Some(r),
             Err(e) => self.flash = Some(format!("Drag and drop unavailable: {e}")),
         }
@@ -132,6 +141,9 @@ impl App {
     fn drop_destination(&mut self, x: f32, y: f32) -> Result<(Option<String>, Option<usize>)> {
         if self.overlay_open() {
             return Ok((None, None));
+        }
+        if self.in_pin_zone(x, y) {
+            return Ok((Some(dnd::PIN_TARGET.to_owned()), None));
         }
         if let Some(i) = self.sidebar_hit(x, y) {
             let p = self.side_items[i].path.clone().filter(|p| p != HOME);

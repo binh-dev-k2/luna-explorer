@@ -22,20 +22,7 @@ impl App {
                 bytes += e.size;
             }
         }
-        let plural = |n: usize, one: &str| {
-            if n == 1 {
-                format!("1 {one}")
-            } else {
-                format!("{n} {one}s")
-            }
-        };
-        let dot = " \u{2022} ";
-        let stats = format!(
-            "{}{dot}{}{dot}{}",
-            luna_core::format::bytes(bytes),
-            plural(files, "file"),
-            plural(folders, "folder")
-        );
+        let stats = crate::i18n::stats(&luna_core::format::bytes(bytes), files, folders);
         paint::Summary {
             title,
             stats,

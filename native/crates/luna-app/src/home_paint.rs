@@ -81,13 +81,13 @@ fn paint_card(p: &mut Painter, icons: &IconCache, c: &Card) {
             draw_icon(p, icons, c, x0 + 14.0 * s, (y0 + y1 - icon) / 2.0, icon);
             let w = x1 - x0;
             let name_end = x0 + w * 0.42;
-            p.text(
+            p.text_raw(
                 &c.label,
                 &fonts.body,
                 px_rect(x0 + 46.0 * s, y0, name_end, y1),
                 pal.text,
             );
-            p.text(
+            p.text_raw(
                 &c.detail,
                 &fonts.body,
                 px_rect(name_end + 12.0 * s, y0, x1 - 130.0 * s, y1),

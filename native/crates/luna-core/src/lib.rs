@@ -11,6 +11,7 @@ pub mod places;
 pub mod popup;
 pub mod preview;
 pub mod recent;
+pub mod search;
 pub mod settings;
 pub mod shellmenu;
 pub mod sort;

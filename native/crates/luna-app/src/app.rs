@@ -166,6 +166,8 @@ pub struct App {
     side_hover: Option<usize>,
     /// Sidebar scroll offset in pixels.
     side_scroll: f32,
+    /// Pinned sidebar folder being dragged to a new position.
+    side_drag: Option<usize>,
     home_cards: Vec<home::Card>,
     home_sections: Vec<home::Section>,
     home_hover: Option<usize>,
@@ -244,6 +246,7 @@ impl App {
             side_items: Vec::new(),
             side_hover: None,
             side_scroll: 0.0,
+            side_drag: None,
             home_cards: Vec::new(),
             home_sections: Vec::new(),
             home_hover: None,

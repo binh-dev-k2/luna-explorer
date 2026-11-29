@@ -2,6 +2,7 @@
 //! testing and painting share one layout.
 
 use crate::display::Display;
+use crate::i18n::Lang;
 use crate::layout::View;
 use luna_render::{px_rect, rgba};
 use luna_ui::palette::Mode;
@@ -15,6 +16,7 @@ pub enum Choice {
     Hidden(bool),
     Extensions(bool),
     Thumbnails(bool),
+    Language(Lang),
     ResetColumns,
     Close,
 }
@@ -25,7 +27,15 @@ struct Row {
     options: &'static [(Choice, &'static str)],
 }
 
-const ROWS: [Row; 6] = [
+const ROWS: [Row; 7] = [
+    Row {
+        label: "Language",
+        hint: "Menus, labels and messages",
+        options: &[
+            (Choice::Language(Lang::English), "English"),
+            (Choice::Language(Lang::Vietnamese), "Tiếng Việt"),
+        ],
+    },
     Row {
         label: "Theme",
         hint: "System follows the Windows setting",
@@ -78,7 +88,7 @@ const ROWS: [Row; 6] = [
 type Rect = (f32, f32, f32, f32);
 
 const CARD_W_DIP: f32 = 600.0;
-const CARD_H_DIP: f32 = 470.0;
+const CARD_H_DIP: f32 = 526.0;
 const ROW_H_DIP: f32 = 56.0;
 const CHIP_W_DIP: f32 = 78.0;
 
@@ -97,6 +107,7 @@ fn selected(c: Choice, d: &Display) -> bool {
         Choice::Hidden(b) => d.hidden == b,
         Choice::Extensions(b) => d.extensions == b,
         Choice::Thumbnails(b) => d.thumbnails == b,
+        Choice::Language(l) => d.lang == l,
         Choice::ResetColumns | Choice::Close => false,
     }
 }

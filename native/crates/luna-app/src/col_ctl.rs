@@ -67,17 +67,17 @@ impl App {
         let now = cfg();
         let mut items: Vec<Item> = vec![Item::Action {
             id: 99,
-            label: "Name",
+            label: crate::i18n::ts("Name"),
             checked: true,
             enabled: false,
         }];
         items.extend(
-            ALL.iter()
-                .enumerate()
-                .map(|(i, &c)| Item::check(i as u32 + 1, c.title(), now.is_shown(c))),
+            ALL.iter().enumerate().map(|(i, &c)| {
+                Item::check(i as u32 + 1, crate::i18n::ts(c.title()), now.is_shown(c))
+            }),
         );
         items.push(Item::Separator);
-        items.push(Item::action(RESET_ID, "Reset columns"));
+        items.push(Item::action(RESET_ID, crate::i18n::ts("Reset columns")));
         match popup(self.hwnd, at, &items) {
             Some(RESET_ID) => set_cfg(ColCfg::default()),
             Some(id) if (1..=ALL.len() as u32).contains(&id) => {

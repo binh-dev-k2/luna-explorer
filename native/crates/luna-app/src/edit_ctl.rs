@@ -9,7 +9,12 @@ use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTME
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F2, VK_F4};
 
 pub(super) enum Target {
-    Rename { name: String, index: usize },
+    /// `ext` is the hidden extension appended on commit (empty when extensions show).
+    Rename {
+        name: String,
+        index: usize,
+        ext: String,
+    },
     Address,
 }
 
@@ -185,12 +190,23 @@ impl App {
         let Some(e) = self.model.entries.get(index).filter(|_| !self.is_home()) else {
             return Ok(());
         };
-        let mut field = TextField::new(&e.name);
-        field.select(0, stem_len(&e.name, e.is_dir));
+        if e.name.contains('\\') {
+            // A search result from a subfolder: rename it where it lives.
+            self.flash = Some("Open its folder to rename this item".to_owned());
+            self.dirty_status = true;
+            return self.render();
+        }
+        // With extensions hidden only the shown name is edited; the extension is kept.
+        let shown = crate::display::shown_name(&e.name, e.is_dir);
+        let ext = e.name[shown.len()..].to_owned();
+        let mut field = TextField::new(shown);
+        if ext.is_empty() {
+            field.select(0, stem_len(&e.name, e.is_dir));
+        }
         let name = e.name.clone();
         self.end_edit()?;
         self.focus_search(false);
-        self.edit.active = Some((Target::Rename { name, index }, field));
+        self.edit.active = Some((Target::Rename { name, index, ext }, field));
         self.start_animation();
         self.vp.ensure_visible(self.row_of(index));
         self.edit_changed()
@@ -274,8 +290,9 @@ impl App {
                 self.go_to_typed(&text);
                 self.render()
             }
-            Target::Rename { name, .. } => {
+            Target::Rename { name, ext, .. } => {
                 let old = name.clone();
+                let text = format!("{text}{ext}");
                 match ops::validate_name(&text) {
                     Err(msg) => {
                         self.flash = Some(msg.to_owned());
@@ -318,7 +335,7 @@ impl App {
     /// rename of a freshly created folder.
     pub(super) fn edit_after_listing(&mut self) -> Result<()> {
         let find = |m: &DirModel, n: &str| m.entries.iter().position(|e| e.name == n);
-        if let Some((Target::Rename { name, index }, _)) = &mut self.edit.active {
+        if let Some((Target::Rename { name, index, .. }, _)) = &mut self.edit.active {
             match find(&self.model, name) {
                 Some(i) => *index = i,
                 None => self.edit.active = None,
