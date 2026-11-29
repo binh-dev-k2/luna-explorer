@@ -4,6 +4,19 @@ use super::*;
 
 impl App {
     pub(super) fn on_key(&mut self, vk: VIRTUAL_KEY, alt: bool) -> Result<bool> {
+        // SAFETY: Reads the current keyboard state of this thread.
+        let (ctrl, shift) = unsafe {
+            (
+                GetKeyState(i32::from(VK_CONTROL.0)) < 0,
+                GetKeyState(i32::from(VK_SHIFT.0)) < 0,
+            )
+        };
+        if let Some(r) = self
+            .edit_key(vk, ctrl, shift, alt)
+            .filter(|_| !self.shortcuts_open)
+        {
+            return r;
+        }
         if alt {
             let button = match vk {
                 VK_LEFT => Button::Back,
@@ -20,10 +33,6 @@ impl App {
             self.press(button);
             return self.render().map(|()| true);
         }
-        // SAFETY: Reads the current keyboard state of this thread.
-        let ctrl = unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0;
-        // SAFETY: As above.
-        let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
         if vk == VK_F1 || (self.shortcuts_open && vk == VK_ESCAPE) {
             self.toggle_shortcuts();
             return self.render().map(|()| true);
@@ -132,6 +141,9 @@ impl App {
     }
 
     pub(super) fn on_char(&mut self, ch: char) -> Result<bool> {
+        if self.edit.is_active() {
+            return self.edit_char(ch);
+        }
         if self.search_active {
             return self.search_char(ch);
         }
@@ -247,6 +259,9 @@ impl App {
     }
 
     pub(super) fn on_left_down(&mut self, x: f32, y: f32, double: bool, keys: usize) -> Result<()> {
+        if self.edit_click(x, y)? {
+            return Ok(());
+        }
         if !self.shortcuts_open {
             // A click in the other pane focuses it first; the click then acts there.
             self.focus_pane_at(x, y)?;
@@ -329,6 +344,7 @@ impl App {
                 }
                 Ok(())
             }
+            Hit::Address => self.start_address(),
             Hit::Tab(t) => {
                 self.on_tab_hit(t)?;
                 self.render()
@@ -347,52 +363,5 @@ impl App {
             }
             Hit::Nothing => Ok(()),
         }
-    }
-
-    pub(super) fn drag_to(&mut self, thumb_top: f32) {
-        let (h, _) = thumb_geometry(&self.vp, 32.0 * self.scene.scale);
-        let track = (self.vp.height - h).max(1.0);
-        self.vp
-            .jump_to((thumb_top / track).clamp(0.0, 1.0) * self.vp.max_offset());
-    }
-
-    pub(super) fn on_mouse_move(&mut self, x: f32, y: f32) -> Result<()> {
-        if self.maybe_start_drag(x, y) {
-            return Ok(());
-        }
-        self.update_hot(x, y)?;
-        if self.is_home() {
-            let hover = self.home_hit(x, y);
-            if hover != self.home_hover {
-                self.home_hover = hover;
-                // Only the Home surface changes on hover.
-                self.dirty_header = true;
-                self.render()?;
-            }
-        }
-        let top = self.scene.list_top() as f32;
-        if let Some(grab) = self.drag_grab {
-            self.drag_to(y - top - grab);
-            return self.render();
-        }
-        let side = self.sidebar_hit(x, y);
-        if side != self.side_hover {
-            self.side_hover = side;
-            self.paint_sidebar()?;
-            self.render()?;
-        }
-        let in_list = x >= 0.0 && matches!(self.hit(x, y), Hit::List);
-        let row = if in_list {
-            self.item_at(x, y - top)
-        } else {
-            None
-        };
-        if row == self.hover {
-            return Ok(());
-        }
-        let old = std::mem::replace(&mut self.hover, row);
-        let rows: Vec<usize> = [old, row].into_iter().flatten().collect();
-        self.repaint_rows(&rows)?;
-        self.render()
     }
 }

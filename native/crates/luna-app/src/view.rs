@@ -200,8 +200,34 @@ impl App {
             self.scene.list_w(),
             self.hover,
             self.drag.drop_row,
+            self.edit.rename_view(),
         );
         self.scene
             .repaint_rows(&self.fonts, &self.icons, &self.model.entries, rows, &style)
+    }
+}
+
+// Plain field-by-field constructor that keeps borrows of `App` disjoint.
+#[allow(clippy::too_many_arguments)]
+/// Row painting style borrowing only the selection (keeps other `App` fields free to mutate).
+pub(super) fn row_style<'a>(
+    sel: &'a Selection,
+    view: crate::layout::View,
+    grid: GridGeom,
+    row_h: f32,
+    list_w: u32,
+    hover: Option<usize>,
+    drop: Option<usize>,
+    edit: Option<(usize, &'a crate::textfield::FieldView)>,
+) -> RowStyle<'a> {
+    RowStyle {
+        view,
+        grid,
+        row_h,
+        width: list_w as f32,
+        selection: sel,
+        hover,
+        drop,
+        edit,
     }
 }

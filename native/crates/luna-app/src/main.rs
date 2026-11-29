@@ -15,6 +15,7 @@ mod selection;
 mod shortcuts;
 mod sidebar;
 mod tabstrip;
+mod textfield;
 
 use windows::core::w;
 use windows::Win32::System::Ole::OleInitialize;

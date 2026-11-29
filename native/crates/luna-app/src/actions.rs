@@ -138,7 +138,8 @@ impl App {
         }
         if any {
             // Reload clears the status message, so set the result afterwards.
-            self.reload(None);
+            let renamed = self.edit.after_rename.take();
+            self.reload(renamed);
             if self.scene.split {
                 // The other pane may be the source or destination: reload it too.
                 let _ = self
@@ -213,7 +214,11 @@ impl App {
             return;
         }
         match ops::new_folder(&self.model.path) {
-            Ok(name) => self.reload(Some(name)),
+            Ok(name) => {
+                // Like Explorer, a new folder starts in rename mode.
+                self.edit.rename_when_listed = Some(name.clone());
+                self.reload(Some(name));
+            }
             Err(e) => {
                 self.flash = Some(e.to_string());
                 self.dirty_chrome = true;

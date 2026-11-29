@@ -10,12 +10,16 @@ mod actions;
 mod chrome;
 #[path = "dnd_ctl.rs"]
 mod dnd_ctl;
+#[path = "edit_ctl.rs"]
+mod edit_ctl;
 #[path = "host_impl.rs"]
 mod host_impl;
 #[path = "input.rs"]
 mod input;
 #[path = "menu_input.rs"]
 mod menu_input;
+#[path = "pointer.rs"]
+mod pointer;
 #[path = "preview_ctl.rs"]
 mod preview_ctl;
 #[path = "search.rs"]
@@ -48,6 +52,7 @@ use luna_ui::host::{mouse_point, HostApp, WM_MOUSELEAVE};
 use luna_ui::palette;
 use luna_ui::theme::Fonts;
 use luna_ui::viewport::{thumb_geometry, Viewport};
+use view::row_style;
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
@@ -96,6 +101,7 @@ pub struct App {
     hover: Option<usize>,
     drag_grab: Option<f32>,
     drag: dnd_ctl::DragState,
+    edit: edit_ctl::EditState,
     watch: watch_ctl::Watching,
     last_tick: Option<Instant>,
     typed: String,
@@ -172,6 +178,7 @@ impl App {
             hover: None,
             drag_grab: None,
             drag: dnd_ctl::DragState::default(),
+            edit: edit_ctl::EditState::default(),
             watch: watch_ctl::Watching::new(),
             last_tick: None,
             typed: String::new(),
@@ -254,6 +261,7 @@ impl App {
         self.flash = None;
         self.restore = None;
         self.hover = None;
+        self.edit.reset();
         self.vp.count = 0;
         self.vp.jump_to(0.0);
         self.dirty_list = true;
@@ -278,6 +286,7 @@ impl App {
             self.scene.list_w(),
             self.hover,
             self.drag.drop_row,
+            self.edit.rename_view(),
         );
         self.scene
             .repaint_visible(&self.fonts, &self.icons, &self.model.entries, &style)?;
@@ -352,6 +361,7 @@ impl App {
             self.scene.list_w(),
             self.hover,
             self.drag.drop_row,
+            self.edit.rename_view(),
         );
         self.scene.sync_list(
             &self.fonts,
@@ -363,27 +373,6 @@ impl App {
         self.scene.sync_thumb(&self.gpu, &self.fonts, &self.vp)?;
         // SAFETY: Commits this thread's pending composition changes.
         unsafe { self.gpu.dcomp.Commit() }
-    }
-}
-
-/// Row painting style borrowing only the selection (keeps other `App` fields free to mutate).
-fn row_style(
-    sel: &Selection,
-    view: crate::layout::View,
-    grid: GridGeom,
-    row_h: f32,
-    list_w: u32,
-    hover: Option<usize>,
-    drop: Option<usize>,
-) -> RowStyle<'_> {
-    RowStyle {
-        view,
-        grid,
-        row_h,
-        width: list_w as f32,
-        selection: sel,
-        hover,
-        drop,
     }
 }
 

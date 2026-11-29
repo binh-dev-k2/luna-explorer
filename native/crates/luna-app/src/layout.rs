@@ -102,6 +102,11 @@ pub fn search_box_x(width: f32, s: f32) -> (f32, f32) {
     ((right - 260.0 * s).max(crumbs_x(s) + 120.0 * s), right)
 }
 
+/// `(left, right)` of the address bar (breadcrumb or typed path).
+pub fn address_bar_x(width: f32, s: f32) -> (f32, f32) {
+    (crumbs_x(s) - 10.0 * s, search_box_x(width, s).0 - 10.0 * s)
+}
+
 /// Where the breadcrumb starts.
 pub fn crumbs_x(s: f32) -> f32 {
     button_x(BUTTONS.len() - 1, s).1 + 14.0 * s
@@ -185,6 +190,8 @@ pub fn header_column(x: f32, width: f32, s: f32) -> Option<SortKey> {
 pub enum Hit {
     Button(Button),
     Crumb(usize),
+    /// Empty part of the address bar: click to type a path.
+    Address,
     Header(SortKey),
     Scrollbar,
     List,
@@ -224,10 +231,12 @@ pub fn hit_test(x: f32, y: f32, width: f32, s: f32, crumbs: &[(f32, f32)]) -> Hi
         if x >= sa && x < sb {
             return Hit::Search;
         }
+        let (aa, ab) = address_bar_x(width, s);
+        let in_bar = x >= aa && x < ab;
         return crumbs
             .iter()
             .position(|&(a, b)| x >= a && x < b)
-            .map_or(Hit::Nothing, Hit::Crumb);
+            .map_or(if in_bar { Hit::Address } else { Hit::Nothing }, Hit::Crumb);
     }
     if y < summary {
         return Hit::Nothing;
@@ -285,7 +294,8 @@ mod tests {
         );
         assert_eq!(
             hit_test(600.0, 20.0, 1200.0, 1.0, &[(250.0, 320.0)]),
-            Hit::Nothing
+            Hit::Address,
+            "empty bar space types a path"
         );
         let (sa, sb) = super::search_box_x(1200.0, 1.0);
         assert_eq!(

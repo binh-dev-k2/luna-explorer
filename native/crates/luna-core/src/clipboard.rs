@@ -122,6 +122,34 @@ pub fn set_text(owner: HWND, text: &str) -> Result<(), CoreError> {
     })
 }
 
+/// Plain text on the clipboard, if any.
+pub fn get_text(owner: HWND) -> Option<String> {
+    // SAFETY: Format availability check needs no open clipboard.
+    unsafe { IsClipboardFormatAvailable(u32::from(CF_UNICODETEXT.0)) }.ok()?;
+    with_clipboard(Some(owner), || {
+        // SAFETY: Clipboard is open; the block is locked only while we copy it out and is read
+        // up to its NUL terminator (CF_UNICODETEXT is always NUL-terminated).
+        let text = unsafe {
+            GetClipboardData(u32::from(CF_UNICODETEXT.0))
+                .ok()
+                .and_then(|h| {
+                    let mem = HGLOBAL(h.0);
+                    let ptr = GlobalLock(mem).cast::<u16>();
+                    if ptr.is_null() {
+                        return None;
+                    }
+                    let len = (0..).take_while(|&i| *ptr.add(i) != 0).count();
+                    let s = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+                    let _ = GlobalUnlock(mem);
+                    Some(s)
+                })
+        };
+        Ok(text)
+    })
+    .ok()
+    .flatten()
+}
+
 /// Paths of an `HDROP` block.
 fn read_hdrop(hdrop: HDROP) -> Vec<String> {
     // SAFETY: Querying a valid HDROP; buffers are sized from the reported lengths.

@@ -62,7 +62,8 @@ impl HostApp for App {
                 let was_busy = self.model.is_busy();
                 if self.model.drain() {
                     // Completing a listing re-sorts entries, so indices may have moved.
-                    if was_busy && !self.model.is_busy() {
+                    let finished = was_busy && !self.model.is_busy();
+                    if finished {
                         self.sel.reset(self.model.entries.len());
                         self.apply_restore();
                         self.update_preview();
@@ -70,6 +71,9 @@ impl HostApp for App {
                     self.dirty_list = true;
                     self.dirty_chrome = true;
                     self.render()?;
+                    if finished {
+                        self.edit_after_listing()?;
+                    }
                 }
                 let other_changed = self.split_other.as_mut().is_some_and(|o| o.drain());
                 if other_changed {
@@ -77,6 +81,18 @@ impl HostApp for App {
                 }
             }
             WM_MOUSEWHEEL => {
+                // Wheel coordinates are on screen: scroll the pane under the pointer (it takes
+                // focus), and ignore the sidebar.
+                let mut pt = POINT {
+                    x: x as i32,
+                    y: y as i32,
+                };
+                // SAFETY: Converting a local point for our own window.
+                let _ = unsafe { ScreenToClient(self.hwnd, &raw mut pt) };
+                if pt.x < self.scene.sidebar_w as i32 {
+                    return Ok(true);
+                }
+                self.focus_pane_at(pt.x as f32, pt.y as f32)?;
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
                 self.start_animation();
                 self.vp

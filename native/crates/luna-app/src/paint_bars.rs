@@ -1,6 +1,7 @@
 //! Status bar and grid "Sort by" chips.
 
 use super::*;
+use luna_render::{rgba, Color};
 
 /// Bottom status bar: item/selection text and view buttons.
 /// Everything the status bar shows.
@@ -169,4 +170,75 @@ pub(super) fn search_box(p: &mut Painter, width: f32, top: f32, bottom: f32, sb:
             pal.text,
         );
     }
+}
+
+/// Placeholder icon color by kind until shell icons arrive (M1b).
+pub(super) fn icon_color(e: &FileEntry) -> Color {
+    if e.is_dir {
+        return rgba(236, 192, 88, 0.95);
+    }
+    match e.ext().as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" => rgba(94, 186, 125, 0.95),
+        "mp4" | "mkv" | "mov" | "avi" | "webm" => rgba(110, 160, 240, 0.95),
+        "mp3" | "wav" | "flac" | "m4a" => rgba(230, 120, 190, 0.95),
+        "pdf" => rgba(225, 92, 92, 0.95),
+        "zip" | "rar" | "7z" | "tar" | "gz" => rgba(176, 132, 220, 0.95),
+        "exe" | "msi" | "bat" | "cmd" | "ps1" => rgba(120, 210, 220, 0.95),
+        "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" => rgba(90, 140, 230, 0.95),
+        _ => rgba(150, 160, 190, 0.85),
+    }
+}
+
+/// Horizontal padding inside a text field.
+pub const FIELD_PAD_DIP: f32 = 6.0;
+
+/// A focused single-line text field (Fluent text box): solid fill, hairline border, accent
+/// underline, selection band and caret. The caret does not blink, so idle stays at 0% CPU.
+pub fn field(p: &mut Painter, r: luna_render::RectF, view: &crate::textfield::FieldView) {
+    let (s, pal, fonts) = (p.scale, palette(), p.fonts);
+    p.fill_round(r, 4.0 * s, pal.overlay_bg);
+    let h = 0.5 * s;
+    p.stroke_round(
+        px_rect(r.left + h, r.top + h, r.right - h, r.bottom - h),
+        4.0 * s,
+        pal.divider,
+        1.0 * s,
+    );
+    p.fill_round(
+        px_rect(
+            r.left + 1.0 * s,
+            r.bottom - 2.0 * s,
+            r.right - 1.0 * s,
+            r.bottom,
+        ),
+        1.0 * s,
+        pal.accent,
+    );
+    let pad = FIELD_PAD_DIP * s;
+    p.push_clip(px_rect(
+        r.left + pad - 1.0 * s,
+        r.top,
+        r.right - pad + 1.0 * s,
+        r.bottom,
+    ));
+    let x = r.left + pad - view.shift;
+    let (y0, y1) = (r.top + 4.0 * s, r.bottom - 4.0 * s);
+    if let Some((a, b)) = view.sel {
+        // Text selection needs more contrast than a selected row.
+        let band = Color { a: 0.45, ..pal.accent };
+        p.fill(px_rect(x + a, y0, x + b, y1), band);
+    }
+    // A very wide box so the format never trims the text being edited.
+    p.text(
+        &view.text,
+        &fonts.body,
+        px_rect(x, r.top, x + 100_000.0, r.bottom),
+        pal.text,
+    );
+    let cx = x + view.caret_x;
+    p.fill(
+        px_rect(cx, y0 + 1.0 * s, cx + 1.0 * s, y1 - 1.0 * s),
+        pal.text,
+    );
+    p.pop_clip();
 }

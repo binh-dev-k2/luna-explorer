@@ -5,7 +5,8 @@ use luna_render::Color;
 use windows::core::Result;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1DeviceContext, ID2D1SolidColorBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ROUNDED_RECT,
+    ID2D1DeviceContext, ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_ALIASED,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, DWRITE_MEASURING_MODE_NATURAL};
 
@@ -51,6 +52,20 @@ impl<'a> Painter<'a> {
             self.brush.SetColor(&raw const color);
             self.dc.FillRoundedRectangle(&raw const rr, &self.brush);
         }
+    }
+
+    /// Restricts drawing to `rect` until [`Painter::pop_clip`].
+    pub fn push_clip(&self, rect: D2D_RECT_F) {
+        // SAFETY: Balanced by `pop_clip` within the same draw.
+        unsafe {
+            self.dc
+                .PushAxisAlignedClip(&raw const rect, D2D1_ANTIALIAS_MODE_ALIASED)
+        };
+    }
+
+    pub fn pop_clip(&self) {
+        // SAFETY: Pops the clip pushed by `push_clip`.
+        unsafe { self.dc.PopAxisAlignedClip() };
     }
 
     /// Outline of a rounded rectangle, `width` pixels wide.

@@ -8,7 +8,7 @@ use crate::selection::Selection;
 use luna_core::format;
 use luna_core::sort::SortKey;
 use luna_core::FileEntry;
-use luna_render::{px_rect, rgba, Color};
+use luna_render::px_rect;
 use luna_ui::theme::palette;
 use luna_ui::Painter;
 use windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
@@ -43,6 +43,8 @@ pub struct ToolbarState<'a> {
     pub crumbs: &'a [Crumb],
     pub truncated: bool,
     pub search: SearchBox<'a>,
+    /// Typed address being edited (replaces the breadcrumb).
+    pub address: Option<&'a crate::textfield::FieldView>,
 }
 
 /// Search box content and focus state.
@@ -97,8 +99,12 @@ pub fn toolbar(p: &mut Painter, width: f32, height: f32, st: &ToolbarState) {
         px_rect(ha, top, hb, bottom),
         palette().text,
     );
-    let bar_left = st.crumbs.first().map_or(0.0, |c| c.x0) - 10.0 * s;
-    let bar_right = crate::layout::search_box_x(width, s).0 - 10.0 * s;
+    let (bar_left, bar_right) = crate::layout::address_bar_x(width, s);
+    if let Some(view) = st.address {
+        field(p, px_rect(bar_left, top, bar_right, bottom), view);
+        search_box(p, width, top, bottom, &st.search);
+        return;
+    }
     if bar_right > bar_left {
         p.fill_round(
             px_rect(bar_left, top, bar_right, bottom),
@@ -156,7 +162,8 @@ pub fn toolbar(p: &mut Painter, width: f32, height: f32, st: &ToolbarState) {
 /// Folder title and "size • files • folders" line shown above the columns.
 #[path = "paint_bars.rs"]
 mod bars;
-use bars::{search_box, sort_chips};
+pub use bars::{field, FIELD_PAD_DIP};
+use bars::{icon_color, search_box, sort_chips};
 pub use bars::{status, StatusBar};
 
 pub struct Summary {
@@ -246,6 +253,8 @@ pub struct RowStyle<'a> {
     pub hover: Option<usize>,
     /// Folder row under a drag (drop destination).
     pub drop: Option<usize>,
+    /// Row being renamed and its text field.
+    pub edit: Option<(usize, &'a crate::textfield::FieldView)>,
 }
 
 pub fn rows(
@@ -300,12 +309,23 @@ pub fn rows(
         } else {
             palette().text
         };
-        p.text(
-            &e.name,
-            &fonts.body,
-            px_rect(c.name.0, top, c.name.1, bottom),
-            name_color,
-        );
+        match st.edit {
+            Some((ei, view)) if ei == i => {
+                let r = px_rect(
+                    c.name.0 - 6.0 * s,
+                    top + 3.0 * s,
+                    c.name.1,
+                    bottom - 3.0 * s,
+                );
+                field(p, r, view);
+            }
+            _ => p.text(
+                &e.name,
+                &fonts.body,
+                px_rect(c.name.0, top, c.name.1, bottom),
+                name_color,
+            ),
+        }
         p.text(
             &format::filetime(e.modified),
             &fonts.body,
@@ -349,23 +369,6 @@ pub fn row_band(p: &Painter, band: luna_render::RectF, i: usize, st: &RowStyle) 
         p.fill_round(band, radius, pal.selected);
     } else if st.hover == Some(i) {
         p.fill_round(band, radius, pal.hover);
-    }
-}
-
-/// Placeholder icon color by kind until shell icons arrive (M1b).
-fn icon_color(e: &FileEntry) -> Color {
-    if e.is_dir {
-        return rgba(236, 192, 88, 0.95);
-    }
-    match e.ext().as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" => rgba(94, 186, 125, 0.95),
-        "mp4" | "mkv" | "mov" | "avi" | "webm" => rgba(110, 160, 240, 0.95),
-        "mp3" | "wav" | "flac" | "m4a" => rgba(230, 120, 190, 0.95),
-        "pdf" => rgba(225, 92, 92, 0.95),
-        "zip" | "rar" | "7z" | "tar" | "gz" => rgba(176, 132, 220, 0.95),
-        "exe" | "msi" | "bat" | "cmd" | "ps1" => rgba(120, 210, 220, 0.95),
-        "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" => rgba(90, 140, 230, 0.95),
-        _ => rgba(150, 160, 190, 0.85),
     }
 }
 

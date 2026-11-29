@@ -3,6 +3,8 @@
 use super::*;
 
 impl Scene {
+    // One call per toolbar repaint; grouping these into a struct would only move the list.
+    #[allow(clippy::too_many_arguments)]
     pub fn paint_toolbar(
         &mut self,
         gpu: &GpuDevice,
@@ -11,6 +13,7 @@ impl Scene {
         enabled: [bool; 4],
         search: (&str, bool),
         hot: paint::Hot,
+        address: Option<&crate::textfield::FieldView>,
     ) -> Result<()> {
         let (crumbs, truncated) = self.layout_crumbs(gpu, fonts, current)?;
         self.crumbs = crumbs.iter().map(|c| (c.x0, c.x1)).collect();
@@ -26,6 +29,7 @@ impl Scene {
                 active: search.1,
                 caret: measure(&gpu.dwrite, &fonts.body, search.0)?,
             },
+            address,
         };
         draw_surface(&surface, full(w, h), palette().transparent, |dc| {
             let mut p = Painter::new(dc, fonts, self.scale)?;

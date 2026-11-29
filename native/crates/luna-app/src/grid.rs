@@ -104,6 +104,11 @@ pub fn paint_rows(
                 pal.text
             };
             let ty = iy + icon + 6.0 * s;
+            if let Some((_, view)) = st.edit.filter(|(ei, _)| *ei == i) {
+                let r = px_rect(x0 + 4.0 * s, ty, x0 + g.tile_w - 4.0 * s, ty + 26.0 * s);
+                crate::paint::field(p, r, view);
+                continue;
+            }
             p.text(
                 &e.name,
                 &fonts.caption,

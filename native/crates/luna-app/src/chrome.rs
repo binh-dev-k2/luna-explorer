@@ -19,6 +19,7 @@ impl App {
             enabled,
             (self.model.filter(), self.search_active),
             self.hot,
+            self.edit.address_view(),
         )
     }
 
