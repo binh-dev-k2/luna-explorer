@@ -22,6 +22,8 @@ pub struct FileEntry {
     pub is_dir: bool,
     pub size: u64,
     pub modified: u64,
+    /// Creation time, raw FILETIME like `modified`.
+    pub created: u64,
     pub attrs: u32,
 }
 
@@ -173,6 +175,8 @@ fn entry_from(data: &WIN32_FIND_DATAW) -> Option<FileEntry> {
         is_dir,
         size,
         modified,
+        created: (u64::from(data.ftCreationTime.dwHighDateTime) << 32)
+            | u64::from(data.ftCreationTime.dwLowDateTime),
         attrs: data.dwFileAttributes,
     })
 }
@@ -244,6 +248,7 @@ mod tests {
             is_dir,
             size: 0,
             modified: 0,
+            created: 0,
             attrs: 0,
         };
         assert_eq!(e("A.TXT", false).ext(), "txt");

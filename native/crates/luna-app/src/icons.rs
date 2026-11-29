@@ -2,7 +2,9 @@
 //!
 //! Icons are looked up by *type* (folder, extension) with `SHGFI_USEFILEATTRIBUTES`, so the
 //! lookup never touches the disk and is cheap enough for the UI thread. Per-file icons
-//! (`.exe`, `.lnk`, `.ico`) need disk access and will move to the preview broker later.
+//! (`.exe`, `.lnk`, `.ico`) and thumbnails come from the background worker via [`ThumbStore`].
+//!
+//! [`ThumbStore`]: crate::thumb_store::ThumbStore
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -23,7 +25,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
-/// Extensions whose icon differs per file; they get a generic type icon for now.
+/// Extensions whose icon differs per file; the type icon is the placeholder until the
+/// worker delivers the real one.
 const PER_FILE_EXTS: [&str; 5] = ["exe", "lnk", "ico", "url", "cur"];
 
 /// Cache key for an entry's icon.
@@ -55,6 +58,8 @@ pub struct IconCache {
     /// 48 px (at 96 DPI) list for the grid view.
     list_xl: IImageList,
     bitmaps: RefCell<HashMap<String, Option<ID2D1Bitmap1>>>,
+    /// Thumbnails and per-file icons from the background worker.
+    pub thumbs: crate::thumb_store::ThumbStore,
 }
 
 impl IconCache {
@@ -72,6 +77,7 @@ impl IconCache {
             list,
             list_xl,
             bitmaps: RefCell::new(HashMap::new()),
+            thumbs: crate::thumb_store::ThumbStore::default(),
         })
     }
 
@@ -228,6 +234,7 @@ mod tests {
             is_dir,
             size: 0,
             modified: 0,
+            created: 0,
             attrs: 0,
         }
     }

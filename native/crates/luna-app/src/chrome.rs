@@ -4,6 +4,74 @@ use super::view::local_hour;
 use super::*;
 
 impl App {
+    pub(super) fn render(&mut self) -> Result<()> {
+        self.sync_watchers();
+        if self.dirty_list {
+            self.vp.row_h = self.row_height();
+            self.vp.count = self.virtual_rows();
+            self.vp.reclamp();
+            self.scene.invalidate_list(self.vp.content_height())?;
+            self.dirty_list = false;
+        }
+        if self.dirty_chrome {
+            self.paint_toolbar()?;
+            self.paint_content_header()?;
+            self.scene.set_home_mode(self.is_home())?;
+            self.scene
+                .set_notice(&self.gpu, &self.fonts, self.notice().as_deref())?;
+            self.paint_sidebar()?;
+            self.paint_status()?;
+            self.paint_preview()?;
+            self.paint_tabs()?;
+            self.scene
+                .paint_shortcuts(&self.gpu, &self.fonts, self.shortcuts_open)?;
+        } else {
+            if self.dirty_toolbar {
+                self.paint_toolbar()?;
+            }
+            if self.dirty_header {
+                self.paint_content_header()?;
+            }
+            if self.dirty_status {
+                self.paint_status()?;
+            }
+            if self.dirty_preview {
+                self.paint_preview()?;
+            }
+            if self.dirty_tabs {
+                self.paint_tabs()?;
+            }
+        }
+        self.dirty_chrome = false;
+        self.dirty_toolbar = false;
+        self.dirty_header = false;
+        self.dirty_status = false;
+        self.dirty_preview = false;
+        self.dirty_tabs = false;
+        let style = row_style(
+            &self.sel,
+            self.view,
+            self.grid(),
+            self.vp.row_h,
+            self.scene.list_w(),
+            self.hover,
+            self.drag.drop_row,
+            self.edit.rename_view(),
+            &self.model.path,
+        );
+        self.scene.sync_list(
+            &self.fonts,
+            &self.icons,
+            &self.model.entries,
+            &self.vp,
+            &style,
+        )?;
+        self.scene.sync_thumb(&self.gpu, &self.fonts, &self.vp)?;
+        self.send_thumb_requests();
+        // SAFETY: Commits this thread's pending composition changes.
+        unsafe { self.gpu.dcomp.Commit() }
+    }
+
     pub(super) fn paint_toolbar(&mut self) -> Result<()> {
         let enabled = [
             self.history.can_back(),

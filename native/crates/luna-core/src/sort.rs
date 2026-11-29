@@ -11,6 +11,7 @@ pub enum SortKey {
     Modified,
     Type,
     Size,
+    Created,
 }
 
 /// Sorts in place. Folders always stay before files regardless of direction.
@@ -23,6 +24,7 @@ pub fn sort_entries(entries: &mut [FileEntry], key: SortKey, descending: bool) {
         let ord = match key {
             SortKey::Name => Ordering::Equal,
             SortKey::Modified => a.modified.cmp(&b.modified),
+            SortKey::Created => a.created.cmp(&b.created),
             SortKey::Type => a.ext().cmp(&b.ext()),
             SortKey::Size => a.size.cmp(&b.size),
         }
@@ -88,6 +90,7 @@ mod tests {
             is_dir,
             size,
             modified: size,
+            created: size,
             attrs: 0,
         }
     }

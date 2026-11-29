@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod columns;
 mod grid;
 mod home;
 mod icons;
@@ -9,6 +10,7 @@ mod layout;
 mod model;
 mod nav;
 mod paint;
+mod paint_rows;
 mod preview_pane;
 mod scene;
 mod selection;
@@ -16,6 +18,7 @@ mod shortcuts;
 mod sidebar;
 mod tabstrip;
 mod textfield;
+mod thumb_store;
 
 use windows::core::w;
 use windows::Win32::System::Ole::OleInitialize;

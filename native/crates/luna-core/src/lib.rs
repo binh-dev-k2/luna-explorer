@@ -8,10 +8,13 @@ pub mod list;
 pub mod ops;
 pub mod path;
 pub mod places;
+pub mod popup;
 pub mod preview;
 pub mod recent;
+pub mod settings;
 pub mod shellmenu;
 pub mod sort;
+pub mod thumbs;
 pub mod watch;
 
 pub use error::CoreError;

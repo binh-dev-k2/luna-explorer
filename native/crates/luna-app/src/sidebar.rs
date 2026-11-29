@@ -19,6 +19,8 @@ pub enum ItemKind {
     Home,
     Section,
     Place(PlaceKind),
+    /// A folder the user pinned.
+    Pinned,
     Drive(DriveKind),
 }
 
@@ -42,7 +44,7 @@ pub fn width_for(window_w: f32, s: f32) -> f32 {
     }
 }
 
-pub fn build(places: &[Place], drives: &[Drive], s: f32) -> Vec<Item> {
+pub fn build(places: &[Place], pins: &[String], drives: &[Drive], s: f32) -> Vec<Item> {
     let mut items = Vec::new();
     let mut y = PAD_DIP * s;
     let mut push = |kind, label: String, path, detail: String, usage, h: f32| {
@@ -78,6 +80,19 @@ pub fn build(places: &[Place], drives: &[Drive], s: f32) -> Vec<Item> {
             ItemKind::Place(p.kind),
             p.label.into(),
             Some(p.path.clone()),
+            String::new(),
+            None,
+            PLACE_DIP,
+        );
+    }
+    for pin in pins {
+        let label = luna_core::path::segments(pin)
+            .last()
+            .map_or_else(|| pin.clone(), |(l, _)| l.clone());
+        push(
+            ItemKind::Pinned,
+            label,
+            Some(pin.clone()),
             String::new(),
             None,
             PLACE_DIP,
@@ -131,6 +146,7 @@ fn glyph(kind: &ItemKind) -> &'static str {
         ItemKind::Place(PlaceKind::Pictures) => "\u{E91B}",
         ItemKind::Place(PlaceKind::Music) => "\u{EC4F}",
         ItemKind::Place(PlaceKind::Videos) => "\u{E714}",
+        ItemKind::Pinned => "\u{E718}",
         ItemKind::Drive(DriveKind::Removable) => "\u{E88E}",
         ItemKind::Drive(DriveKind::Network) => "\u{E8CE}",
         ItemKind::Drive(DriveKind::Optical) => "\u{E958}",
@@ -240,7 +256,7 @@ mod tests {
     #[test]
     fn builds_sections_and_hits_only_clickable_items() {
         let (p, d) = sample();
-        let items = build(&p, &d, 1.0);
+        let items = build(&p, &[], &d, 1.0);
         assert_eq!(items.len(), 6);
         assert_eq!(items[1].kind, ItemKind::Section);
         assert_eq!(items[4].label, "OS (C:)");
@@ -254,7 +270,7 @@ mod tests {
     #[test]
     fn current_matching_and_width() {
         let (p, d) = sample();
-        let items = build(&p, &d, 1.0);
+        let items = build(&p, &[], &d, 1.0);
         assert!(is_current(&items[4], r"c:"));
         assert!(is_current(&items[2], r"C:\Users\u\Downloads\"));
         assert!(!is_current(&items[1], r"C:\"));

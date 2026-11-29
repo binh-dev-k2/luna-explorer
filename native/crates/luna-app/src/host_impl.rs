@@ -101,7 +101,13 @@ impl HostApp for App {
             WM_KEYDOWN => return self.on_key(VIRTUAL_KEY(wparam.0 as u16), false),
             WM_SYSKEYDOWN => return self.on_key(VIRTUAL_KEY(wparam.0 as u16), true),
             WM_CHAR => return self.on_char(char::from_u32(wparam.0 as u32).unwrap_or('\0')),
-            WM_MOUSEMOVE => self.on_mouse_move(x, y)?,
+            WM_MOUSEMOVE => {
+                if !self.col_drag_to(x)? && !self.tab_drag_to(x, y)? {
+                    self.col_hover(x, y);
+                    self.on_mouse_move(x, y)?;
+                }
+            }
+            thumb_ctl::WM_THUMBS => self.on_thumbs()?,
             WM_MOUSELEAVE => self.on_mouse_move(-1.0, -1.0)?,
             WM_LBUTTONDOWN => self.on_left_down(x, y, false, wparam.0)?,
             WM_LBUTTONDBLCLK => self.on_left_down(x, y, true, wparam.0)?,
@@ -122,6 +128,9 @@ impl HostApp for App {
             dnd_ctl::WM_DROPPED => self.on_dropped(true)?,
             WM_TIMER if wparam.0 == dnd_ctl::DROP_REFRESH_TIMER => self.on_dropped(false)?,
             WM_LBUTTONUP => {
+                if self.end_col_drag()? || self.end_tab_drag()? {
+                    return Ok(true);
+                }
                 self.release_row()?;
                 if self.hot.pressed {
                     self.hot.pressed = false;

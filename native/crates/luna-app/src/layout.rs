@@ -112,38 +112,8 @@ pub fn crumbs_x(s: f32) -> f32 {
     button_x(BUTTONS.len() - 1, s).1 + 14.0 * s
 }
 
-/// Column x-ranges for the details view.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Columns {
-    pub icon_x: f32,
-    pub name: (f32, f32),
-    pub date: (f32, f32),
-    pub kind: (f32, f32),
-    pub size: (f32, f32),
-}
-
-pub fn columns(width: f32, s: f32) -> Columns {
-    // Narrow panes (split view) drop Type, then Date, so names stay readable.
-    let compact = width < 640.0 * s;
-    let tiny = width < 470.0 * s;
-    let size_w = if tiny { 80.0 } else { 100.0 } * s;
-    let kind_w = if compact { 0.0 } else { 130.0 * s };
-    let date_w = if tiny { 0.0 } else { 150.0 * s };
-    let size_end = width - 22.0 * s;
-    let size_start = size_end - size_w;
-    let kind_start = size_start - kind_w;
-    let date_start = kind_start - date_w;
-    let name_start = 42.0 * s;
-    let clampx = |x: f32| x.max(name_start);
-    let gap = |w: f32, g: f32| if w > 0.0 { g * s } else { 0.0 };
-    Columns {
-        icon_x: 14.0 * s,
-        name: (name_start, clampx(date_start - 12.0 * s)),
-        date: (clampx(date_start), clampx(kind_start - gap(date_w, 10.0))),
-        kind: (clampx(kind_start), clampx(size_start - gap(kind_w, 10.0))),
-        size: (clampx(size_start), clampx(size_end)),
-    }
-}
+pub use crate::columns::columns;
+use crate::columns::{column_at, edge_at, Col};
 
 /// "Sort by" chips shown instead of columns in the grid view: `(key, label, left, right)`.
 pub fn sort_chips(s: f32) -> [(SortKey, &'static str, f32, f32); 4] {
@@ -169,20 +139,11 @@ pub fn sort_chip_at(x: f32, s: f32) -> Option<SortKey> {
         .map(|c| c.0)
 }
 
-/// Column under `x` in the header.
+/// Sort key of the column header under `x` (`None` past the columns or for Attributes).
 pub fn header_column(x: f32, width: f32, s: f32) -> Option<SortKey> {
-    let c = columns(width, s);
-    let inside = |(a, b): (f32, f32)| x >= a - 6.0 * s && x < b + 6.0 * s;
-    if x < c.name.1 + 6.0 * s {
-        Some(SortKey::Name)
-    } else if inside(c.date) {
-        Some(SortKey::Modified)
-    } else if inside(c.kind) {
-        Some(SortKey::Type)
-    } else if inside(c.size) {
-        Some(SortKey::Size)
-    } else {
-        None
+    match column_at(&columns(width, s), x, s)? {
+        None => Some(SortKey::Name),
+        Some(col) => col.sort_key(),
     }
 }
 
@@ -193,6 +154,8 @@ pub enum Hit {
     /// Empty part of the address bar: click to type a path.
     Address,
     Header(SortKey),
+    /// Resize grip on the left edge of a column header.
+    ColumnEdge(Col),
     Scrollbar,
     List,
     /// The search box in the toolbar.
@@ -242,6 +205,9 @@ pub fn hit_test(x: f32, y: f32, width: f32, s: f32, crumbs: &[(f32, f32)]) -> Hi
         return Hit::Nothing;
     }
     if y < header {
+        if let Some(col) = edge_at(&columns(width, s), x, s) {
+            return Hit::ColumnEdge(col);
+        }
         return header_column(x, width, s).map_or(Hit::Nothing, Hit::Header);
     }
     if x >= width - SCROLLBAR_HIT_DIP * s {
@@ -253,22 +219,8 @@ pub fn hit_test(x: f32, y: f32, width: f32, s: f32, crumbs: &[(f32, f32)]) -> Hi
 #[cfg(test)]
 mod tests {
     use super::{button_x, columns, header_column, hit_test, Button, Hit};
+    use crate::columns::Col;
     use luna_core::sort::SortKey;
-
-    #[test]
-    fn narrow_panes_drop_type_then_date() {
-        let wide = columns(1000.0, 1.0);
-        assert!(wide.kind.1 > wide.kind.0 && wide.date.1 > wide.date.0);
-        let mid = columns(560.0, 1.0);
-        assert!(mid.kind.1 <= mid.kind.0, "type hidden");
-        assert!(mid.date.1 > mid.date.0, "date kept");
-        let narrow = columns(420.0, 1.0);
-        assert!(narrow.date.1 <= narrow.date.0, "date hidden");
-        assert!(
-            narrow.name.1 - narrow.name.0 > 200.0,
-            "name keeps most of the width"
-        );
-    }
 
     #[test]
     fn sort_chips_are_ordered_and_hit() {
@@ -310,12 +262,18 @@ mod tests {
     fn header_list_and_scrollbar_regions() {
         let c = columns(1200.0, 1.0);
         assert_eq!(
-            header_column(c.size.0 + 5.0, 1200.0, 1.0),
+            header_column(c.get(Col::Size).unwrap().0 + 5.0, 1200.0, 1.0),
             Some(SortKey::Size)
         );
         assert_eq!(header_column(60.0, 1200.0, 1.0), Some(SortKey::Name));
         assert_eq!(
-            hit_test(c.date.0 + 1.0, 110.0, 1200.0, 1.0, &[]),
+            hit_test(
+                c.get(Col::Modified).unwrap().0 + 1.0,
+                110.0,
+                1200.0,
+                1.0,
+                &[]
+            ),
             Hit::Header(SortKey::Modified)
         );
         assert_eq!(hit_test(500.0, 300.0, 1200.0, 1.0, &[]), Hit::List);

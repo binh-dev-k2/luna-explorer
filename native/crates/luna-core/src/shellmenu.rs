@@ -16,13 +16,14 @@ use windows::Win32::UI::Shell::{
     CMIC_MASK_PTINVOKE, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreatePopupMenu, DestroyMenu, GetMenuItemCount, TrackPopupMenuEx, HMENU, SW_SHOWNORMAL,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    CreatePopupMenu, DestroyMenu, GetMenuItemCount, InsertMenuW, TrackPopupMenuEx, HMENU,
+    MF_BYPOSITION, MF_SEPARATOR, MF_STRING, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON,
 };
 
 /// `CMIC_MASK_UNICODE` (shobjidl.h): `lpVerbW` and friends are valid.
 const CMIC_MASK_UNICODE: u32 = 0x0000_4000;
-const FIRST_CMD: u32 = 1;
+/// Shell command ids start here; ids below are free for the caller's own items.
+const FIRST_CMD: u32 = 0x100;
 const LAST_CMD: u32 = 0x7FFF;
 
 /// Owned absolute PIDL, freed on drop.
@@ -117,16 +118,59 @@ pub fn item_count(menu: &IContextMenu) -> Result<i32, CoreError> {
     Ok(unsafe { GetMenuItemCount(Some(hmenu.0)) })
 }
 
-/// Shows `menu` at screen point `at` and runs the chosen command. Returns `true` when a command
-/// ran. `tracking` receives the menu before tracking starts and `None` once it ends.
+/// What the user picked from a shell menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picked {
+    Nothing,
+    /// A shell command ran.
+    Shell,
+    /// One of the caller's `extra` items (its id).
+    Extra(u32),
+}
+
+/// Puts the caller's items (ids below 0x100) on top, followed by a separator.
+fn insert_extra(hmenu: HMENU, extra: &[(u32, &str)]) {
+    for (pos, &(id, label)) in extra.iter().enumerate() {
+        let wide = to_wide_z(label);
+        // SAFETY: Inserting a string item into our own menu; `wide` outlives the call.
+        let _ = unsafe {
+            InsertMenuW(
+                hmenu,
+                pos as u32,
+                MF_BYPOSITION | MF_STRING,
+                id as usize,
+                PCWSTR(wide.as_ptr()),
+            )
+        };
+    }
+    if !extra.is_empty() {
+        // SAFETY: Separator item in our own menu.
+        let _ = unsafe {
+            InsertMenuW(
+                hmenu,
+                extra.len() as u32,
+                MF_BYPOSITION | MF_SEPARATOR,
+                0,
+                PCWSTR::null(),
+            )
+        };
+    }
+}
+
+/// Shows `menu` at screen point `at` with the caller's `extra` items on top, and runs the
+/// chosen shell command. `tracking` receives the menu before tracking starts and `None` once
+/// it ends.
 pub fn show(
     owner: HWND,
     menu: &IContextMenu,
     at: POINT,
     extended: bool,
+    extra: &[(u32, &str)],
     tracking: impl Fn(Option<&IContextMenu>),
-) -> Result<bool, CoreError> {
+) -> Result<Picked, CoreError> {
+    debug_assert!(extra.iter().all(|&(id, _)| id > 0 && id < FIRST_CMD));
     let hmenu = populate(menu, extended)?;
+    insert_extra(hmenu.0, extra);
     tracking(Some(menu));
     // SAFETY: Modal menu loop on the owner thread; returns the chosen id (0 = cancelled).
     let cmd = unsafe {
@@ -141,8 +185,11 @@ pub fn show(
     }
     .0 as u32;
     tracking(None);
+    if cmd == 0 {
+        return Ok(Picked::Nothing);
+    }
     if cmd < FIRST_CMD {
-        return Ok(false);
+        return Ok(Picked::Extra(cmd));
     }
     let offset = (cmd - FIRST_CMD) as usize;
     let info = CMINVOKECOMMANDINFOEX {
@@ -159,7 +206,7 @@ pub fn show(
     // SAFETY: `info` is a correctly sized EX struct passed through the base pointer type.
     unsafe { menu.InvokeCommand((&raw const info).cast::<CMINVOKECOMMANDINFO>()) }
         .map_err(|e| win(&e, "InvokeCommand"))?;
-    Ok(true)
+    Ok(Picked::Shell)
 }
 
 /// Forwards menu messages to owner-drawn shell submenus. Returns the result when handled.

@@ -238,6 +238,18 @@ impl App {
         }
     }
 
+    /// Folder shown by tab `i`.
+    pub(super) fn tab_path(&self, i: usize) -> String {
+        if i == self.active_tab {
+            self.model.path.clone()
+        } else {
+            self.tabs
+                .get(i)
+                .and_then(|t| t.as_ref())
+                .map_or_else(|| HOME.to_owned(), |t| t.model.path.clone())
+        }
+    }
+
     /// Titles and Home flags for the strip.
     fn tab_titles(&self) -> (Vec<String>, Vec<bool>) {
         let mut titles = Vec::with_capacity(self.tabs.len());
@@ -283,6 +295,7 @@ impl App {
             _ if vk.0 == u16::from(b'T') && shift => self.reopen_closed_tab(),
             _ if vk.0 == u16::from(b'T') => self.new_tab(HOME.to_owned(), true),
             _ if vk.0 == u16::from(b'W') => self.close_tab(self.active_tab),
+            _ if vk.0 == u16::from(b'N') && !shift => self.new_window(),
             VK_TAB => self.cycle_tab(shift),
             _ if !shift && (u16::from(b'1')..=u16::from(b'9')).contains(&vk.0) => {
                 let n = usize::from(vk.0 - u16::from(b'1'));

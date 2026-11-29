@@ -182,7 +182,12 @@ impl App {
     }
 
     pub(super) fn rebuild_sidebar(&mut self) {
-        self.side_items = sidebar::build(&self.places, &self.drives, self.scene.scale);
+        self.side_items = sidebar::build(
+            &self.places,
+            &self.prefs.pins,
+            &self.drives,
+            self.scene.scale,
+        );
         let input = home::Input {
             places: &self.places,
             drives: &self.drives,
@@ -251,6 +256,7 @@ impl App {
         }
         match hit_test(lx, y - tabs_h, self.scene.list_w() as f32, s, &[]) {
             // The grid header shows sort chips, not columns.
+            Hit::ColumnEdge(_) if self.view == crate::layout::View::Grid => Hit::Nothing,
             Hit::Header(_) if self.view == crate::layout::View::Grid => {
                 crate::layout::sort_chip_at(lx, s).map_or(Hit::Nothing, Hit::Header)
             }
@@ -347,8 +353,12 @@ impl App {
             Hit::Address => self.start_address(),
             Hit::Tab(t) => {
                 self.on_tab_hit(t)?;
+                if let crate::tabstrip::TabHit::Tab(i) = t {
+                    self.press_tab(i, x);
+                }
                 self.render()
             }
+            Hit::ColumnEdge(col) => self.start_col_drag(col, double),
             Hit::SplitToggle => {
                 self.toggle_split()?;
                 self.render()

@@ -44,8 +44,21 @@ impl App {
             let mut client = screen;
             // SAFETY: Converting a screen point relative to our own window.
             let _ = unsafe { ScreenToClient(self.hwnd, &raw mut client) };
-            if !matches!(self.hit(client.x as f32, client.y as f32), Hit::List) {
-                return Ok(false);
+            let (cx, cy) = (client.x as f32, client.y as f32);
+            if let Some(i) = self.sidebar_hit(cx, cy) {
+                self.sidebar_menu(i, screen)?;
+                return Ok(true);
+            }
+            match self.hit(cx, cy) {
+                Hit::List => {}
+                Hit::Header(_) | Hit::ColumnEdge(_)
+                    if self.view == crate::layout::View::Details && !self.is_home() =>
+                {
+                    self.focus_pane_at(cx, cy)?;
+                    self.column_menu(screen)?;
+                    return Ok(true);
+                }
+                _ => return Ok(false),
             }
             let row = self.item_at(
                 client.x as f32,

@@ -5,15 +5,21 @@ use std::ops::Range;
 
 use crate::icons::IconCache;
 use crate::paint::RowStyle;
-use luna_core::FileEntry;
+use crate::paint_rows::draw;
+use crate::thumb_store::has_thumbnail;
+use luna_core::thumbs::Want;
+use luna_core::{path, FileEntry};
 use luna_render::px_rect;
 use luna_ui::theme::palette;
 use luna_ui::Painter;
-use windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 
 const TILE_W_DIP: f32 = 116.0;
-const TILE_H_DIP: f32 = 120.0;
+const TILE_H_DIP: f32 = 128.0;
 const ICON_DIP: f32 = 56.0;
+/// Box a thumbnail is fitted into (the icon sits centred in it).
+const THUMB_W_DIP: f32 = 96.0;
+const THUMB_H_DIP: f32 = 68.0;
 const EDGE_DIP: f32 = 12.0;
 /// Height of two caption lines under a tile.
 const LABEL_DIP: f32 = 34.0;
@@ -81,29 +87,27 @@ pub fn paint_rows(
                 y0 + g.tile_h - 4.0 * s,
             );
             crate::paint::row_band(p, tile, i, st);
-            let icon = ICON_DIP * s;
-            let ix = x0 + (g.tile_w - icon) / 2.0;
-            let iy = y0 + 12.0 * s;
-            if let Some(bmp) = icons.get_large(p.dc, e) {
-                let dest = px_rect(ix, iy, ix + icon, iy + icon);
-                // SAFETY: Bitmap was created on this context's device; `dest` is a local.
-                unsafe {
-                    p.dc.DrawBitmap(
-                        &bmp,
-                        Some(&raw const dest),
-                        1.0,
-                        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                        None,
-                        None,
-                    )
-                };
+            let (bw, bh) = (THUMB_W_DIP * s, THUMB_H_DIP * s);
+            let (bx, by) = (x0 + (g.tile_w - bw) / 2.0, y0 + 10.0 * s);
+            match thumbnail(p, icons, e, st, bw) {
+                Some(bmp) => fit(p, &bmp, (bx, by, bx + bw, by + bh)),
+                None => {
+                    let icon = ICON_DIP * s;
+                    let (ix, iy) = (x0 + (g.tile_w - icon) / 2.0, by + (bh - icon) / 2.0);
+                    if let Some(bmp) = st
+                        .own_icon(p, icons, e, icon)
+                        .or_else(|| icons.get_large(p.dc, e))
+                    {
+                        draw(p, &bmp, px_rect(ix, iy, ix + icon, iy + icon));
+                    }
+                }
             }
             let color = if e.is_hidden() {
                 pal.text_muted
             } else {
                 pal.text
             };
-            let ty = iy + icon + 6.0 * s;
+            let ty = by + bh + 6.0 * s;
             if let Some((_, view)) = st.edit.filter(|(ei, _)| *ei == i) {
                 let r = px_rect(x0 + 4.0 * s, ty, x0 + g.tile_w - 4.0 * s, ty + 26.0 * s);
                 crate::paint::field(p, r, view);
@@ -123,6 +127,42 @@ pub fn paint_rows(
             );
         }
     }
+}
+
+/// Content thumbnail of a photo/video/PDF, once the worker produced it.
+fn thumbnail(
+    p: &Painter,
+    icons: &IconCache,
+    e: &FileEntry,
+    st: &RowStyle,
+    px: f32,
+) -> Option<ID2D1Bitmap1> {
+    if e.is_dir || st.dir == crate::home::HOME || !has_thumbnail(&e.ext()) {
+        return None;
+    }
+    let full = path::join(st.dir, &e.name);
+    icons
+        .thumbs
+        .get(p.dc, &full, e.modified, px.round() as u32, Want::Thumb)
+}
+
+/// Draws `bmp` scaled to fit the box (never enlarged), centred, with a hairline frame.
+fn fit(p: &Painter, bmp: &ID2D1Bitmap1, (x0, y0, x1, y1): (f32, f32, f32, f32)) {
+    // SAFETY: Reads the size of a bitmap we own.
+    let size = unsafe { bmp.GetPixelSize() };
+    let (w, h) = (size.width as f32, size.height as f32);
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let k = ((x1 - x0) / w).min((y1 - y0) / h).min(1.0);
+    let (dw, dh) = ((w * k).round(), (h * k).round());
+    let (dx, dy) = (
+        x0 + ((x1 - x0 - dw) / 2.0).round(),
+        y0 + ((y1 - y0 - dh) / 2.0).round(),
+    );
+    let dest = px_rect(dx, dy, dx + dw, dy + dh);
+    draw(p, bmp, dest);
+    p.stroke_round(dest, 2.0 * p.scale, palette().divider, 1.0);
 }
 
 #[cfg(test)]

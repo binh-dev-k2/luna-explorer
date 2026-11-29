@@ -238,13 +238,14 @@ impl App {
             Vec::new()
         };
         let dir = self.model.path.clone();
+        let extra = self.pin_menu_items(&names);
         let menu = if names.is_empty() {
             shellmenu::for_background(self.hwnd, &dir)
         } else {
             shellmenu::for_items(self.hwnd, &dir, &names)
         };
         let result = menu.and_then(|m| {
-            shellmenu::show(self.hwnd, &m, at, extended, |active| {
+            shellmenu::show(self.hwnd, &m, at, extended, &extra, |active| {
                 set_msg_hook(active.map(|m| {
                     let m = m.clone();
                     Box::new(move |msg, w, l| shellmenu::handle_menu_msg(&m, msg, w, l)) as MsgHook
@@ -253,8 +254,9 @@ impl App {
         });
         match result {
             // Shell verbs (rename, delete, new, paste, …) may change the folder.
-            Ok(true) => self.reload(None),
-            Ok(false) => {}
+            Ok(shellmenu::Picked::Shell) => self.reload(None),
+            Ok(shellmenu::Picked::Extra(id)) => self.on_pin_menu(id, &names),
+            Ok(shellmenu::Picked::Nothing) => {}
             Err(e) => {
                 self.flash = Some(e.to_string());
                 self.dirty_chrome = true;

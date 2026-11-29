@@ -1,17 +1,10 @@
 //! Painting for the toolbar, column header, rows and empty-state notice.
 
-use std::ops::Range;
-
-use crate::icons::IconCache;
 use crate::layout::{button_x, columns, theme_button_x, Button, BUTTONS};
-use crate::selection::Selection;
-use luna_core::format;
 use luna_core::sort::SortKey;
-use luna_core::FileEntry;
 use luna_render::px_rect;
 use luna_ui::theme::palette;
 use luna_ui::Painter;
-use windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
 
 /// One breadcrumb segment already positioned by the scene.
 pub struct Crumb {
@@ -162,8 +155,10 @@ pub fn toolbar(p: &mut Painter, width: f32, height: f32, st: &ToolbarState) {
 /// Folder title and "size • files • folders" line shown above the columns.
 #[path = "paint_bars.rs"]
 mod bars;
+pub use crate::paint_rows::{row_band, rows, RowStyle};
+pub use bars::icon_color;
 pub use bars::{field, FIELD_PAD_DIP};
-use bars::{icon_color, search_box, sort_chips};
+use bars::{search_box, sort_chips};
 pub use bars::{status, StatusBar};
 
 pub struct Summary {
@@ -216,159 +211,30 @@ pub fn header(
         sort_chips(p, top, height, sort, arrow, hot);
         return;
     }
-    let cols = [
-        ("Name", c.name, SortKey::Name),
-        ("Date modified", c.date, SortKey::Modified),
-        ("Type", c.kind, SortKey::Type),
-        ("Size", c.size, SortKey::Size),
-    ];
+    let cols = std::iter::once(("Name", c.name, Some(SortKey::Name))).chain(
+        c.cols
+            .iter()
+            .map(|&(col, r)| (col.title(), r, col.sort_key())),
+    );
     for (title, (x0, x1), key) in cols {
-        if hot == Some(key) {
+        if key.is_some() && hot == key {
             p.fill_round(
                 px_rect(x0 - 10.0 * s, top + 3.0 * s, x1, height - 3.0 * s),
                 5.0 * s,
                 palette().hover,
             );
         }
-        let label = if key == sort {
+        let label = if key == Some(sort) {
             format!("{title}{arrow}")
         } else {
             title.to_owned()
         };
-        let color = if key == sort {
+        let color = if key == Some(sort) {
             palette().text
         } else {
             palette().text_muted
         };
         p.text(&label, &fonts.header, px_rect(x0, top, x1, height), color);
-    }
-}
-
-pub struct RowStyle<'a> {
-    pub view: crate::layout::View,
-    pub grid: crate::grid::GridGeom,
-    pub row_h: f32,
-    pub width: f32,
-    pub selection: &'a Selection,
-    pub hover: Option<usize>,
-    /// Folder row under a drag (drop destination).
-    pub drop: Option<usize>,
-    /// Row being renamed and its text field.
-    pub edit: Option<(usize, &'a crate::textfield::FieldView)>,
-}
-
-pub fn rows(
-    p: &mut Painter,
-    icons: &IconCache,
-    entries: &[FileEntry],
-    range: Range<usize>,
-    st: &RowStyle,
-) {
-    if st.view == crate::layout::View::Grid {
-        crate::grid::paint_rows(p, icons, entries, range, st);
-        return;
-    }
-    let s = p.scale;
-    let c = columns(st.width, s);
-    let fonts = p.fonts;
-    for i in range {
-        let Some(e) = entries.get(i) else { break };
-        let top = i as f32 * st.row_h;
-        let bottom = top + st.row_h;
-        let band = px_rect(6.0 * s, top + 1.5 * s, st.width - 8.0 * s, bottom - 1.5 * s);
-        row_band(p, band, i, st);
-        if st.selection.contains(i) && st.selection.focus == Some(i) {
-            p.fill_round(
-                px_rect(6.0 * s, top + 9.0 * s, 9.0 * s, bottom - 9.0 * s),
-                1.5 * s,
-                palette().accent,
-            );
-        }
-        let icon = 16.0 * s;
-        let iy = top + (st.row_h - icon) / 2.0;
-        let dest = px_rect(c.icon_x, iy, c.icon_x + icon, iy + icon);
-        match icons.get(p.dc, e) {
-            // SAFETY: Bitmap was created on this context's device; `dest` is a local.
-            Some(bmp) => unsafe {
-                p.dc.DrawBitmap(
-                    &bmp,
-                    Some(&raw const dest),
-                    1.0,
-                    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                    None,
-                    None,
-                );
-            },
-            None => {
-                let radius = if e.is_dir { 3.0 * s } else { 2.0 * s };
-                p.fill_round(dest, radius, icon_color(e));
-            }
-        }
-        let name_color = if e.is_hidden() {
-            palette().text_muted
-        } else {
-            palette().text
-        };
-        match st.edit {
-            Some((ei, view)) if ei == i => {
-                let r = px_rect(
-                    c.name.0 - 6.0 * s,
-                    top + 3.0 * s,
-                    c.name.1,
-                    bottom - 3.0 * s,
-                );
-                field(p, r, view);
-            }
-            _ => p.text(
-                &e.name,
-                &fonts.body,
-                px_rect(c.name.0, top, c.name.1, bottom),
-                name_color,
-            ),
-        }
-        p.text(
-            &format::filetime(e.modified),
-            &fonts.body,
-            px_rect(c.date.0, top, c.date.1, bottom),
-            palette().text_muted,
-        );
-        p.text(
-            &format::type_label(e),
-            &fonts.body,
-            px_rect(c.kind.0, top, c.kind.1, bottom),
-            palette().text_muted,
-        );
-        p.text(
-            &format::size(e),
-            &fonts.body_right,
-            px_rect(c.size.0, top, c.size.1, bottom),
-            palette().text_muted,
-        );
-    }
-}
-
-/// Background of row/tile `i`: drop destination, selection or hover.
-pub fn row_band(p: &Painter, band: luna_render::RectF, i: usize, st: &RowStyle) {
-    let (pal, s) = (palette(), p.scale);
-    let radius = if st.view == crate::layout::View::Grid {
-        8.0
-    } else {
-        6.0
-    } * s;
-    if st.drop == Some(i) {
-        p.fill_round(band, radius, pal.selected);
-        let w = 1.5 * s;
-        let inset = px_rect(
-            band.left + w / 2.0,
-            band.top + w / 2.0,
-            band.right - w / 2.0,
-            band.bottom - w / 2.0,
-        );
-        p.stroke_round(inset, radius, pal.accent, w);
-    } else if st.selection.contains(i) {
-        p.fill_round(band, radius, pal.selected);
-    } else if st.hover == Some(i) {
-        p.fill_round(band, radius, pal.hover);
     }
 }
 
@@ -380,14 +246,4 @@ pub fn notice(p: &mut Painter, x: f32, w: f32, h: f32, text: &str) {
         px_rect(x, 0.0, w, h),
         palette().text_muted,
     );
-}
-
-impl RowStyle<'_> {
-    /// Virtual row that contains item `i`.
-    pub fn row_of(&self, i: usize) -> usize {
-        match self.view {
-            crate::layout::View::Grid => i / self.grid.cols.max(1),
-            crate::layout::View::Details => i,
-        }
-    }
 }

@@ -201,6 +201,7 @@ impl App {
             self.hover,
             self.drag.drop_row,
             self.edit.rename_view(),
+            &self.model.path,
         );
         self.scene
             .repaint_rows(&self.fonts, &self.icons, &self.model.entries, rows, &style)
@@ -219,12 +220,14 @@ pub(super) fn row_style<'a>(
     hover: Option<usize>,
     drop: Option<usize>,
     edit: Option<(usize, &'a crate::textfield::FieldView)>,
+    dir: &'a str,
 ) -> RowStyle<'a> {
     RowStyle {
         view,
         grid,
         row_h,
         width: list_w as f32,
+        dir,
         selection: sel,
         hover,
         drop,

@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 mod actions;
 #[path = "chrome.rs"]
 mod chrome;
+#[path = "col_ctl.rs"]
+mod col_ctl;
 #[path = "dnd_ctl.rs"]
 mod dnd_ctl;
 #[path = "edit_ctl.rs"]
@@ -20,14 +22,20 @@ mod input;
 mod menu_input;
 #[path = "pointer.rs"]
 mod pointer;
+#[path = "prefs_ctl.rs"]
+mod prefs_ctl;
 #[path = "preview_ctl.rs"]
 mod preview_ctl;
 #[path = "search.rs"]
 mod search;
 #[path = "split.rs"]
 mod split;
+#[path = "tab_drag.rs"]
+mod tab_drag;
 #[path = "tabs.rs"]
 mod tabs;
+#[path = "thumb_ctl.rs"]
+mod thumb_ctl;
 #[path = "view.rs"]
 mod view;
 #[path = "watch_ctl.rs"]
@@ -103,6 +111,11 @@ pub struct App {
     drag: dnd_ctl::DragState,
     edit: edit_ctl::EditState,
     watch: watch_ctl::Watching,
+    prefs: prefs_ctl::Prefs,
+    thumbs: thumb_ctl::Thumbs,
+    /// Column edge being dragged.
+    col_drag: Option<crate::columns::Col>,
+    tab_drag: Option<tab_drag::TabDrag>,
     last_tick: Option<Instant>,
     typed: String,
     typed_at: Instant,
@@ -180,6 +193,10 @@ impl App {
             drag: dnd_ctl::DragState::default(),
             edit: edit_ctl::EditState::default(),
             watch: watch_ctl::Watching::new(),
+            prefs: prefs_ctl::Prefs::load(),
+            thumbs: thumb_ctl::Thumbs::new(hwnd),
+            col_drag: None,
+            tab_drag: None,
             last_tick: None,
             typed: String::new(),
             typed_at: Instant::now(),
@@ -262,6 +279,7 @@ impl App {
         self.restore = None;
         self.hover = None;
         self.edit.reset();
+        self.clear_thumb_queue();
         self.vp.count = 0;
         self.vp.jump_to(0.0);
         self.dirty_list = true;
@@ -287,6 +305,7 @@ impl App {
             self.hover,
             self.drag.drop_row,
             self.edit.rename_view(),
+            &self.model.path,
         );
         self.scene
             .repaint_visible(&self.fonts, &self.icons, &self.model.entries, &style)?;
@@ -307,72 +326,6 @@ impl App {
 
     fn is_home(&self) -> bool {
         self.model.path == HOME
-    }
-
-    fn render(&mut self) -> Result<()> {
-        self.sync_watchers();
-        if self.dirty_list {
-            self.vp.row_h = self.row_height();
-            self.vp.count = self.virtual_rows();
-            self.vp.reclamp();
-            self.scene.invalidate_list(self.vp.content_height())?;
-            self.dirty_list = false;
-        }
-        if self.dirty_chrome {
-            self.paint_toolbar()?;
-            self.paint_content_header()?;
-            self.scene.set_home_mode(self.is_home())?;
-            self.scene
-                .set_notice(&self.gpu, &self.fonts, self.notice().as_deref())?;
-            self.paint_sidebar()?;
-            self.paint_status()?;
-            self.paint_preview()?;
-            self.paint_tabs()?;
-            self.scene
-                .paint_shortcuts(&self.gpu, &self.fonts, self.shortcuts_open)?;
-        } else {
-            if self.dirty_toolbar {
-                self.paint_toolbar()?;
-            }
-            if self.dirty_header {
-                self.paint_content_header()?;
-            }
-            if self.dirty_status {
-                self.paint_status()?;
-            }
-            if self.dirty_preview {
-                self.paint_preview()?;
-            }
-            if self.dirty_tabs {
-                self.paint_tabs()?;
-            }
-        }
-        self.dirty_chrome = false;
-        self.dirty_toolbar = false;
-        self.dirty_header = false;
-        self.dirty_status = false;
-        self.dirty_preview = false;
-        self.dirty_tabs = false;
-        let style = row_style(
-            &self.sel,
-            self.view,
-            self.grid(),
-            self.vp.row_h,
-            self.scene.list_w(),
-            self.hover,
-            self.drag.drop_row,
-            self.edit.rename_view(),
-        );
-        self.scene.sync_list(
-            &self.fonts,
-            &self.icons,
-            &self.model.entries,
-            &self.vp,
-            &style,
-        )?;
-        self.scene.sync_thumb(&self.gpu, &self.fonts, &self.vp)?;
-        // SAFETY: Commits this thread's pending composition changes.
-        unsafe { self.gpu.dcomp.Commit() }
     }
 }
 

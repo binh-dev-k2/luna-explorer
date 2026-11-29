@@ -102,6 +102,7 @@ mod tests {
             is_dir: false,
             size: 2048,
             modified: 0,
+            created: 0,
             attrs: 0,
         };
         assert_eq!(

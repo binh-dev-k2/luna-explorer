@@ -71,6 +71,7 @@ pub const GROUPS: [Group; 5] = [
             ("Ctrl+Shift+6", "Details view"),
             ("Ctrl+Shift+2", "Grid view"),
             ("Ctrl+H", "Show hidden files"),
+            ("Ctrl+N / drag tab out", "New window"),
             ("F1", "Keyboard shortcuts"),
         ],
     ),

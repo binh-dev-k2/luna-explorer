@@ -1,6 +1,7 @@
 //! Status bar and grid "Sort by" chips.
 
 use super::*;
+use luna_core::FileEntry;
 use luna_render::{rgba, Color};
 
 /// Bottom status bar: item/selection text and view buttons.
@@ -173,7 +174,7 @@ pub(super) fn search_box(p: &mut Painter, width: f32, top: f32, bottom: f32, sb:
 }
 
 /// Placeholder icon color by kind until shell icons arrive (M1b).
-pub(super) fn icon_color(e: &FileEntry) -> Color {
+pub fn icon_color(e: &FileEntry) -> Color {
     if e.is_dir {
         return rgba(236, 192, 88, 0.95);
     }
@@ -225,7 +226,10 @@ pub fn field(p: &mut Painter, r: luna_render::RectF, view: &crate::textfield::Fi
     let (y0, y1) = (r.top + 4.0 * s, r.bottom - 4.0 * s);
     if let Some((a, b)) = view.sel {
         // Text selection needs more contrast than a selected row.
-        let band = Color { a: 0.45, ..pal.accent };
+        let band = Color {
+            a: 0.45,
+            ..pal.accent
+        };
         p.fill(px_rect(x + a, y0, x + b, y1), band);
     }
     // A very wide box so the format never trims the text being edited.

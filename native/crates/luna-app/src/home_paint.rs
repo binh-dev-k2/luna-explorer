@@ -10,6 +10,7 @@ fn draw_icon(p: &mut Painter, icons: &IconCache, c: &Card, x: f32, y: f32, size:
                 is_dir: *is_dir,
                 size: 0,
                 modified: 0,
+                created: 0,
                 attrs: 0,
             };
             icons.get(p.dc, &e)

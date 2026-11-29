@@ -1,0 +1,177 @@
+//! Details-view rows (and the shared row background), drawn into the list surface.
+
+use std::ops::Range;
+
+use crate::columns::columns;
+use crate::icons::IconCache;
+use crate::selection::Selection;
+use crate::thumb_store::has_own_icon;
+use luna_core::thumbs::Want;
+use luna_core::{path, FileEntry};
+use luna_render::{px_rect, RectF};
+use luna_ui::theme::palette;
+use luna_ui::Painter;
+use windows::Win32::Graphics::Direct2D::{
+    ID2D1Bitmap1, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+};
+
+pub struct RowStyle<'a> {
+    pub view: crate::layout::View,
+    pub grid: crate::grid::GridGeom,
+    pub row_h: f32,
+    pub width: f32,
+    /// Folder the entries live in (thumbnails and per-file icons need full paths).
+    pub dir: &'a str,
+    pub selection: &'a Selection,
+    pub hover: Option<usize>,
+    /// Folder row under a drag (drop destination).
+    pub drop: Option<usize>,
+    /// Row being renamed and its text field.
+    pub edit: Option<(usize, &'a crate::textfield::FieldView)>,
+}
+
+impl RowStyle<'_> {
+    /// Virtual row that contains item `i`.
+    pub fn row_of(&self, i: usize) -> usize {
+        match self.view {
+            crate::layout::View::Grid => i / self.grid.cols.max(1),
+            crate::layout::View::Details => i,
+        }
+    }
+
+    /// The file's own icon (`.exe`, `.lnk`…) at `px`, once the worker produced it.
+    pub fn own_icon(
+        &self,
+        p: &Painter,
+        icons: &IconCache,
+        e: &FileEntry,
+        px: f32,
+    ) -> Option<ID2D1Bitmap1> {
+        if e.is_dir || self.dir == crate::home::HOME || !has_own_icon(&e.ext()) {
+            return None;
+        }
+        let full = path::join(self.dir, &e.name);
+        icons
+            .thumbs
+            .get(p.dc, &full, e.modified, px.round() as u32, Want::Icon)
+    }
+}
+
+/// Draws `bmp` into `dest`.
+pub fn draw(p: &Painter, bmp: &ID2D1Bitmap1, dest: RectF) {
+    // SAFETY: Bitmap was created on this context's device; `dest` is a local.
+    unsafe {
+        p.dc.DrawBitmap(
+            bmp,
+            Some(&raw const dest),
+            1.0,
+            D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+            None,
+            None,
+        );
+    }
+}
+
+pub fn rows(
+    p: &mut Painter,
+    icons: &IconCache,
+    entries: &[FileEntry],
+    range: Range<usize>,
+    st: &RowStyle,
+) {
+    if st.view == crate::layout::View::Grid {
+        crate::grid::paint_rows(p, icons, entries, range, st);
+        return;
+    }
+    let s = p.scale;
+    let c = columns(st.width, s);
+    let fonts = p.fonts;
+    let pal = palette();
+    for i in range {
+        let Some(e) = entries.get(i) else { break };
+        let top = i as f32 * st.row_h;
+        let bottom = top + st.row_h;
+        let band = px_rect(6.0 * s, top + 1.5 * s, st.width - 8.0 * s, bottom - 1.5 * s);
+        row_band(p, band, i, st);
+        if st.selection.contains(i) && st.selection.focus == Some(i) {
+            p.fill_round(
+                px_rect(6.0 * s, top + 9.0 * s, 9.0 * s, bottom - 9.0 * s),
+                1.5 * s,
+                pal.accent,
+            );
+        }
+        let icon = 16.0 * s;
+        let iy = top + (st.row_h - icon) / 2.0;
+        let dest = px_rect(c.icon_x, iy, c.icon_x + icon, iy + icon);
+        match st
+            .own_icon(p, icons, e, icon)
+            .or_else(|| icons.get(p.dc, e))
+        {
+            Some(bmp) => draw(p, &bmp, dest),
+            None => {
+                let radius = if e.is_dir { 3.0 * s } else { 2.0 * s };
+                p.fill_round(dest, radius, crate::paint::icon_color(e));
+            }
+        }
+        let name_color = if e.is_hidden() {
+            pal.text_muted
+        } else {
+            pal.text
+        };
+        match st.edit {
+            Some((ei, view)) if ei == i => {
+                let r = px_rect(
+                    c.name.0 - 6.0 * s,
+                    top + 3.0 * s,
+                    c.name.1,
+                    bottom - 3.0 * s,
+                );
+                crate::paint::field(p, r, view);
+            }
+            _ => p.text(
+                &e.name,
+                &fonts.body,
+                px_rect(c.name.0, top, c.name.1, bottom),
+                name_color,
+            ),
+        }
+        for &(col, (x0, x1)) in &c.cols {
+            let font = if col.right_aligned() {
+                &fonts.body_right
+            } else {
+                &fonts.body
+            };
+            p.text(
+                &col.value(e),
+                font,
+                px_rect(x0, top, x1, bottom),
+                pal.text_muted,
+            );
+        }
+    }
+}
+
+/// Background of row/tile `i`: drop destination, selection or hover.
+pub fn row_band(p: &Painter, band: RectF, i: usize, st: &RowStyle) {
+    let (pal, s) = (palette(), p.scale);
+    let radius = if st.view == crate::layout::View::Grid {
+        8.0
+    } else {
+        6.0
+    } * s;
+    if st.drop == Some(i) {
+        p.fill_round(band, radius, pal.selected);
+        let w = 1.5 * s;
+        let inset = px_rect(
+            band.left + w / 2.0,
+            band.top + w / 2.0,
+            band.right - w / 2.0,
+            band.bottom - w / 2.0,
+        );
+        p.stroke_round(inset, radius, pal.accent, w);
+    } else if st.selection.contains(i) {
+        p.fill_round(band, radius, pal.selected);
+    } else if st.hover == Some(i) {
+        p.fill_round(band, radius, pal.hover);
+    }
+}

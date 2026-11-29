@@ -182,6 +182,7 @@ mod tests {
             is_dir: false,
             size: 10,
             modified: 0,
+            created: 0,
             attrs: 0,
         };
         assert_eq!(details(&f).len(), 3);
