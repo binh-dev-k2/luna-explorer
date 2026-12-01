@@ -187,7 +187,12 @@ impl App {
         let Some(index) = self.sel.single().or(self.sel.focus) else {
             return Ok(());
         };
-        let Some(e) = self.model.entries.get(index).filter(|_| !self.is_home()) else {
+        let Some(e) = self
+            .model
+            .entries
+            .get(index)
+            .filter(|_| !self.is_home() && !self.is_recycle())
+        else {
             return Ok(());
         };
         if e.name.contains('\\') {
@@ -214,7 +219,7 @@ impl App {
 
     /// Ctrl+L / Alt+D / F4: type a path; the current one starts selected.
     pub(super) fn start_address(&mut self) -> Result<()> {
-        let text = if self.is_home() {
+        let text = if self.is_home() || self.is_recycle() {
             String::new()
         } else {
             path::display(&self.model.path)

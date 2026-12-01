@@ -111,6 +111,8 @@ impl HostApp for App {
             WM_MOUSEMOVE if self.menu_hover(x, y)? || self.launcher_hover(x, y)? => {}
             launcher_ctl::WM_HOTKEY => self.on_hotkey()?,
             system_ctl::WM_UPDATE => self.on_update()?,
+            recycle_ctl::WM_RECYCLE_LOADED => self.on_recycle_loaded()?,
+            recycle_ctl::WM_RECYCLE_CHANGED => self.on_recycle_changed(),
             crate::quicklook::WM_QL_NAV => self.on_quicklook_nav(wparam.0)?,
             WM_MOUSEMOVE => {
                 self.suggest_hover(x, y)?;

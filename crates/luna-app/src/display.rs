@@ -16,6 +16,7 @@ pub struct Display {
     pub theme: Mode,
     pub view: View,
     pub lang: Lang,
+    pub sidebar_collapsed: bool,
     /// Live system state (registry/disk), shown in Settings but not stored in the file.
     pub default_fm: bool,
     pub installed: bool,
@@ -30,6 +31,7 @@ impl Default for Display {
             theme: Mode::System,
             view: View::Details,
             lang: Lang::English,
+            sidebar_collapsed: false,
             default_fm: false,
             installed: false,
         }
@@ -73,6 +75,7 @@ impl Display {
                 Some("en") => Lang::English,
                 _ => i18n::system_lang(),
             },
+            sidebar_collapsed: flag(s, "sidebar_collapsed", d.sidebar_collapsed),
             default_fm: false,
             installed: false,
         }
@@ -82,6 +85,7 @@ impl Display {
         s.set("hidden", bit(self.hidden));
         s.set("extensions", bit(self.extensions));
         s.set("thumbnails", bit(self.thumbnails));
+        s.set("sidebar_collapsed", bit(self.sidebar_collapsed));
         let theme = match self.theme {
             Mode::System => "system",
             Mode::Light => "light",
@@ -137,6 +141,7 @@ mod tests {
             theme: Mode::Dark,
             view: View::Grid,
             lang: Lang::Vietnamese,
+            sidebar_collapsed: true,
             default_fm: false,
             installed: false,
         };

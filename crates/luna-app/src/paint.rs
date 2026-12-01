@@ -166,6 +166,8 @@ pub struct Summary {
     pub stats: String,
     /// Grid view: show "Sort by" chips instead of columns.
     pub grid: bool,
+    /// Recycle Bin view: show Recycle Bin columns instead of filesystem columns.
+    pub recycle: bool,
     /// Split view: this pane has focus (accent mark on top).
     pub focused: bool,
 }
@@ -206,6 +208,10 @@ pub fn header(
     );
     p.fill(px_rect(0.0, top, width, height), palette().header_bg);
     p.fill(px_rect(0.0, height - 1.0, width, height), palette().divider);
+    if summary.recycle {
+        crate::recycle::paint_header(p, top, height, width, sort, descending, hot);
+        return;
+    }
     let arrow = if descending { " \u{2193}" } else { " \u{2191}" };
     if summary.grid {
         sort_chips(p, top, height, sort, arrow, hot);

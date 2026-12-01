@@ -54,7 +54,7 @@ impl App {
 
     /// Shows the current item (when the window is open, or to open it).
     pub(super) fn quicklook_follow(&mut self) {
-        if self.is_home() {
+        if self.is_home() || self.is_recycle() {
             return;
         }
         if let Some((path, ext, name, is_dir)) = self.quicklook_target() {

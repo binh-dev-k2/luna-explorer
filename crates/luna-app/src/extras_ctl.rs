@@ -16,6 +16,9 @@ const CREATE_NEW_CONSOLE: u32 = 0x10;
 impl App {
     /// Folder a terminal opens in for a menu on `names`: one selected folder, or the open folder.
     fn terminal_target(&self, names: &[String]) -> Option<String> {
+        if self.is_recycle() {
+            return None;
+        }
         match names {
             [] if !self.is_home() => Some(self.model.path.clone()),
             [one] => {
@@ -169,7 +172,7 @@ impl App {
 
     /// Alt+Enter: the shell's Properties for the selection, or for the open folder.
     pub(super) fn show_properties(&mut self) -> Result<()> {
-        if self.is_home() {
+        if self.is_home() || self.is_recycle() {
             return Ok(());
         }
         let names = self.selected_names();

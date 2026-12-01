@@ -17,6 +17,7 @@ pub mod popup;
 pub mod preview;
 pub mod preview_handler;
 pub mod recent;
+pub mod recycle;
 pub mod search;
 pub mod settings;
 pub mod shellmenu;

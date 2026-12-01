@@ -28,6 +28,8 @@ pub struct RowStyle<'a> {
     pub drop: Option<usize>,
     /// Row being renamed and its text field.
     pub edit: Option<(usize, &'a crate::textfield::FieldView)>,
+    /// Items for the virtual Recycle Bin view, when active.
+    pub recycle: Option<&'a [luna_core::recycle::RecycleItem]>,
 }
 
 impl RowStyle<'_> {
@@ -79,6 +81,10 @@ pub fn rows(
     range: Range<usize>,
     st: &RowStyle,
 ) {
+    if let Some(items) = st.recycle {
+        crate::recycle::paint_rows(p, icons, items, entries, range, st);
+        return;
+    }
     if st.view == crate::layout::View::Grid {
         crate::grid::paint_rows(p, icons, entries, range, st);
         return;

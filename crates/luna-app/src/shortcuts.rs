@@ -79,6 +79,7 @@ pub const GROUPS: [Group; 6] = [
             ("Esc", "Clear search / close"),
             ("Space", "Quick Preview"),
             ("Alt+P", "Preview pane"),
+            ("Ctrl+B", "Toggle sidebar"),
             ("Ctrl+Shift+6", "Details view"),
             ("Ctrl+Shift+2", "Grid view"),
             ("Ctrl+H", "Show hidden files"),
@@ -91,7 +92,7 @@ pub const GROUPS: [Group; 6] = [
 
 /// Which groups go in each of the three columns.
 const COLUMNS: [&[usize]; 3] = [&[0, 1], &[2, 3], &[5, 4]];
-const ROW_DIP: f32 = 27.0;
+const ROW_DIP: f32 = 26.0;
 
 /// Card rectangle centered in a `w` x `h` window.
 pub fn card_rect(w: f32, h: f32, s: f32) -> (f32, f32, f32, f32) {

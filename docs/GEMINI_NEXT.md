@@ -26,47 +26,48 @@ cargo build --release -j 2 -p luna-app # target\release\luna.exe
 Chạy app: `target\release\luna.exe <thư mục>`; đặt `LUNA_TRACE=1` để ghi `luna-trace.log`. Đo CPU rảnh: lấy `Process.CPU` hai lần cách 5 giây, chênh lệch phải ≈ 0.
 
 ## Bản đồ code nhanh
-- `crates/luna-app/src/app.rs`: struct `App` + `render()` ở `chrome.rs`. Input: `input.rs`, `host_impl.rs` (bảng message). Vẽ hàng: `paint_rows.rs`, `grid.rs`. Sidebar: `sidebar.rs` (pure) + `sidebar_ctl.rs`. Settings: `settings_panel.rs` + `settings_ctl.rs`, `display.rs` (tuỳ chọn lưu file). Menu riêng: `ctxmenu.rs` + `ctxmenu_ctl.rs`. Launcher: `launcher*.rs`. Undo: `undo_ctl.rs`.
-- `crates/luna-core/src/`: `list.rs` (liệt kê thư mục), `ops.rs` + `ops_track.rs` (copy engine, undo), `thumbs.rs` + `thumb_proc.rs` (thumbnail ở process phụ), `preview_handler.rs`, `archive.rs`, `shellx.rs`, `settings.rs` (`%LOCALAPPDATA%\Luna\settings.ini`), `winreg.rs` (chỉ HKCU), `install.rs`, `update.rs`, `default_fm.rs`.
+- `crates/luna-app/src/app.rs`: struct `App` + `render()` ở `chrome.rs`. Input: `input.rs`, `host_impl.rs` (bảng message). Vẽ hàng: `paint_rows.rs`, `grid.rs`. Sidebar: `sidebar.rs` (pure) + `sidebar_ctl.rs`. Settings: `settings_panel.rs` + `settings_ctl.rs`, `display.rs` (tuỳ chọn lưu file). Menu riêng: `ctxmenu.rs` + `ctxmenu_ctl.rs`. Launcher: `launcher*.rs`. Undo: `undo_ctl.rs`. Kéo khung: `rubber.rs`. Quick Preview: `quicklook*.rs`. Thùng rác: `recycle.rs` + `recycle_ctl.rs`.
+- `crates/luna-core/src/`: `list.rs` (liệt kê thư mục), `ops.rs` + `ops_track.rs` (copy engine, undo), `thumbs.rs` + `thumb_proc.rs` (thumbnail ở process phụ), `preview_handler.rs`, `archive.rs`, `ops_undo.rs`, `recycle.rs` + `recycle_info.rs`, `shellx.rs`, `settings.rs` (`%LOCALAPPDATA%\Luna\settings.ini`), `winreg.rs` (chỉ HKCU), `install.rs`, `update.rs`, `default_fm.rs`.
 - Overlay toàn cửa sổ: `scene.paint_overlay(...)`. Popup nhỏ (gợi ý, menu, khung chọn): `scene.paint_popup(...)` (chỉ một popup một lúc).
 
 ---
 
-## Việc 0 (làm trước): kiểm tra và hoàn thiện phần Nhóm A đang dở (chưa commit)
-Cây làm việc đang có code **đã build, 122 test pass, clippy sạch nhưng CHƯA test trên app thật**:
-- `rubber.rs`: kéo chuột từ khoảng trống để chọn bằng khung (Ctrl = đảo chọn, tự cuộn ngoài mép).
-- `undo_ctl.rs` + `luna-core/ops_track.rs`: Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) cho đổi tên, di chuyển, sao chép, tạo thư mục, nén ZIP, xoá vào Thùng rác (khôi phục bằng cách chuyển file `$R…` về chỗ cũ và xoá `$I…`).
-- Menu chuột phải: Open with, Compress to ZIP / Extract all (`archive.rs`, dùng `tar.exe` của Windows), Share (verb `Windows.ModernShare`), Set as desktop background (chỉ ảnh).
-- `quicklook.rs` + `quicklook_ctl.rs`: **Space** mở cửa sổ Quick Preview (preview handler của Windows chạy ngoài process cho PDF/Word/Excel/HTML; ảnh và text tự vẽ bằng GDI). Esc/Space đóng, mũi tên chuyển file. Khung xem trước bên phải giờ là **Alt+P**.
+## Trạng thái hiện tại (đã review, đạt về code)
+- Commit `3c1c34a` đã có: kéo khung chọn (`rubber.rs`), Undo/Redo (`undo_ctl.rs`, `luna-core/ops_track.rs`, `ops_undo.rs`), menu Open with / Compress to ZIP / Extract all / Share / Set as desktop background, Quick Preview (`quicklook*.rs`, Space; khung xem trước là Alt+P), cùng 5 bản sửa từ review đầu tiên.
+- **Chưa commit** trong cây làm việc (đã review, fmt/clippy sạch, 137 test pass):
+  - Undo gộp theo nhóm, mỗi nhóm một `IFileOperation` (`plan_batches` trong `ops_undo.rs`), giữ tiến độ dở dang khi lỗi.
+  - Thùng rác trong Luna: `luna-core/recycle.rs` + `recycle_info.rs` (đọc tên/đường dẫn gốc từ file `$I` v1/v2), `luna-app/recycle.rs` + `recycle_ctl.rs`; mục Network; thu gọn sidebar (Ctrl+B, lưu `sidebar_collapsed`).
+- **Chưa có báo cáo test tay** cho bất kỳ phần nào ở trên.
 
-### Sửa trước các lỗi từ code review (bắt buộc, theo thứ tự)
-1. **[Bảo mật, đã kiểm chứng] Tên file bị `tar.exe` hiểu thành tuỳ chọn** (`crates/luna-core/src/archive.rs`, `compress`). Tên file được nối ngay sau `-C dir`, nên một file tên `--version` khiến tar in phiên bản thay vì nén, và một file tải về tên `--use-compress-program=...` có thể chạy chương trình lạ. Sửa: thêm đối số `--` trước danh sách tên (`cmd.arg("--").args(names)`). Viết test: một file tên `--version` phải nằm trong ZIP (liệt kê bằng `tar -t -f`).
-2. **[Treo giao diện] Compress/Extract chạy đồng bộ trên luồng giao diện** (`crates/luna-app/src/extras_ctl.rs`, `file_command`). Chuyển sang thread nền và trả kết quả bằng channel + `PostMessageW` (theo mẫu `run_op` trong `actions.rs`, hoặc gửi qua `ops_tx` với `Job::Normal` để được ghi vào lịch sử Undo). Xong thì reload và chọn file ZIP / thư mục vừa tạo. Thanh trạng thái hiện "Compressing…" / "Extracting…" (có bản tiếng Việt) trong lúc chạy.
-3. **[Hiệu năng] Quick Preview mở lại handler mỗi lần vùng chọn đổi** (`app.rs`, `change_selection` → `quicklook_follow`; `quicklook.rs`, `show`). Hiện mở lại cả khi vẫn là file cũ, kể cả mỗi lần rê chuột lúc kéo khung, và `Previewer::open` (COM ngoài process + `DoPreview`) cùng `preview::load` chạy đồng bộ trên luồng giao diện. Sửa:
-   - bỏ qua nếu đường dẫn không đổi;
-   - chờ ~150 ms khi vùng chọn đổi liên tục (timer một lần, huỷ khi đổi tiếp; không để timer chạy mãi);
-   - không đổi preview trong lúc kéo khung (`self.rubber.is_some()`), chỉ đổi khi thả chuột;
-   - phần dự phòng (`preview::load`) chạy ở thread nền, có generation để bỏ kết quả cũ.
-4. **[Hiệu năng] Kéo khung với Ctrl chậm khi thư mục lớn** (`crates/luna-app/src/rubber.rs`, `apply_rubber`). `hits.contains` và `base.contains` trên `Vec` cho mỗi phần tử là O(n·m) mỗi lần rê chuột. Đổi sang `HashSet<usize>` (tạo `base` thành set một lần lúc bắt đầu kéo). Thêm unit test cho hàm tính vùng chọn kiểu Ctrl (tách thành hàm pure).
-5. **[Thấp] Undo/Redo lỗi giữa chừng thì mất mục lịch sử** (`crates/luna-app/src/undo_ctl.rs`, `file_result`; `crates/luna-core/src/ops_undo.rs`, `apply_inverse` dùng `?`). Sửa:
-   - `apply_inverse` trả về cả phần đã làm được khi một bước lỗi, ví dụ `Result<Tracked, (CoreError, Vec<Change>)>` hoặc thêm `OpOutcome::Failed`;
-   - khi Undo lỗi: những gì chưa hoàn tác được trả lại ngăn Undo, phần đã hoàn tác được thì đưa vào ngăn Redo. Redo lỗi thì làm ngược lại;
-   - viết test: hoàn tác di chuyển 2 file, xoá tay file thứ hai trước khi Undo, phải còn đúng 1 mục chưa hoàn tác trong lịch sử.
-6. `crates/luna-app/src/app.rs` đang 395/400 dòng. Nếu cần thêm field (generation, timer…) thì gom vào struct riêng hoặc tách module trước.
+## Việc 0 (làm ngay): test tay, sửa những gì còn thiếu, đề xuất commit
 
-Sau khi sửa: `cargo fmt --all`, `cargo clippy -j 2 --all-targets -- -D warnings`, `cargo test -j 2` phải sạch, dán output thật.
+### 0.1 Test tay trên app thật (bắt buộc)
+Build release, dùng thư mục tạm trong `D:\tmp` (tạo bằng PowerShell), **không** đụng thư mục cá nhân, **không** thao tác trong `C:\Windows`, **không** bấm Set as desktop background / Default file manager / Install (đổi cài đặt người dùng). Với mỗi mục ghi: bước làm, kết quả, ảnh chụp nếu có lỗi.
+1. Kéo khung từ khoảng trống: kiểu chi tiết và kiểu lưới, giữ Ctrl để đảo chọn, kéo quá mép trên/dưới để danh sách tự cuộn, thả chuột ngoài cửa sổ.
+2. Undo/Redo: đổi tên → Ctrl+Z → Ctrl+Y; di chuyển 20 file sang thư mục con → Ctrl+Z (phải chỉ hiện một hộp tiến trình); xoá vào Thùng rác → Ctrl+Z (file quay về đúng chỗ, có đuôi); tạo thư mục mới → Ctrl+Z; nén ZIP → Ctrl+Z.
+3. Compress to ZIP với một thư mục ~200 MB: cửa sổ không được treo, thanh trạng thái hiện "Compressing…". Extract all một file ZIP.
+4. Quick Preview: tạo một `.pdf` (Microsoft Print to PDF hoặc bất kỳ cách nào không cần mạng) và một `.docx` (Word nếu có, nếu không thì bỏ qua và ghi rõ). Space mở, mũi tên chuyển file, Esc khi handler đang giữ focus, Space đóng. Ảnh `.jpg` và file `.txt` phải hiện nội dung tự vẽ.
+5. Thùng rác trong Luna: xoá 3 file tạm (một file có tên tiếng Việt, một thư mục) vào Thùng rác, mở mục Recycle Bin ở sidebar:
+   - tên hiển thị phải có đuôi, cột Vị trí gốc / Ngày xoá / Kích thước đúng;
+   - Khôi phục 1 mục, Xoá vĩnh viễn 1 mục (có hộp xác nhận);
+   - **Dọn sạch**: chỉ bấm khi Thùng rác **chỉ có** file tạm của bạn; nếu có file khác của người dùng thì **bỏ qua** bước này và ghi rõ;
+   - xoá một file từ Explorer trong lúc đang xem Thùng rác: danh sách phải tự cập nhật.
+6. Ctrl+B thu gọn/mở sidebar, bấm nút ở cuối sidebar, tắt app mở lại phải giữ trạng thái. Mục Network mở được.
+7. Đo CPU rảnh 5 giây (sau khi mở Thùng rác và Quick Preview) và RAM của `luna.exe`.
 
-Yêu cầu:
-1. Chạy app, test từng mục trên một thư mục tạm (tạo trong `D:\tmp`, không dùng thư mục cá nhân, không thao tác trong `C:\Windows`). Đặc biệt kiểm tra: Quick Preview với một file `.pdf`/`.docx` thật (tự tạo bằng PowerShell nếu cần), phím Esc khi handler đang giữ focus, kéo khung khi danh sách cuộn, Ctrl+Z sau khi xoá rồi kiểm tra file thật sự quay về.
-2. Sửa lỗi phát hiện được. Đã biết: kéo thả vào thư mục do shell thực hiện nên **chưa** vào lịch sử Undo, ghi rõ trong báo cáo, không cần sửa ở việc này.
-3. **Không** bấm thử "Set as desktop background", "Default file manager" hay "Install" trên máy thật nếu chưa được đồng ý (đổi cài đặt người dùng).
-4. Báo cáo + chờ OK để commit.
+### 0.2 Sửa những gì còn thiếu
+1. Lỗi nào phát hiện ở 0.1 thì sửa, kèm test nếu là logic pure.
+2. Tách bớt các file sát giới hạn để mỗi file còn dư chỗ (**< 360 dòng**), không đổi hành vi: `crates/luna-app/src/model.rs` (396), `crates/luna-core/src/ops_undo.rs` (395), `crates/luna-app/src/input.rs` (393), `crates/luna-app/src/app.rs` (~395, nếu cần thêm field thì gom vào struct con trước).
+3. Còn tồn tại từ review (làm nếu thời gian cho phép, ghi rõ nếu chưa làm): `Previewer::open` (preview handler) vẫn chạy trên luồng giao diện nên mở Word/PDF lần đầu có thể khựng. Hướng sửa: tạo handler ở một thread STA riêng không được vì `SetWindow` cần HWND cùng thread; thay vào đó hiện ngay khung "Đang mở…" rồi mới gọi `open` ở message kế tiếp (`PostMessageW` tới cửa sổ Quick Preview), để cửa sổ hiện ra tức thì.
+4. Kéo thả file vào thư mục (do shell thực hiện) chưa vào lịch sử Undo: chỉ ghi chú trong báo cáo, không cần sửa.
 
-## Việc 1: Sidebar (phần cuối Nhóm A)
-- **Thùng rác trong Luna**: mục "Recycle Bin" ở sidebar mở một chế độ xem ảo (liệt kê qua shell namespace `FOLDERID_RecycleBinFolder`/`IShellFolder`, không phải đường dẫn file). Cột: Tên, Vị trí gốc, Ngày xoá, Kích thước. Lệnh: Khôi phục, Xoá vĩnh viễn (có xác nhận), Dọn sạch Thùng rác (có xác nhận, dùng `SHEmptyRecycleBinW`). Cập nhật khi Thùng rác thay đổi.
-- **Network**: mục mở `shell:NetworkPlacesFolder` bằng Explorer (chưa cần duyệt mạng trong Luna); nếu gõ `\\máy\share` ở thanh địa chỉ thì Luna duyệt được như thư mục thường (kiểm tra lỗi truy cập hiển thị rõ ràng).
-- **Thu gọn sidebar** thành thanh icon (Ctrl+B và nút ở cuối sidebar), lưu trạng thái trong settings.
-- Test: logic pure (bố cục sidebar thu gọn, hit-test) có unit test; liệt kê Thùng rác có test chạy thật với một file tạm bị xoá vào thùng rồi khôi phục.
+### 0.3 Báo cáo và đề xuất commit
+- Báo cáo theo mẫu ở cuối file, dán output thật của fmt/clippy/test.
+- Đề xuất commit (chờ đồng ý, chỉ add file liên quan, message mô tả đúng):
+  - `fix: batch undo steps per copy-engine operation`
+  - `feat: recycle bin view, network entry and collapsible sidebar`
+  - `refactor: split oversized modules` (nếu có tách file)
+- Xong và được đồng ý thì chuyển sang Việc 2.
 
 ## Việc 2: Nhóm B, các kiểu xem
 - **Column view** (Miller columns): các cột thư mục nối nhau, cột cuối có preview; phím trái/phải chuyển cột.

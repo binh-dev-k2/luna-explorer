@@ -133,8 +133,11 @@ pub fn perform_tracked(
     execute_tracked(&op)
 }
 
-/// Runs `op` with a progress sink attached and returns what it changed.
-fn execute_tracked(op: &IFileOperation) -> Result<Tracked, CoreError> {
+/// Runs `op` with a progress sink attached and returns both its outcome/error and any
+/// changes the sink already observed (so failed or aborted batches keep partial progress).
+pub(crate) fn execute_tracked_partial(
+    op: &IFileOperation,
+) -> (Result<OpOutcome, CoreError>, Vec<Change>) {
     let sink = windows_core::ComObject::new(Sink::new());
     let iface: IFileOperationProgressSink = sink.to_interface();
     // SAFETY: Attaching our sink to our own operation; detached below.
@@ -145,6 +148,12 @@ fn execute_tracked(op: &IFileOperation) -> Result<Tracked, CoreError> {
         let _ = unsafe { op.Unadvise(c) };
     }
     let changes = sink.changes.borrow().clone();
+    (result, changes)
+}
+
+/// Runs `op` with a progress sink attached and returns what it changed.
+fn execute_tracked(op: &IFileOperation) -> Result<Tracked, CoreError> {
+    let (result, changes) = execute_tracked_partial(op);
     result.map(|o| (o, changes))
 }
 

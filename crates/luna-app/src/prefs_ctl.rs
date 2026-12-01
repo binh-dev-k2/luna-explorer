@@ -11,6 +11,8 @@ const UNPIN: u32 = 1;
 const MOVE_UP: u32 = 2;
 const MOVE_DOWN: u32 = 3;
 const NEW_TAB: u32 = 4;
+const EMPTY_BIN: u32 = 5;
+const OPEN_LINK: u32 = 6;
 
 pub(super) struct Prefs {
     path: Option<std::path::PathBuf>,
@@ -74,6 +76,9 @@ impl App {
 
     /// Folder a shell menu acts on: the single selected folder, or the open folder itself.
     fn pin_target(&self, names: &[String]) -> Option<String> {
+        if self.is_recycle() {
+            return None;
+        }
         match names {
             [] if !self.is_home() => Some(self.model.path.clone()),
             [one] => {
@@ -185,7 +190,7 @@ impl App {
             self.side_drag = None;
             return Ok(false);
         }
-        let Some(to) = self.sidebar_hit(x, y) else {
+        let Some(sidebar::SideHit::Item(to)) = self.sidebar_hit(x, y) else {
             return Ok(true);
         };
         let is_pin = |i: usize| {
@@ -204,17 +209,57 @@ impl App {
             pins.insert(b, moved);
             self.save_pins(pins);
             self.side_drag = Some(to);
-            self.side_hover = Some(to);
+            self.side_hover = Some(sidebar::SideHit::Item(to));
             self.render()?;
         }
         Ok(true)
     }
 
-    /// Right-click on a pinned sidebar folder: unpin, reorder, open in a new tab.
+    /// Right-click on a sidebar item: pinned reorder/unpin, Recycle Bin empty, or open in tab.
     pub(super) fn sidebar_menu(&mut self, item: usize, at: POINT) -> Result<()> {
-        let Some(path) = self.side_items.get(item).and_then(|it| it.path.clone()) else {
+        let Some(side_item) = self.side_items.get(item).cloned() else {
             return Ok(());
         };
+        let Some(path) = side_item.path.clone() else {
+            return Ok(());
+        };
+        match side_item.kind {
+            sidebar::ItemKind::RecycleBin => {
+                let id = popup(
+                    self.hwnd,
+                    at,
+                    &[
+                        Item::action(NEW_TAB, ts("Open in new tab")),
+                        Item::Separator,
+                        Item::action(EMPTY_BIN, ts("Empty Recycle Bin")),
+                    ],
+                );
+                match id {
+                    Some(NEW_TAB) => self.new_tab(path, true)?,
+                    Some(EMPTY_BIN) => self.empty_recycle_bin(),
+                    _ => {}
+                }
+                return self.render();
+            }
+            sidebar::ItemKind::Network => {
+                if popup(self.hwnd, at, &[Item::action(OPEN_LINK, ts("Open"))]) == Some(OPEN_LINK) {
+                    self.open_network_folder();
+                }
+                return Ok(());
+            }
+            sidebar::ItemKind::Home => {
+                if popup(
+                    self.hwnd,
+                    at,
+                    &[Item::action(NEW_TAB, ts("Open in new tab"))],
+                ) == Some(NEW_TAB)
+                {
+                    self.new_tab(path, true)?;
+                }
+                return self.render();
+            }
+            _ => {}
+        }
         let Some(pos) = self.prefs.pins.iter().position(|p| same(p, &path)) else {
             let id = popup(
                 self.hwnd,

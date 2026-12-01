@@ -17,6 +17,9 @@ pub enum Act {
     Paste,
     Rename,
     Delete,
+    Restore,
+    DeletePermanent,
+    EmptyRecycleBin,
     CopyPath,
     CopyName,
     Compress,
@@ -47,6 +50,9 @@ impl Act {
             Self::Paste => "Paste",
             Self::Rename => "Rename",
             Self::Delete => "Delete",
+            Self::Restore => "Restore",
+            Self::DeletePermanent => "Delete permanently",
+            Self::EmptyRecycleBin => "Empty Recycle Bin",
             Self::CopyPath => "Copy path",
             Self::CopyName => "Copy name",
             Self::Pin => "Pin to sidebar",
@@ -66,7 +72,7 @@ impl Act {
             Self::Copy => "Ctrl+C",
             Self::Paste => "Ctrl+V",
             Self::Rename => "F2",
-            Self::Delete => "Del",
+            Self::Delete | Self::DeletePermanent => "Del",
             Self::CopyPath => "Ctrl+Shift+C",
             Self::NewFolder => "Ctrl+Shift+N",
             Self::Refresh => "F5",
@@ -80,7 +86,9 @@ impl Act {
             | Self::Share
             | Self::Wallpaper
             | Self::Pin
-            | Self::Unpin => "",
+            | Self::Unpin
+            | Self::Restore
+            | Self::EmptyRecycleBin => "",
         }
     }
 
@@ -99,7 +107,8 @@ impl Act {
             Self::Copy => "\u{E8C8}",
             Self::Paste => "\u{E77F}",
             Self::Rename => "\u{E8AC}",
-            Self::Delete => "\u{E74D}",
+            Self::Delete | Self::DeletePermanent | Self::EmptyRecycleBin => "\u{E74D}",
+            Self::Restore => "\u{E777}",
             Self::CopyPath | Self::CopyName => "\u{E71B}",
             Self::Pin => "\u{E718}",
             Self::Unpin => "\u{E77A}",
@@ -167,6 +176,20 @@ pub fn entries(c: &Context) -> Vec<Entry> {
     }
     v.extend([Some(Act::Properties), Some(Act::More)]);
     v
+}
+
+/// Context menu entries shown inside Luna's Recycle Bin view.
+pub fn recycle_entries(has_selection: bool) -> Vec<Entry> {
+    if has_selection {
+        vec![
+            Some(Act::Restore),
+            Some(Act::DeletePermanent),
+            None,
+            Some(Act::EmptyRecycleBin),
+        ]
+    } else {
+        vec![Some(Act::Refresh), None, Some(Act::EmptyRecycleBin)]
+    }
 }
 
 pub const WIDTH_DIP: f32 = 270.0;
@@ -254,7 +277,10 @@ pub fn paint(p: &mut Painter, items: &[Entry], hot: Option<usize>, w: f32, h: f3
                 pal.hover,
             );
         }
-        let color = if *act == Act::Delete {
+        let color = if matches!(
+            *act,
+            Act::Delete | Act::DeletePermanent | Act::EmptyRecycleBin
+        ) {
             pal.danger
         } else {
             pal.accent
@@ -312,6 +338,13 @@ mod tests {
             Some(&Some(Act::More)),
             "shell menu is always last"
         );
+        let rb_sel = recycle_entries(true);
+        assert!(rb_sel.contains(&Some(Act::Restore)));
+        assert!(rb_sel.contains(&Some(Act::DeletePermanent)));
+        assert!(rb_sel.contains(&Some(Act::EmptyRecycleBin)));
+        let rb_bg = recycle_entries(false);
+        assert!(!rb_bg.contains(&Some(Act::Restore)));
+        assert!(rb_bg.contains(&Some(Act::EmptyRecycleBin)));
     }
 
     #[test]

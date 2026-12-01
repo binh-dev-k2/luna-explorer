@@ -69,15 +69,24 @@ pub fn segments(path: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut cur: Option<String> = Some(path.to_owned());
     while let Some(p) = cur {
-        let label = p
-            .trim_end_matches('\\')
-            .rsplit('\\')
-            .next()
-            .unwrap_or(&p)
-            .to_owned();
-        let label = if label.is_empty() { p.clone() } else { label };
-        out.push((label, p.clone()));
-        cur = parent(&p);
+        let next = parent(&p);
+        let label = if next.is_none() && p.starts_with(r"\\") {
+            p.trim_end_matches('\\').to_owned()
+        } else {
+            let tail = p
+                .trim_end_matches('\\')
+                .rsplit('\\')
+                .next()
+                .unwrap_or(&p)
+                .to_owned();
+            if tail.is_empty() {
+                p.clone()
+            } else {
+                tail
+            }
+        };
+        out.push((label, p));
+        cur = next;
     }
     out.reverse();
     out
@@ -176,5 +185,12 @@ mod tests {
         let labels: Vec<&str> = s.iter().map(|(l, _)| l.as_str()).collect();
         assert_eq!(labels, vec![r"C:", "Users", "binh"]);
         assert_eq!(s[0].1, r"C:\");
+        assert_eq!(
+            segments(r"\\srv\share\sub"),
+            vec![
+                (r"\\srv\share".to_owned(), r"\\srv\share".to_owned()),
+                ("sub".to_owned(), r"\\srv\share\sub".to_owned()),
+            ]
+        );
     }
 }

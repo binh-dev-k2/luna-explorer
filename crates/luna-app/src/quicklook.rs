@@ -13,7 +13,7 @@ use luna_core::preview::{self, Preview};
 use luna_core::preview_handler::Previewer;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::InvalidateRect;
+use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -29,14 +29,24 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub const WM_QL_NAV: u32 = WM_APP + 11;
 /// Posted to this window when background `preview::load` completes.
 const WM_QL_LOADED: u32 = WM_APP + 12;
+/// Posted to this window after initial `"Opening…"` paint so COM handler activation runs cleanly.
+const WM_QL_OPEN: u32 = WM_APP + 15;
 const CLASS: PCWSTR = w!("LunaQuickPreview");
+
+struct PendingOpen {
+    gen: u64,
+    path: String,
+    ext: String,
+}
 
 struct State {
     hwnd: HWND,
     main: HWND,
     shown_path: String,
     gen: u64,
+    opening: bool,
     loading: bool,
+    pending: Option<PendingOpen>,
     previewer: Option<Previewer>,
     fallback: Preview,
     tx: Sender<(u64, Preview)>,
@@ -63,6 +73,10 @@ fn next_gen() -> u64 {
 
 fn accept_loaded(cur_gen: u64, has_handler: bool, rx_gen: u64) -> bool {
     !has_handler && rx_gen == cur_gen
+}
+
+fn accept_open(cur_gen: u64, pending_gen: u64) -> bool {
+    cur_gen == pending_gen
 }
 
 fn register() {
@@ -121,42 +135,81 @@ pub fn show(main: HWND, path: &str, ext: &str, title: &str, is_dir: bool) {
     // SAFETY: Updating our own window's title.
     let _ = unsafe { SetWindowTextW(hwnd, PCWSTR(wtitle.as_ptr())) };
     let gen = next_gen();
-    let previewer = (!is_dir)
-        .then(|| Previewer::open(path, ext, hwnd, paint::client(hwnd)).ok())
-        .flatten();
-    // SAFETY: Checking whether our window was destroyed while COM pumped messages in `open`.
-    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
-        drop(previewer);
-        return;
-    }
-    let loading = previewer.is_none() && !is_dir;
-    let tx_worker = loading.then(|| tx.clone());
-    let reclaim_focus = previewer.is_none();
+    let opening = !is_dir;
+    let pending = opening.then(|| PendingOpen {
+        gen,
+        path: path.to_owned(),
+        ext: ext.to_owned(),
+    });
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
             hwnd,
             main,
             shown_path: path.to_owned(),
             gen,
-            loading,
-            previewer,
+            opening,
+            loading: false,
+            pending,
+            previewer: None,
             fallback: Preview::None,
             tx,
             rx,
         });
     });
-    if let Some(tx_w) = tx_worker {
-        spawn_fallback(gen, path.to_owned(), ext.to_owned(), tx_w, hwnd);
+    // SAFETY: Paints `"Opening…"` (or empty preview for folders) before COM handler creation runs.
+    unsafe {
+        if GetActiveWindow() == hwnd {
+            let _ = SetFocus(Some(hwnd));
+        }
+        let _ = InvalidateRect(Some(hwnd), None, true);
+        let _ = UpdateWindow(hwnd);
+        if opening {
+            let _ = PostMessageW(Some(hwnd), WM_QL_OPEN, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn open_pending(hwnd: HWND) {
+    let job = STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        let st = st.as_mut()?;
+        let pending = st.pending.take()?;
+        accept_open(st.gen, pending.gen).then(|| (pending, st.tx.clone()))
+    });
+    let Some((p, tx)) = job else { return };
+    let previewer = Previewer::open(&p.path, &p.ext, hwnd, paint::client(hwnd)).ok();
+    // SAFETY: Checking whether our window was destroyed while COM pumped messages in `open`.
+    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        drop(previewer);
+        return;
+    }
+    let (applied, stale, spawn_fb, reclaim_focus) = STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        let Some(st) = st.as_mut().filter(|st| accept_open(st.gen, p.gen)) else {
+            return (false, previewer, false, false);
+        };
+        st.opening = false;
+        let has_handler = previewer.is_some();
+        let old = std::mem::replace(&mut st.previewer, previewer);
+        st.loading = !has_handler;
+        (true, old, !has_handler, !has_handler)
+    });
+    drop(stale);
+    if !applied {
+        return;
+    }
+    if spawn_fb {
+        spawn_fallback(p.gen, p.path, p.ext, tx, hwnd);
     }
     if reclaim_focus {
-        // SAFETY: Reclaiming keyboard focus for our Quick Preview window after dropping a handler.
+        // SAFETY: Reclaiming keyboard focus for our Quick Preview window after failed handler open.
         unsafe {
             if GetActiveWindow() == hwnd {
                 let _ = SetFocus(Some(hwnd));
             }
         }
     }
-    // SAFETY: Repainting our own window.
+    // SAFETY: Repainting our own window after handler activation or fallback transition.
     let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
 }
 
@@ -247,17 +300,22 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         }
         WM_PAINT => {
             STATE.with(|s| {
-                if let Ok(st) = s.try_borrow() {
-                    match st.as_ref() {
-                        Some(st) if st.previewer.is_none() => {
-                            paint::paint(hwnd, st.loading, Some(&st.fallback));
-                        }
-                        _ => paint::paint(hwnd, false, None),
+                let guard = s.try_borrow();
+                match guard.as_ref().ok().and_then(|g| g.as_ref()) {
+                    Some(st) if st.previewer.is_none() => {
+                        let status = st
+                            .opening
+                            .then_some("Opening\u{2026}")
+                            .or_else(|| st.loading.then_some("Loading\u{2026}"));
+                        paint::paint(hwnd, status, Some(&st.fallback));
                     }
-                } else {
-                    paint::paint(hwnd, false, None);
+                    _ => paint::paint(hwnd, None, None),
                 }
             });
+            LRESULT(0)
+        }
+        WM_QL_OPEN => {
+            open_pending(hwnd);
             LRESULT(0)
         }
         WM_QL_LOADED => {
@@ -322,12 +380,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
 
 #[cfg(test)]
 mod tests {
-    use super::accept_loaded;
+    use super::{accept_loaded, accept_open};
 
     #[test]
     fn discards_stale_background_previews() {
         assert!(accept_loaded(4, false, 4));
         assert!(!accept_loaded(4, false, 3), "stale generation");
         assert!(!accept_loaded(4, true, 4), "native handler took over");
+        assert!(accept_open(5, 5));
+        assert!(!accept_open(6, 5), "stale open skipped");
     }
 }

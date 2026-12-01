@@ -1,4 +1,4 @@
-//! Sidebar painting, rebuilding and hit testing for the main window.
+//! Sidebar painting, rebuilding, collapsing, and hit testing for the main window.
 
 use super::*;
 
@@ -20,8 +20,10 @@ impl App {
             &self.prefs.pins,
             &self.drives,
             self.scene.scale,
+            self.scene.sidebar_collapsed,
         );
-        let visible = self.scene.height.saturating_sub(self.scene.toolbar_h()) as f32;
+        let side_h = self.scene.height.saturating_sub(self.scene.toolbar_h()) as f32;
+        let visible = sidebar::list_height(side_h, self.scene.scale);
         let (items, scroll) = sidebar::scrolled(items, self.side_scroll, visible, self.scene.scale);
         self.side_items = items;
         self.side_scroll = scroll;
@@ -41,12 +43,30 @@ impl App {
         self.home_sections = sections;
     }
 
-    /// Clickable sidebar item under a window point.
-    pub(super) fn sidebar_hit(&self, x: f32, y: f32) -> Option<usize> {
+    /// Clickable sidebar region under a window point.
+    pub(super) fn sidebar_hit(&self, x: f32, y: f32) -> Option<sidebar::SideHit> {
         let top = self.scene.toolbar_h() as f32;
         if y < top || x < 0.0 || x >= self.scene.sidebar_w as f32 {
             return None;
         }
-        sidebar::hit(&self.side_items, y - top)
+        let side_h = self.scene.height.saturating_sub(self.scene.toolbar_h()) as f32;
+        sidebar::hit_at(&self.side_items, y - top, side_h, self.scene.scale)
+    }
+
+    /// Ctrl+B or sidebar toggle button: collapses/expands the sidebar and persists the state.
+    pub(super) fn toggle_sidebar(&mut self) -> Result<()> {
+        let next = !self.scene.sidebar_collapsed;
+        self.scene.sidebar_collapsed = next;
+        let mut d = crate::display::opts();
+        d.sidebar_collapsed = next;
+        crate::display::set(d);
+        if let Err(e) = self.prefs.update(|s| d.store(s)) {
+            self.flash = Some(format!("Couldn't save settings: {}", e.message()));
+        }
+        self.side_hover = None;
+        self.side_drag = None;
+        self.relayout()?;
+        self.render()?;
+        self.refresh_other_pane()
     }
 }

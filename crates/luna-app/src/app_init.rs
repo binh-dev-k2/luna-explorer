@@ -1,0 +1,145 @@
+//! Main window initialization and folder/virtual navigation.
+
+use super::*;
+
+impl App {
+    pub fn new(hwnd: HWND, dpi: u32, start: String, at: Option<(i32, i32)>) -> Result<Self> {
+        let prefs = prefs_ctl::Prefs::load();
+        let gpu = GpuDevice::new()?;
+        let scene = Scene::new(&gpu, hwnd)?;
+        let scale = dpi as f32 / 96.0;
+        let fonts = Fonts::new(&gpu.dwrite, scale)?;
+        let (ops_tx, ops_rx) = channel();
+        let (recent_tx, recent_rx) = channel();
+        let (preview_tx, preview_rx) = channel();
+        let (update_tx, update_rx) = channel();
+        let mut app = Self {
+            hwnd,
+            gpu,
+            scene,
+            fonts,
+            icons: IconCache::new()?,
+            vp: Viewport::new((ROW_DIP * scale).round(), 0, 1.0),
+            model: DirModel::new(),
+            history: History::default(),
+            sel: Selection::default(),
+            hover: None,
+            drag_grab: None,
+            drag: dnd_ctl::DragState::default(),
+            edit: edit_ctl::EditState::default(),
+            watch: watch_ctl::Watching::new(),
+            prefs,
+            thumbs: thumb_ctl::Thumbs::new(hwnd),
+            col_drag: None,
+            tab_drag: None,
+            menu: None,
+            undo_stack: undo_ctl::UndoStack::default(),
+            rubber: None,
+            launcher: None,
+            update_ready: None,
+            update_quiet: false,
+            update_tx,
+            update_rx,
+            last_tick: None,
+            typed: String::new(),
+            typed_at: Instant::now(),
+            dirty_list: true,
+            dirty_chrome: true,
+            dirty_toolbar: false,
+            dirty_header: false,
+            dirty_status: false,
+            dirty_preview: false,
+            dirty_tabs: false,
+            shortcuts_open: false,
+            settings_open: false,
+            settings_hot: None,
+            split_other: None,
+            header_focus: true,
+            tabs: vec![None],
+            active_tab: 0,
+            closed: Vec::new(),
+            tab_hot: None,
+            preview_open: false,
+            preview_hot: false,
+            split_hot: false,
+            preview: luna_core::preview::Preview::None,
+            preview_for: None,
+            preview_gen: 0,
+            preview_cancel: None,
+            preview_tx,
+            preview_rx,
+            search_active: false,
+            view: crate::display::opts().view,
+            status_hot: None,
+            hot: paint::Hot::default(),
+            header_hot: None,
+            recent: Vec::new(),
+            recent_tx,
+            recent_rx,
+            places: places::known_folders(),
+            drives: places::drives(),
+            side_items: Vec::new(),
+            side_hover: None,
+            side_scroll: 0.0,
+            side_drag: None,
+            home_cards: Vec::new(),
+            home_sections: Vec::new(),
+            home_hover: None,
+            recycle: recycle_ctl::RecycleState::new(),
+            ops_tx,
+            ops_rx,
+            restore: None,
+            flash: None,
+        };
+        app.apply_theme();
+        tab_drag::place_window(hwnd, at, scale);
+        app.register_drop_target();
+        launcher_ctl::register_hotkey(hwnd);
+        app.auto_check_updates();
+        app.navigate(start, false);
+        app.load_recent();
+        Ok(app)
+    }
+
+    pub(super) fn navigate(&mut self, target: String, record: bool) {
+        if record && !self.model.path.is_empty() && self.model.path != target {
+            self.history.visit(self.model.path.clone());
+        }
+        let hwnd = self.hwnd.0 as usize;
+        if target == HOME {
+            self.model.show_home(HOME);
+            self.rebuild_sidebar();
+            self.load_recent();
+        } else if target == crate::recycle::RECYCLE_BIN {
+            self.open_recycle(false);
+        } else {
+            self.model.open(target, move || {
+                // SAFETY: Posting to our window from a worker; a destroyed window just drops it.
+                let _ = unsafe {
+                    PostMessageW(
+                        Some(HWND(hwnd as *mut c_void)),
+                        WM_LISTING,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
+                };
+            });
+        }
+        self.sel.reset(0);
+        self.preview_for = None;
+        self.preview = luna_core::preview::Preview::None;
+        self.dirty_preview = true;
+        self.search_active = false;
+        self.flash = None;
+        self.restore = None;
+        self.hover = None;
+        self.edit.reset();
+        self.clear_thumb_queue();
+        self.vp.count = 0;
+        self.vp.jump_to(0.0);
+        self.dirty_list = true;
+        self.dirty_chrome = true;
+        // Errors here only affect layout; the next resize retries.
+        let _ = self.apply_preview_layout();
+    }
+}

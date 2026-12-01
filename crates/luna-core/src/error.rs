@@ -7,6 +7,8 @@ pub enum CoreError {
     NotFound(String),
     NotADirectory(String),
     AccessDenied(String),
+    AuthFailed(String),
+    NetworkUnavailable(String),
     Win32 { code: u32, path: String },
 }
 
@@ -22,6 +24,8 @@ impl CoreError {
             ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Self::NotFound(path),
             ERROR_ACCESS_DENIED => Self::AccessDenied(path),
             ERROR_DIRECTORY => Self::NotADirectory(path),
+            86 | 1219 | 1311 | 1326 | 1385 | 2202 => Self::AuthFailed(path),
+            51 | 53 | 55 | 67 | 121 | 1203 | 1222 | 1231 | 1232 => Self::NetworkUnavailable(path),
             _ => Self::Win32 { code, path },
         }
     }
@@ -34,6 +38,8 @@ impl fmt::Display for CoreError {
             Self::NotFound(p) => write!(f, "Not found: {p}"),
             Self::NotADirectory(p) => write!(f, "Not a folder: {p}"),
             Self::AccessDenied(p) => write!(f, "Access denied: {p}"),
+            Self::AuthFailed(p) => write!(f, "Network sign-in failed: {p}"),
+            Self::NetworkUnavailable(p) => write!(f, "Network path unreachable: {p}"),
             Self::Win32 { code, path } => write!(f, "Windows error {code}: {path}"),
         }
     }
@@ -55,6 +61,18 @@ mod tests {
             CoreError::from_win32(3, "x"),
             CoreError::NotFound("x".into())
         );
+        for code in [53, 67, 1231] {
+            assert_eq!(
+                CoreError::from_win32(code, r"\\srv\sh"),
+                CoreError::NetworkUnavailable(r"\\srv\sh".into())
+            );
+        }
+        for code in [1326, 1219] {
+            assert_eq!(
+                CoreError::from_win32(code, r"\\srv\sh"),
+                CoreError::AuthFailed(r"\\srv\sh".into())
+            );
+        }
         assert!(matches!(
             CoreError::from_win32(87, "x"),
             CoreError::Win32 { code: 87, .. }
@@ -62,6 +80,14 @@ mod tests {
         assert_eq!(
             CoreError::NotFound(r"C:\a".into()).to_string(),
             r"Not found: C:\a"
+        );
+        assert_eq!(
+            CoreError::NetworkUnavailable(r"\\srv\sh".into()).to_string(),
+            r"Network path unreachable: \\srv\sh"
+        );
+        assert_eq!(
+            CoreError::AuthFailed(r"\\srv\sh".into()).to_string(),
+            r"Network sign-in failed: \\srv\sh"
         );
     }
 }

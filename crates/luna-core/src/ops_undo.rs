@@ -1,16 +1,20 @@
-//! Undoing and redoing tracked file operations, including restoring items from the Recycle Bin.
+//! Undoing and redoing tracked file operations in batches (matching `ops_track::inverse`),
+//! running each group with one `IFileOperation` while preserving partial sink progress.
 
-use crate::ops::{
-    execute, flags, perform_tracked, rename_tracked, shell_item, win_err, OpKind, OpOutcome,
-    OpRequest, Tracked,
-};
-use crate::ops_track::{inverse, Change, Inverse};
+use std::collections::{HashMap, HashSet};
+
+#[path = "ops_undo_plan.rs"]
+mod plan;
+
+use crate::ops::{execute_tracked_partial, flags, shell_item, win_err, OpKind, OpOutcome};
+use crate::ops_track::Change;
 use crate::path::to_wide_z;
 use crate::CoreError;
+use plan::{batch_changes, bin_info_file, plan_batches, Batch};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
-use windows::Win32::UI::Shell::{FileOperation, IFileOperation};
+use windows::Win32::UI::Shell::{FileOperation, IFileOperation, IShellItem};
 
 /// Result of running an undo or redo batch: preserves partial progress on failure/abort.
 #[derive(Debug)]
@@ -24,21 +28,158 @@ pub struct UndoOutcome {
     pub error: Option<CoreError>,
 }
 
-/// The Recycle Bin's info file for a recycled item: `$Rxxxx.ext` -> `$Ixxxx.ext`.
-fn bin_info_file(bin: &str) -> Option<String> {
-    let (dir, name) = bin.rsplit_once('\\')?;
-    let rest = name.strip_prefix("$R")?;
-    Some(format!("{dir}\\$I{rest}"))
+fn failed_batch(remaining: Vec<Change>, err: CoreError) -> UndoOutcome {
+    UndoOutcome {
+        outcome: OpOutcome::Done,
+        done: Vec::new(),
+        remaining,
+        error: Some(err),
+    }
 }
 
-/// Puts a recycled item (`$R…` file in `$Recycle.Bin`) back at `original`, the way the bin
-/// restores: move it home under its old name, then drop its `$I…` info file.
-fn restore(
-    bin: &str,
-    original: &str,
+fn record_err(slot: &mut Option<CoreError>, err: CoreError) {
+    if slot.is_none() {
+        *slot = Some(err);
+    }
+}
+
+fn new_file_op(
+    kind: OpKind,
     owner: Option<HWND>,
     interactive: bool,
-) -> Result<OpOutcome, CoreError> {
+    ops_created: &mut usize,
+) -> Result<IFileOperation, CoreError> {
+    *ops_created += 1;
+    // SAFETY: Creating the in-proc copy engine on a COM-initialized thread.
+    let op: IFileOperation = unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL) }
+        .map_err(|e| win_err(&e, "IFileOperation"))?;
+    // SAFETY: Configuring flags and owner window on our own operation object.
+    unsafe {
+        op.SetOperationFlags(flags(kind, interactive))
+            .map_err(|e| win_err(&e, "flags"))?;
+        if let Some(h) = owner {
+            op.SetOwnerWindow(h).map_err(|e| win_err(&e, "owner"))?;
+        }
+    }
+    Ok(op)
+}
+
+fn finish_op(
+    op: &IFileOperation,
+    queued: usize,
+    err: &mut Option<CoreError>,
+) -> (OpOutcome, Vec<Change>) {
+    if queued == 0 {
+        return (OpOutcome::Done, Vec::new());
+    }
+    let (res, changes) = execute_tracked_partial(op);
+    match res {
+        Ok(outcome) => (outcome, changes),
+        Err(e) => {
+            record_err(err, e);
+            (OpOutcome::Done, changes)
+        }
+    }
+}
+
+fn run_rename(
+    change: &Change,
+    path: &str,
+    new_name: &str,
+    owner: Option<HWND>,
+    interactive: bool,
+    ops_created: &mut usize,
+) -> UndoOutcome {
+    let op = match new_file_op(OpKind::Move, owner, interactive, ops_created) {
+        Ok(op) => op,
+        Err(e) => return failed_batch(vec![change.clone()], e),
+    };
+    let mut error = None;
+    let wide = to_wide_z(new_name);
+    let queued = match shell_item(path).and_then(|item| {
+        // SAFETY: Queueing RenameItem on our operation; `wide` outlives the call.
+        unsafe { op.RenameItem(&item, PCWSTR(wide.as_ptr()), None) }.map_err(|e| win_err(&e, path))
+    }) {
+        Ok(()) => 1,
+        Err(e) => {
+            record_err(&mut error, e);
+            0
+        }
+    };
+    let (outcome, done) = finish_op(&op, queued, &mut error);
+    let remaining = if done.is_empty() {
+        vec![change.clone()]
+    } else {
+        Vec::new()
+    };
+    UndoOutcome {
+        outcome,
+        done,
+        remaining,
+        error,
+    }
+}
+
+fn run_move_or_recycle(
+    kind: OpKind,
+    dest: Option<&str>,
+    items: &[(Change, String)],
+    owner: Option<HWND>,
+    interactive: bool,
+    ops_created: &mut usize,
+) -> UndoOutcome {
+    let orig_list = || items.iter().map(|(c, _)| c.clone()).collect();
+    let dest_item = match dest.map(shell_item).transpose() {
+        Ok(d) => d,
+        Err(e) => return failed_batch(orig_list(), e),
+    };
+    let op = match new_file_op(kind, owner, interactive, ops_created) {
+        Ok(op) => op,
+        Err(e) => return failed_batch(orig_list(), e),
+    };
+    let (mut error, mut queued) = (None, 0);
+    for (_, src) in items {
+        let res = shell_item(src).and_then(|item| {
+            // SAFETY: Queueing MoveItem/DeleteItem on our live IFileOperation.
+            unsafe {
+                match (&dest_item, kind) {
+                    (Some(d), OpKind::Move) => op.MoveItem(&item, d, PCWSTR::null(), None),
+                    _ => op.DeleteItem(&item, None),
+                }
+            }
+            .map_err(|e| win_err(&e, src))
+        });
+        match res {
+            Ok(()) => queued += 1,
+            Err(e) => record_err(&mut error, e),
+        }
+    }
+    let (outcome, done) = finish_op(&op, queued, &mut error);
+    let ok_from: HashSet<String> = done
+        .iter()
+        .filter_map(|c| match (kind, c) {
+            (OpKind::Move, Change::Moved { from, .. }) => Some(from.to_lowercase()),
+            (OpKind::Recycle, Change::Recycled { from, .. }) => Some(from.to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    let remaining = items
+        .iter()
+        .filter(|(_, src)| !ok_from.contains(&src.to_lowercase()))
+        .map(|(orig, _)| orig.clone())
+        .collect();
+    UndoOutcome {
+        outcome,
+        done,
+        remaining,
+        error,
+    }
+}
+
+fn dest_folder_item(
+    original: &str,
+    cache: &mut HashMap<String, IShellItem>,
+) -> Result<(IShellItem, String), CoreError> {
     let (dir, name) = original
         .rsplit_once('\\')
         .ok_or_else(|| CoreError::InvalidPath(original.to_owned()))?;
@@ -47,97 +188,117 @@ fn restore(
     } else {
         dir.to_owned()
     };
-    // SAFETY: Creating the in-proc copy engine on a COM-initialized thread.
-    let op: IFileOperation = unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL) }
-        .map_err(|e| win_err(&e, "IFileOperation"))?;
-    let (item, dest) = (shell_item(bin)?, shell_item(&dir)?);
-    let wide = to_wide_z(name);
-    // SAFETY: Configuring and queueing on our own operation; `wide` outlives the calls.
-    unsafe {
-        op.SetOperationFlags(flags(OpKind::Move, interactive))
-            .map_err(|e| win_err(&e, "flags"))?;
-        if let Some(h) = owner {
-            op.SetOwnerWindow(h).map_err(|e| win_err(&e, "owner"))?;
-        }
-        op.MoveItem(&item, &dest, PCWSTR(wide.as_ptr()), None)
-            .map_err(|e| win_err(&e, bin))?;
+    if let Some(cached) = cache.get(&dir) {
+        return Ok((cached.clone(), name.to_owned()));
     }
-    let outcome = execute(&op)?;
-    if outcome == OpOutcome::Done {
-        if let Some(info) = bin_info_file(bin) {
-            // Without its item the info file would show a ghost entry in the bin.
-            let _ = std::fs::remove_file(info);
-        }
-    }
-    Ok(outcome)
+    let item = shell_item(&dir)?;
+    cache.insert(dir, item.clone());
+    Ok((item, name.to_owned()))
 }
 
-fn apply_step(
-    step: &Inverse,
+fn run_restore(
+    items: &[(Change, String, String)],
     owner: Option<HWND>,
     interactive: bool,
-) -> Result<Tracked, CoreError> {
-    match step {
-        Inverse::Rename { path, new_name } => rename_tracked(path, new_name, owner, interactive),
-        Inverse::Move { sources, dest } => {
-            let req = OpRequest {
-                kind: OpKind::Move,
-                sources: sources.clone(),
-                dest: Some(dest.clone()),
-            };
-            perform_tracked(&req, owner, interactive)
+    ops_created: &mut usize,
+) -> UndoOutcome {
+    let op = match new_file_op(OpKind::Move, owner, interactive, ops_created) {
+        Ok(op) => op,
+        Err(e) => return failed_batch(items.iter().map(|(c, _, _)| c.clone()).collect(), e),
+    };
+    let (mut error, mut queued, mut cache) = (None, 0, HashMap::new());
+    for (_, bin, original) in items {
+        let res = (|| -> Result<(), CoreError> {
+            let item = shell_item(bin)?;
+            let (dest, name) = dest_folder_item(original, &mut cache)?;
+            let wide = to_wide_z(&name);
+            // SAFETY: Queueing MoveItem to restore from Recycle Bin; `wide` outlives the call.
+            unsafe { op.MoveItem(&item, &dest, PCWSTR(wide.as_ptr()), None) }
+                .map_err(|e| win_err(&e, bin))
+        })();
+        match res {
+            Ok(()) => queued += 1,
+            Err(e) => record_err(&mut error, e),
         }
-        Inverse::Recycle { paths } => {
-            let req = OpRequest {
-                kind: OpKind::Recycle,
-                sources: paths.clone(),
-                dest: None,
-            };
-            perform_tracked(&req, owner, interactive)
+    }
+    let (outcome, moved) = finish_op(&op, queued, &mut error);
+    let mut by_from: HashMap<String, String> = HashMap::new();
+    let mut by_to: HashSet<String> = HashSet::new();
+    for c in moved {
+        if let Change::Moved { from, to } = c {
+            by_from.insert(from.to_lowercase(), to.clone());
+            by_to.insert(to.to_lowercase());
         }
-        Inverse::Restore { items } => {
-            let mut restored = Vec::new();
-            let mut outcome = OpOutcome::Done;
-            for (bin, from) in items {
-                outcome = restore(bin, from, owner, interactive)?;
-                if outcome != OpOutcome::Done {
-                    break;
-                }
-                // Restored items are undone (redo) by deleting them again.
-                restored.push(Change::Copied { to: from.clone() });
+    }
+    let (mut done, mut remaining) = (Vec::new(), Vec::new());
+    for (orig, bin, original) in items {
+        if let Some(to) = by_from.get(&bin.to_lowercase()).cloned().or_else(|| {
+            by_to
+                .contains(&original.to_lowercase())
+                .then(|| original.clone())
+        }) {
+            if let Some(info) = bin_info_file(bin) {
+                // Without its item the info file would show a ghost entry in the bin.
+                let _ = std::fs::remove_file(info);
             }
-            Ok((outcome, restored))
+            done.push(Change::Copied { to });
+        } else {
+            remaining.push(orig.clone());
         }
+    }
+    UndoOutcome {
+        outcome,
+        done,
+        remaining,
+        error,
     }
 }
 
-/// Runs the steps that undo (or redo) `changes` item-by-item, keeping partial progress on failure.
-pub fn apply_inverse(changes: &[Change], owner: Option<HWND>, interactive: bool) -> UndoOutcome {
-    let mut done = Vec::new();
-    let mut remaining_rev = Vec::new();
-    let mut error = None;
-    let mut outcome = OpOutcome::Done;
-    let mut iter = changes.iter().rev();
-    while let Some(c) = iter.next() {
-        let steps = inverse(std::slice::from_ref(c));
-        let Some(step) = steps.first() else {
-            continue;
+fn apply_inverse_counted(
+    changes: &[Change],
+    owner: Option<HWND>,
+    interactive: bool,
+    ops_created: &mut usize,
+) -> UndoOutcome {
+    let (mut done, mut remaining_rev, mut error, mut outcome) =
+        (Vec::new(), Vec::new(), None, OpOutcome::Done);
+    let mut batches = plan_batches(changes).into_iter();
+    while let Some(batch) = batches.next() {
+        let out = match &batch {
+            Batch::Rename {
+                change,
+                path,
+                new_name,
+            } => run_rename(change, path, new_name, owner, interactive, ops_created),
+            Batch::Move { dest, items } => run_move_or_recycle(
+                OpKind::Move,
+                Some(dest),
+                items,
+                owner,
+                interactive,
+                ops_created,
+            ),
+            Batch::Recycle { items } => run_move_or_recycle(
+                OpKind::Recycle,
+                None,
+                items,
+                owner,
+                interactive,
+                ops_created,
+            ),
+            Batch::Restore { items } => run_restore(items, owner, interactive, ops_created),
         };
-        match apply_step(step, owner, interactive) {
-            Ok((OpOutcome::Done, ch)) => done.extend(ch),
-            Ok((OpOutcome::Aborted, ch)) => {
-                done.extend(ch);
-                remaining_rev.push(c.clone());
-                remaining_rev.extend(iter.cloned());
-                outcome = OpOutcome::Aborted;
-                break;
+        done.extend(out.done);
+        remaining_rev.extend(out.remaining);
+        if let Some(e) = out.error {
+            record_err(&mut error, e);
+        }
+        if out.outcome == OpOutcome::Aborted {
+            for skipped in batches {
+                remaining_rev.extend(batch_changes(&skipped));
             }
-            Err(e) => {
-                if error.is_none() {
-                    error = Some(e);
-                }
-                remaining_rev.push(c.clone());
-            }
+            outcome = OpOutcome::Aborted;
+            break;
         }
     }
     remaining_rev.reverse();
@@ -149,120 +310,12 @@ pub fn apply_inverse(changes: &[Change], owner: Option<HWND>, interactive: bool)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{apply_inverse, bin_info_file};
-    use crate::ops::{perform_tracked, rename_tracked, OpKind, OpOutcome, OpRequest};
-    use crate::ops_track::Change;
-    use std::fs;
-    use std::path::Path;
-    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-
-    #[test]
-    fn maps_recycle_bin_data_file_to_info_file() {
-        assert_eq!(
-            bin_info_file(r"D:\$Recycle.Bin\S-1-5-21-1\$RABC123.txt").as_deref(),
-            Some(r"D:\$Recycle.Bin\S-1-5-21-1\$IABC123.txt")
-        );
-        assert_eq!(bin_info_file(r"D:\$Recycle.Bin\S-1-5-21-1\other.txt"), None);
-        assert_eq!(bin_info_file("no-backslash"), None);
-    }
-
-    fn com() {
-        // SAFETY: Each test thread initializes its own STA.
-        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    }
-
-    fn s(p: &Path) -> String {
-        p.to_string_lossy().into_owned()
-    }
-
-    #[test]
-    fn tracked_changes_undo_and_redo() {
-        com();
-        let dir = tempfile::tempdir().unwrap();
-        let sub = dir.path().join("sub");
-        fs::create_dir(&sub).unwrap();
-        let a = dir.path().join("luna-undo-a.txt");
-        fs::write(&a, "a").unwrap();
-        // Rename, then undo it.
-        let (_, ch) = rename_tracked(&s(&a), "luna-undo-b.txt", None, false).unwrap();
-        let b = dir.path().join("luna-undo-b.txt");
-        assert_eq!(
-            ch,
-            vec![Change::Renamed {
-                from: s(&a),
-                to: s(&b)
-            }]
-        );
-        let redo = apply_inverse(&ch, None, false);
-        assert!(redo.error.is_none() && redo.remaining.is_empty());
-        assert!(a.exists() && !b.exists(), "rename undone");
-        let back = apply_inverse(&redo.done, None, false);
-        assert!(back.error.is_none() && b.exists(), "and redone");
-        // Move into `sub`, then undo.
-        let req = OpRequest {
-            kind: OpKind::Move,
-            sources: vec![s(&b)],
-            dest: Some(s(&sub)),
-        };
-        let (_, ch) = perform_tracked(&req, None, false).unwrap();
-        assert!(matches!(&ch[..], [Change::Moved { .. }]));
-        let mv = apply_inverse(&ch, None, false);
-        assert!(mv.error.is_none() && b.exists(), "move undone");
-        // Recycle, then restore from the Recycle Bin.
-        let req = OpRequest {
-            kind: OpKind::Recycle,
-            sources: vec![s(&b)],
-            dest: None,
-        };
-        let (_, ch) = perform_tracked(&req, None, false).unwrap();
-        assert!(!b.exists());
-        assert!(
-            matches!(&ch[..], [Change::Recycled { .. }]),
-            "expected recycled change, got {ch:?}"
-        );
-        if let [Change::Recycled { bin, .. }] = &ch[..] {
-            let info = bin_info_file(bin);
-            let out = apply_inverse(&ch, None, false);
-            assert_eq!(out.outcome, OpOutcome::Done);
-            assert!(
-                out.error.is_none() && b.exists(),
-                "restored from Recycle Bin"
-            );
-            if let Some(i) = info {
-                assert!(
-                    !Path::new(&i).exists(),
-                    "ghost $I info file should be removed: {i}"
-                );
-            }
-        }
-        fs::remove_file(&b).ok();
-    }
-
-    #[test]
-    fn partial_undo_keeps_missing_item_in_remaining() {
-        com();
-        let dir = tempfile::tempdir().unwrap();
-        let sub = dir.path().join("sub");
-        fs::create_dir(&sub).unwrap();
-        let f1 = dir.path().join("f1.txt");
-        let f2 = dir.path().join("f2.txt");
-        fs::write(&f1, "1").unwrap();
-        fs::write(&f2, "2").unwrap();
-        let req = OpRequest {
-            kind: OpKind::Move,
-            sources: vec![s(&f1), s(&f2)],
-            dest: Some(s(&sub)),
-        };
-        let (_, ch) = perform_tracked(&req, None, false).unwrap();
-        assert_eq!(ch.len(), 2);
-        // Remove the second moved file manually before Undo.
-        fs::remove_file(sub.join("f2.txt")).unwrap();
-        let out = apply_inverse(&ch, None, false);
-        assert!(out.error.is_some());
-        assert!(f1.exists(), "first file should still be moved back");
-        assert_eq!(out.done.len(), 1);
-        assert_eq!(out.remaining.len(), 1);
-    }
+/// Runs batched inverse operations matching `ops_track::inverse()`, keeping partial sink progress.
+pub fn apply_inverse(changes: &[Change], owner: Option<HWND>, interactive: bool) -> UndoOutcome {
+    let mut ops_created = 0;
+    apply_inverse_counted(changes, owner, interactive, &mut ops_created)
 }
+
+#[cfg(test)]
+#[path = "ops_undo_tests.rs"]
+mod tests;

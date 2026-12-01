@@ -50,6 +50,9 @@ impl App {
 
     /// `WM_THUMBS`: store results and repaint the rows that can now show them.
     pub(super) fn on_thumbs(&mut self) -> Result<()> {
+        if self.is_recycle() {
+            return Ok(());
+        }
         let mut names = HashSet::new();
         let dir = self.model.path.clone();
         while let Ok((key, outcome)) = self.thumbs.rx.try_recv() {

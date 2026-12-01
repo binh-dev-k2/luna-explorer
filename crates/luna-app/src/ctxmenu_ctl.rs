@@ -51,15 +51,19 @@ impl App {
                 .unwrap_or_default(),
             _ => String::new(),
         };
-        let items = ctxmenu::entries(&Context {
-            items: names.len(),
-            zip: ext == "zip",
-            image: luna_core::shellx::is_wallpaper_ext(&ext),
-            folder,
-            pinned,
-            can_paste: names.is_empty() && clipboard::get_files(self.hwnd).is_some(),
-            background: names.is_empty(),
-        });
+        let items = if self.is_recycle() {
+            ctxmenu::recycle_entries(on_items && !names.is_empty())
+        } else {
+            ctxmenu::entries(&Context {
+                items: names.len(),
+                zip: ext == "zip",
+                image: luna_core::shellx::is_wallpaper_ext(&ext),
+                folder,
+                pinned,
+                can_paste: names.is_empty() && clipboard::get_files(self.hwnd).is_some(),
+                background: names.is_empty(),
+            })
+        };
         let mut client = at;
         // SAFETY: Converting a screen point for our own window.
         let _ = unsafe { ScreenToClient(self.hwnd, &raw mut client) };
@@ -204,6 +208,9 @@ impl App {
             Act::Paste => self.paste(),
             Act::Rename => self.start_rename()?,
             Act::Delete => self.delete_selected(false),
+            Act::Restore => self.restore_recycle_selected(),
+            Act::DeletePermanent => self.delete_recycle_selected(),
+            Act::EmptyRecycleBin => self.empty_recycle_bin(),
             Act::CopyPath if names.is_empty() => {
                 let text = self.model.path.clone();
                 self.flash = Some(match clipboard::set_text(self.hwnd, &text) {

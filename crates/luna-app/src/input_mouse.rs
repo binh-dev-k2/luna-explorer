@@ -1,0 +1,197 @@
+//! Left-button mouse handling and hit testing for the main window.
+
+use super::*;
+
+impl App {
+    /// Toolbar uses window coordinates; header/list use coordinates right of the sidebar.
+    pub(super) fn hit(&self, x: f32, y: f32) -> Hit {
+        let s = self.scene.scale;
+        let lx = x - self.scene.sidebar_w as f32;
+        if y >= self.scene.height.saturating_sub(self.scene.status_h()) as f32 && lx >= 0.0 {
+            let w = self.scene.content_w() as f32;
+            let (sa, sb) = crate::layout::split_button_x(w, s);
+            if lx >= sa && lx < sb {
+                return Hit::SplitToggle;
+            }
+            let (pa, pb) = crate::layout::preview_button_x(w, s);
+            if lx >= pa && lx < pb {
+                return Hit::PreviewToggle;
+            }
+            return crate::layout::VIEWS
+                .iter()
+                .enumerate()
+                .find(|(i, _)| {
+                    let (a, b) = crate::layout::view_button_x(*i, w, s);
+                    lx >= a && lx < b
+                })
+                .map_or(Hit::Nothing, |(_, v)| Hit::ViewButton(*v));
+        }
+        let tabs_h = self.scene.tabs_h() as f32;
+        if y < tabs_h {
+            let strip = crate::tabstrip::layout(self.tabs.len(), self.scene.width as f32, s);
+            return crate::tabstrip::hit(&strip, x, s).map_or(Hit::Nothing, Hit::Tab);
+        }
+        if y < self.scene.toolbar_h() as f32 {
+            return hit_test(
+                x,
+                y - tabs_h,
+                self.scene.width as f32,
+                s,
+                &self.scene.crumbs,
+            );
+        }
+        let lx = x - self.scene.list_x() as f32;
+        if lx < 0.0 || lx >= self.scene.list_w() as f32 {
+            return Hit::Nothing;
+        }
+        match hit_test(lx, y - tabs_h, self.scene.list_w() as f32, s, &[]) {
+            // Grid header and Recycle Bin use fixed headers rather than resizable folder columns.
+            Hit::ColumnEdge(_) if self.view == crate::layout::View::Grid || self.is_recycle() => {
+                Hit::Nothing
+            }
+            Hit::Header(_) if self.is_recycle() => {
+                crate::recycle::header_column(lx, self.scene.list_w() as f32, s)
+                    .map_or(Hit::Nothing, Hit::Header)
+            }
+            Hit::Header(_) if self.view == crate::layout::View::Grid => {
+                crate::layout::sort_chip_at(lx, s).map_or(Hit::Nothing, Hit::Header)
+            }
+            other => other,
+        }
+    }
+
+    pub(super) fn on_left_down(&mut self, x: f32, y: f32, double: bool, keys: usize) -> Result<()> {
+        if self.settings_open {
+            return self.settings_click(x, y);
+        }
+        if self.menu_click(x, y)? || self.launcher_click(x, y)? {
+            return Ok(());
+        }
+        if self.edit_click(x, y, double)? {
+            return Ok(());
+        }
+        if !self.shortcuts_open {
+            // A click in the other pane focuses it first; the click then acts there.
+            self.focus_pane_at(x, y)?;
+        }
+        if self.shortcuts_open {
+            self.toggle_shortcuts();
+            return self.render();
+        }
+        if let Some(i) = self.home_hit(x, y) {
+            self.open_card(i);
+            return self.render();
+        }
+        if matches!(self.hit(x, y), Hit::Button(_) | Hit::Crumb(_)) {
+            self.hot.pressed = true;
+            self.dirty_toolbar = true;
+        }
+        let s = self.scene.scale;
+        match self.sidebar_hit(x, y) {
+            Some(sidebar::SideHit::Toggle) => {
+                self.focus_search(false);
+                self.toggle_sidebar()?;
+                return Ok(());
+            }
+            Some(sidebar::SideHit::Item(i)) => {
+                if self.side_items[i].kind == sidebar::ItemKind::Network {
+                    self.open_network_folder();
+                    return Ok(());
+                }
+                self.press_pin(i);
+                if let Some(path) = self.side_items[i].path.clone() {
+                    self.navigate(path, true);
+                    return self.render();
+                }
+            }
+            None => {}
+        }
+        let hit = self.hit(x, y);
+        self.focus_search(hit == Hit::Search);
+        match hit {
+            Hit::Search => self.render(),
+            Hit::Button(b) => {
+                self.press(b);
+                self.render()
+            }
+            Hit::Crumb(i) => {
+                if let Some(p) = self.scene.crumb_path(i).map(str::to_owned) {
+                    self.navigate(p, true);
+                }
+                self.render()
+            }
+            Hit::Header(key) => {
+                self.model.set_sort(key);
+                if self.is_recycle() {
+                    self.sync_recycle_view();
+                }
+                self.sel.reset(self.model.entries.len());
+                self.dirty_list = true;
+                self.dirty_chrome = true;
+                self.render()
+            }
+            Hit::Scrollbar => {
+                let (h, ty) = thumb_geometry(&self.vp, 32.0 * s);
+                let local = y - self.scene.list_top() as f32;
+                let grab = if (ty..ty + h).contains(&local) {
+                    local - ty
+                } else {
+                    h / 2.0
+                };
+                self.drag_grab = Some(grab);
+                // SAFETY: Capture the mouse for our window during the drag.
+                unsafe { SetCapture(self.hwnd) };
+                self.drag_to(local - grab);
+                self.render()
+            }
+            Hit::List => {
+                let row = self.item_at(x, y - self.scene.list_top() as f32);
+                let (ctrl, shift) = (keys & MK_CONTROL != 0, keys & MK_SHIFT != 0);
+                if self.press_row(x, y, row.filter(|_| !double), !ctrl && !shift) {
+                    // Selected row: keep the selection so it can be dragged as a whole.
+                    return Ok(());
+                }
+                self.change_selection(
+                    |sel| match row {
+                        Some(r) if shift => sel.extend_to(r, ctrl),
+                        Some(r) if ctrl => sel.toggle(r),
+                        Some(r) => sel.click(r),
+                        None if !ctrl && !shift => sel.reset(sel_len(sel)),
+                        None => {}
+                    },
+                    None,
+                )?;
+                if double && row.is_some() && !ctrl && !shift {
+                    self.open_selected();
+                    return self.render();
+                }
+                if row.is_none() && !double {
+                    self.start_rubber(x, y, ctrl);
+                }
+                Ok(())
+            }
+            Hit::Address => self.start_address(),
+            Hit::Tab(t) => {
+                self.on_tab_hit(t)?;
+                if let crate::tabstrip::TabHit::Tab(i) = t {
+                    self.press_tab(i, x);
+                }
+                self.render()
+            }
+            Hit::ColumnEdge(col) => self.start_col_drag(col, double),
+            Hit::SplitToggle => {
+                self.toggle_split()?;
+                self.render()
+            }
+            Hit::PreviewToggle => {
+                self.toggle_preview()?;
+                self.render()
+            }
+            Hit::ViewButton(v) => {
+                self.set_view(v);
+                self.render()
+            }
+            Hit::Nothing => Ok(()),
+        }
+    }
+}

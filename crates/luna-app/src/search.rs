@@ -13,6 +13,9 @@ impl App {
     /// Applies the query, resetting selection and scroll.
     fn apply_filter(&mut self, query: &str) {
         self.model.set_filter(query);
+        if self.is_recycle() {
+            self.sync_recycle_view();
+        }
         self.sel.reset(self.model.entries.len());
         self.hover = None;
         self.vp.jump_to(0.0);
@@ -22,7 +25,7 @@ impl App {
 
     /// Enter in the search box: search every subfolder (results stream into the list).
     pub(super) fn deep_search(&mut self, query: &str) -> Result<()> {
-        if self.is_home() {
+        if self.is_home() || self.is_recycle() {
             return Ok(());
         }
         self.search_active = false;

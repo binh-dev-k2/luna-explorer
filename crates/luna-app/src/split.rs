@@ -14,7 +14,7 @@ impl App {
             return Ok(());
         }
         let mut model = DirModel::new();
-        if self.is_home() {
+        if self.is_home() || self.is_recycle() {
             model.show_home(HOME);
         } else {
             model.open(self.model.path.clone(), self.listing_notify());

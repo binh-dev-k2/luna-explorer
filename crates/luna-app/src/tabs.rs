@@ -107,6 +107,9 @@ impl App {
         self.vp.jump_to(state.offset);
         self.dirty_list = true;
         self.dirty_chrome = true;
+        if self.is_recycle() {
+            self.open_recycle(false);
+        }
         self.update_preview();
         Ok(())
     }
@@ -147,6 +150,8 @@ impl App {
             let mut model = DirModel::new();
             if path == HOME {
                 model.show_home(HOME);
+            } else if path == crate::recycle::RECYCLE_BIN {
+                model.show_virtual(&path, LoadState::Loading);
             } else {
                 model.open(path, self.listing_notify());
             }
@@ -263,6 +268,8 @@ impl App {
             homes.push(p == HOME);
             let title = if p == HOME {
                 "Home".to_owned()
+            } else if p == crate::recycle::RECYCLE_BIN {
+                crate::i18n::ts("Recycle Bin").to_owned()
             } else {
                 path::segments(p)
                     .last()
@@ -317,7 +324,7 @@ impl App {
             Hit::Tab(crate::tabstrip::TabHit::Tab(i) | crate::tabstrip::TabHit::Close(i)) => {
                 self.close_tab(i)?
             }
-            Hit::List => {
+            Hit::List if !self.is_recycle() => {
                 let row = self.item_at(x, y - self.scene.list_top() as f32);
                 if let Some(e) = row
                     .and_then(|i| self.model.entries.get(i))

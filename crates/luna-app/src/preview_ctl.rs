@@ -15,9 +15,9 @@ impl App {
         Ok(())
     }
 
-    /// Re-lays out the content area for the pane (hidden on Home).
+    /// Re-lays out the content area for the pane (hidden on Home and Recycle Bin).
     pub(super) fn apply_preview_layout(&mut self) -> Result<()> {
-        let open = self.preview_open && !self.is_home();
+        let open = self.preview_open && !self.is_home() && !self.is_recycle();
         if self.scene.preview_open == open {
             return Ok(());
         }
@@ -41,7 +41,7 @@ impl App {
 
     /// Starts loading the target if it changed. Details show immediately; media arrives later.
     pub(super) fn update_preview(&mut self) {
-        if !self.scene.preview_open {
+        if !self.scene.preview_open || self.is_recycle() {
             return;
         }
         let target = self.preview_target().cloned();

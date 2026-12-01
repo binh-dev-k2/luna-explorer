@@ -28,11 +28,12 @@ impl Watching {
 impl App {
     /// Starts/stops watchers so exactly the visible folders are watched. Cheap when unchanged.
     pub(super) fn sync_watchers(&mut self) {
+        self.sync_recycle_watcher();
         let mut want = vec![self.model.path.clone()];
         if self.scene.split {
             want.extend(self.split_other.as_ref().map(|o| o.path().to_owned()));
         }
-        want.retain(|p| !p.is_empty() && p != HOME);
+        want.retain(|p| !p.is_empty() && p != HOME && p != crate::recycle::RECYCLE_BIN);
         self.watch
             .list
             .retain(|(p, _)| want.iter().any(|w| w.eq_ignore_ascii_case(p)));
@@ -86,6 +87,10 @@ impl App {
     /// listing lands; selection and focus follow names, the scroll position stays put.
     fn refresh_in_place(&mut self) {
         if self.is_home() {
+            return;
+        }
+        if self.is_recycle() {
+            self.on_recycle_changed();
             return;
         }
         let names = self.selected_names();

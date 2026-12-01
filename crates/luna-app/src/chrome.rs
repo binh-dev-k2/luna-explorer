@@ -57,6 +57,8 @@ impl App {
             self.drag.drop_row,
             self.edit.rename_view(),
             &self.model.path,
+            (self.model.path == crate::recycle::RECYCLE_BIN)
+                .then_some(self.recycle.visible.as_slice()),
         );
         self.scene.sync_list(
             &self.fonts,
@@ -246,6 +248,9 @@ impl App {
             {
                 Some(crate::i18n::no_match(self.model.filter()))
             }
+            LoadState::Ready if self.model.entries.is_empty() && self.is_recycle() => {
+                Some("Recycle Bin is empty".to_owned())
+            }
             LoadState::Ready if self.model.entries.is_empty() => {
                 Some("This folder is empty".to_owned())
             }
@@ -285,10 +290,13 @@ impl App {
     }
 }
 
-/// Up from a folder goes to its parent; up from a drive or share root goes to Home.
+/// Up from a folder goes to its parent; up from a drive, share root or Recycle Bin goes to Home.
 fn up_target(cur: &str) -> Option<String> {
     if cur == HOME {
         return None;
+    }
+    if cur == crate::recycle::RECYCLE_BIN {
+        return Some(HOME.to_owned());
     }
     path::parent(cur).or_else(|| Some(HOME.to_owned()))
 }

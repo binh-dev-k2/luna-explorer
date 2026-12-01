@@ -37,6 +37,9 @@ pub enum OpResult {
         job: super::undo_ctl::Job,
         outcome: luna_core::ops::UndoOutcome,
     },
+    Status {
+        message: Option<String>,
+    },
 }
 
 impl App {
@@ -154,6 +157,9 @@ impl App {
                 OpResult::Inverse { job, outcome } => {
                     message = self.undo_stack.apply_outcome(job, outcome);
                 }
+                OpResult::Status { message: msg } => {
+                    message = msg;
+                }
             }
         }
         if any {
@@ -172,6 +178,10 @@ impl App {
     }
 
     pub(super) fn delete_selected(&mut self, permanent: bool) {
+        if self.is_recycle() {
+            self.delete_recycle_selected();
+            return;
+        }
         let kind = if permanent {
             OpKind::Delete
         } else {
@@ -186,6 +196,9 @@ impl App {
     }
 
     pub(super) fn copy_selected(&mut self, cut: bool) {
+        if self.is_recycle() {
+            return;
+        }
         let paths = self.selected_paths();
         if paths.is_empty() {
             return;
@@ -202,6 +215,9 @@ impl App {
     }
 
     pub(super) fn copy_paths(&mut self) {
+        if self.is_recycle() {
+            return;
+        }
         let text = self.selected_paths().join("\r\n");
         if text.is_empty() {
             return;
@@ -214,7 +230,7 @@ impl App {
     }
 
     pub(super) fn paste(&mut self) {
-        if self.is_home() {
+        if self.is_home() || self.is_recycle() {
             return;
         }
         let Some((sources, cut)) = clipboard::get_files(self.hwnd) else {
@@ -230,7 +246,7 @@ impl App {
     }
 
     pub(super) fn create_folder(&mut self) {
-        if self.is_home() {
+        if self.is_home() || self.is_recycle() {
             return;
         }
         match ops::new_folder(&self.model.path) {
@@ -252,7 +268,7 @@ impl App {
     /// Shows the native shell menu at screen point `at` for the selection, or the folder
     /// background when `on_items` is false. `extended` adds Shift-only verbs.
     pub(super) fn context_menu(&mut self, at: POINT, on_items: bool, extended: bool) {
-        if self.is_home() {
+        if self.is_home() || self.is_recycle() {
             return;
         }
         let names = if on_items {
@@ -288,6 +304,9 @@ impl App {
     }
 
     pub(super) fn open_selected(&mut self) {
+        if self.is_recycle() {
+            return;
+        }
         let target = self.sel.single().or(self.sel.focus);
         let Some(e) = target.and_then(|i| self.model.entries.get(i)) else {
             return;
@@ -313,10 +332,16 @@ impl App {
 
     /// Split view: copy (or move) the selection into the other pane's folder.
     pub(super) fn transfer_to_other(&mut self, move_items: bool) {
+        if self.is_recycle() {
+            return;
+        }
         let Some(dest) = self.split_other.as_ref().map(|o| o.path().to_owned()) else {
             return;
         };
-        if dest == crate::home::HOME || dest.eq_ignore_ascii_case(&self.model.path) {
+        if dest == crate::home::HOME
+            || dest == crate::recycle::RECYCLE_BIN
+            || dest.eq_ignore_ascii_case(&self.model.path)
+        {
             self.flash = Some("Open a different folder in the other pane".to_owned());
             self.dirty_status = true;
             return;

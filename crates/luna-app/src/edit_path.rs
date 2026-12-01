@@ -57,12 +57,25 @@ pub(super) fn resolve_typed(text: &str, cur: &str) -> Typed {
     if t.eq_ignore_ascii_case("home") {
         return Typed::Home;
     }
+    if t.eq_ignore_ascii_case("recycle bin")
+        || t.eq_ignore_ascii_case("thùng rác")
+        || t.eq_ignore_ascii_case(crate::recycle::RECYCLE_BIN)
+    {
+        return Typed::Folder(crate::recycle::RECYCLE_BIN.to_owned());
+    }
     if t.to_ascii_lowercase().starts_with("shell:") || t.contains("://") {
         return Typed::Shell(t.to_owned());
     }
     let expanded = expand_env(t);
+    if expanded.starts_with("\\\\") || expanded.starts_with("//") {
+        return match luna_core::path::normalize_extended(&expanded) {
+            Ok(ext) => Typed::Folder(luna_core::path::display(&ext)),
+            Err(_) => Typed::NotFound(t.to_owned()),
+        };
+    }
     let p = std::path::Path::new(&expanded);
-    let joined = if p.is_absolute() || expanded.starts_with("\\\\") || cur == HOME {
+    let no_base = cur == HOME || cur == crate::recycle::RECYCLE_BIN;
+    let joined = if p.is_absolute() || no_base {
         p.to_path_buf()
     } else {
         std::path::Path::new(cur).join(p)
@@ -245,6 +258,22 @@ mod tests {
         );
         assert_eq!(resolve_typed("  ", &root), Typed::Empty);
         assert_eq!(resolve_typed("Home", &root), Typed::Home);
+        assert_eq!(
+            resolve_typed("Recycle Bin", &root),
+            Typed::Folder(crate::recycle::RECYCLE_BIN.into())
+        );
+        assert_eq!(
+            resolve_typed(r"\\server\share", HOME),
+            Typed::Folder(r"\\server\share".into())
+        );
+        assert_eq!(
+            resolve_typed(r"\\server\share\sub\", HOME),
+            Typed::Folder(r"\\server\share\sub".into())
+        );
+        assert_eq!(
+            resolve_typed(r"\\server", HOME),
+            Typed::NotFound(r"\\server".into())
+        );
     }
 
     #[test]

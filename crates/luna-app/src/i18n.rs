@@ -75,10 +75,28 @@ const DRIVES: [(&str, &str); 5] = [
     ("Drive", "Ổ đĩa"),
 ];
 
+/// Prefix error labels as `(English, Vietnamese)`.
+const ERRORS: [(&str, &str); 6] = [
+    ("Invalid path: ", "Đường dẫn không hợp lệ: "),
+    ("Not found: ", "Không tìm thấy: "),
+    ("Not a folder: ", "Không phải thư mục: "),
+    ("Access denied: ", "Không có quyền truy cập: "),
+    ("Network sign-in failed: ", "Xác thực mạng thất bại: "),
+    (
+        "Network path unreachable: ",
+        "Không thể kết nối đường dẫn mạng: ",
+    ),
+];
+
 /// Vietnamese for `s`, including the patterns that carry numbers or names.
 fn translate(s: &str) -> Option<String> {
     if let Some(v) = exact(s) {
         return Some(v.to_owned());
+    }
+    for (en, vi) in ERRORS {
+        if let Some(rest) = s.strip_prefix(en) {
+            return Some(format!("{vi}{rest}"));
+        }
     }
     // Sorted column headers: "Name ↑".
     for arrow in [" \u{2191}", " \u{2193}"] {
@@ -276,6 +294,19 @@ pub fn pinned_n(n: usize) -> String {
     )
 }
 
+pub fn confirm_delete_permanent(names: &[String]) -> String {
+    match names {
+        [one] => pick(
+            format!("Permanently delete \u{201C}{one}\u{201D}?"),
+            format!("Xoá vĩnh viễn \u{201C}{one}\u{201D}?"),
+        ),
+        many => pick(
+            format!("Permanently delete {} items?", many.len()),
+            format!("Xoá vĩnh viễn {} mục?", many.len()),
+        ),
+    }
+}
+
 /// "1.2 MB • 3 files • 1 folder".
 pub fn stats(size: &str, files: usize, folders: usize) -> String {
     let dot = " \u{2022} ";
@@ -316,6 +347,11 @@ mod tests {
         );
         assert_eq!(translate("Ctrl+C"), None, "keys stay as typed");
         assert_eq!(translate("My Long File"), None, "not a type label");
+        assert_eq!(
+            translate(r"Network path unreachable: \\srv\sh").as_deref(),
+            Some(r"Không thể kết nối đường dẫn mạng: \\srv\sh")
+        );
+        assert_eq!(translate("Recycle Bin").as_deref(), Some("Thùng rác"));
     }
 
     #[test]
@@ -330,6 +366,18 @@ mod tests {
         set_lang(Lang::Vietnamese);
         assert_eq!(items(3), "3 mục");
         assert_eq!(t("Settings"), "Cài đặt");
+        assert_eq!(
+            confirm_delete_permanent(&["a.txt".into()]),
+            "Xoá vĩnh viễn \u{201C}a.txt\u{201D}?"
+        );
+        assert_eq!(
+            confirm_delete_permanent(&["a".into(), "b".into()]),
+            "Xoá vĩnh viễn 2 mục?"
+        );
         set_lang(Lang::English);
+        assert_eq!(
+            confirm_delete_permanent(&["a.txt".into()]),
+            "Permanently delete \u{201C}a.txt\u{201D}?"
+        );
     }
 }

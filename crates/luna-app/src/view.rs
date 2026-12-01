@@ -5,7 +5,9 @@ use super::*;
 impl App {
     /// Title and "size, files, folders" line for the current folder.
     pub(super) fn summary(&self) -> paint::Summary {
-        let title = if self.scene.split {
+        let title = if self.is_recycle() {
+            crate::i18n::ts("Recycle Bin").to_owned()
+        } else if self.scene.split {
             self.model.path.clone()
         } else {
             path::segments(&self.model.path)
@@ -26,10 +28,26 @@ impl App {
         paint::Summary {
             title,
             stats,
-            grid: self.view == crate::layout::View::Grid,
+            grid: self.view == crate::layout::View::Grid && !self.is_recycle(),
+            recycle: self.is_recycle(),
             focused: self.scene.split && self.header_focus,
         }
     }
+
+    pub(super) fn start_animation(&mut self) {
+        if !self.vp.is_animating() {
+            self.last_tick = None;
+        }
+    }
+
+    pub(super) fn is_home(&self) -> bool {
+        self.model.path == HOME
+    }
+}
+
+/// Number of rows a selection is sized for (used to clear while keeping capacity).
+pub(super) fn sel_len(sel: &Selection) -> usize {
+    sel.capacity()
 }
 
 impl App {
@@ -105,38 +123,40 @@ impl App {
     }
 
     pub(super) fn row_height(&self) -> f32 {
-        match self.view {
-            crate::layout::View::Details => (ROW_DIP * self.scene.scale).round(),
-            crate::layout::View::Grid => self.grid().tile_h,
+        if self.is_recycle() || self.view == crate::layout::View::Details {
+            (ROW_DIP * self.scene.scale).round()
+        } else {
+            self.grid().tile_h
         }
     }
 
     /// Number of virtual rows: one per entry, or one per line of tiles.
     pub(super) fn virtual_rows(&self) -> usize {
         let n = self.model.entries.len();
-        match self.view {
-            crate::layout::View::Details => n,
-            crate::layout::View::Grid => self.grid().rows(n),
+        if self.is_recycle() || self.view == crate::layout::View::Details {
+            n
+        } else {
+            self.grid().rows(n)
         }
     }
 
     /// Virtual row containing entry `i`.
     pub(super) fn row_of(&self, i: usize) -> usize {
-        match self.view {
-            crate::layout::View::Details => i,
-            crate::layout::View::Grid => i / self.grid().cols.max(1),
+        if self.is_recycle() || self.view == crate::layout::View::Details {
+            i
+        } else {
+            i / self.grid().cols.max(1)
         }
     }
 
     /// Entry under window x and list-relative y.
     pub(super) fn item_at(&self, x: f32, list_y: f32) -> Option<usize> {
         let row = self.vp.row_at(list_y)?;
-        match self.view {
-            crate::layout::View::Details => Some(row),
-            crate::layout::View::Grid => {
-                let lx = x - self.scene.list_x() as f32;
-                self.grid().item_at(row, lx, self.model.entries.len())
-            }
+        if self.is_recycle() || self.view == crate::layout::View::Details {
+            Some(row)
+        } else {
+            let lx = x - self.scene.list_x() as f32;
+            self.grid().item_at(row, lx, self.model.entries.len())
         }
     }
 
@@ -189,6 +209,8 @@ impl App {
             self.drag.drop_row,
             self.edit.rename_view(),
             &self.model.path,
+            (self.model.path == crate::recycle::RECYCLE_BIN)
+                .then_some(self.recycle.visible.as_slice()),
         );
         self.scene
             .repaint_rows(&self.fonts, &self.icons, &self.model.entries, rows, &style)
@@ -208,9 +230,14 @@ pub(super) fn row_style<'a>(
     drop: Option<usize>,
     edit: Option<(usize, &'a crate::textfield::FieldView)>,
     dir: &'a str,
+    recycle: Option<&'a [luna_core::recycle::RecycleItem]>,
 ) -> RowStyle<'a> {
     RowStyle {
-        view,
+        view: if recycle.is_some() {
+            crate::layout::View::Details
+        } else {
+            view
+        },
         grid,
         row_h,
         width: list_w as f32,
@@ -219,5 +246,6 @@ pub(super) fn row_style<'a>(
         hover,
         drop,
         edit,
+        recycle,
     }
 }

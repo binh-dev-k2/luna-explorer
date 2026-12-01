@@ -71,8 +71,8 @@ unsafe fn draw_text(dc: HDC, rc: RECT, pad: i32, scale: f32, fg: COLORREF, text:
     }
 }
 
-/// Draws fallback content (`Loading…`, decoded image, text, or unsupported message).
-pub(super) fn paint(hwnd: HWND, loading: bool, fallback: Option<&Preview>) {
+/// Draws fallback content (`Opening…`, `Loading…`, decoded image, text, or unsupported message).
+pub(super) fn paint(hwnd: HWND, status: Option<&'static str>, fallback: Option<&Preview>) {
     let mut ps = PAINTSTRUCT::default();
     // SAFETY: Standard BeginPaint/EndPaint pair on our own window; GDI objects created here
     // are selected out and deleted before returning.
@@ -85,8 +85,8 @@ pub(super) fn paint(hwnd: HWND, loading: bool, fallback: Option<&Preview>) {
         let _ = DeleteObject(brush.into());
         let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
         let pad = (24.0 * scale) as i32;
-        if loading {
-            draw_text(dc, rc, pad, scale, fg, crate::i18n::ts("Loading\u{2026}"));
+        if let Some(msg) = status {
+            draw_text(dc, rc, pad, scale, fg, crate::i18n::ts(msg));
         } else if let Some(fb) = fallback {
             match fb {
                 Preview::Image {

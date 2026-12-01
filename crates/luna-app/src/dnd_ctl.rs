@@ -109,7 +109,7 @@ impl App {
             .filter_map(|i| self.model.entries.get(i))
             .map(|e| e.name.clone())
             .collect();
-        if names.is_empty() || self.is_home() {
+        if names.is_empty() || self.is_home() || self.is_recycle() {
             return false;
         }
         let (dir, hwnd) = (self.model.path.clone(), self.hwnd.0 as usize);
@@ -145,8 +145,10 @@ impl App {
         if self.in_pin_zone(x, y) {
             return Ok((Some(dnd::PIN_TARGET.to_owned()), None));
         }
-        if let Some(i) = self.sidebar_hit(x, y) {
-            let p = self.side_items[i].path.clone().filter(|p| p != HOME);
+        if let Some(sidebar::SideHit::Item(i)) = self.sidebar_hit(x, y) {
+            let p = self.side_items[i].path.clone().filter(|p| {
+                p != HOME && p != crate::recycle::RECYCLE_BIN && p != crate::recycle::NETWORK_SHELL
+            });
             return Ok((p, None));
         }
         if let Some(i) = self.home_hit(x, y) {
@@ -158,7 +160,7 @@ impl App {
         if self.focus_pane_at(x, y)? {
             self.drag.drop_row = None;
         }
-        if self.is_home() {
+        if self.is_home() || self.is_recycle() {
             return Ok((None, None));
         }
         let here = Some(self.model.path.clone());

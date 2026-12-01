@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 #[path = "actions.rs"]
 mod actions;
+#[path = "app_init.rs"]
+mod app_init;
 #[path = "chrome.rs"]
 mod chrome;
 #[path = "col_ctl.rs"]
@@ -22,6 +24,8 @@ mod extras_ctl;
 mod host_impl;
 #[path = "input.rs"]
 mod input;
+#[path = "input_mouse.rs"]
+mod input_mouse;
 #[path = "launcher_ctl.rs"]
 mod launcher_ctl;
 #[path = "menu_input.rs"]
@@ -34,6 +38,8 @@ mod prefs_ctl;
 mod preview_ctl;
 #[path = "quicklook_ctl.rs"]
 mod quicklook_ctl;
+#[path = "recycle_ctl.rs"]
+mod recycle_ctl;
 #[path = "rubber.rs"]
 mod rubber;
 #[path = "search.rs"]
@@ -79,7 +85,7 @@ use luna_ui::palette;
 use luna_ui::theme::Fonts;
 use luna_ui::viewport::{thumb_geometry, Viewport};
 pub use tab_drag::parse_at;
-use view::row_style;
+use view::{row_style, sel_len};
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
@@ -193,7 +199,7 @@ pub struct App {
     places: Vec<Place>,
     drives: Vec<Drive>,
     side_items: Vec<sidebar::Item>,
-    side_hover: Option<usize>,
+    side_hover: Option<sidebar::SideHit>,
     /// Sidebar scroll offset in pixels.
     side_scroll: f32,
     /// Pinned sidebar folder being dragged to a new position.
@@ -201,6 +207,7 @@ pub struct App {
     home_cards: Vec<home::Card>,
     home_sections: Vec<home::Section>,
     home_hover: Option<usize>,
+    recycle: recycle_ctl::RecycleState,
     ops_tx: Sender<OpResult>,
     ops_rx: Receiver<OpResult>,
     restore: Option<Restore>,
@@ -209,142 +216,6 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(hwnd: HWND, dpi: u32, start: String, at: Option<(i32, i32)>) -> Result<Self> {
-        let gpu = GpuDevice::new()?;
-        let scene = Scene::new(&gpu, hwnd)?;
-        let scale = dpi as f32 / 96.0;
-        let fonts = Fonts::new(&gpu.dwrite, scale)?;
-        let (ops_tx, ops_rx) = channel();
-        let (recent_tx, recent_rx) = channel();
-        let (preview_tx, preview_rx) = channel();
-        let (update_tx, update_rx) = channel();
-        let mut app = Self {
-            hwnd,
-            gpu,
-            scene,
-            fonts,
-            icons: IconCache::new()?,
-            vp: Viewport::new((ROW_DIP * scale).round(), 0, 1.0),
-            model: DirModel::new(),
-            history: History::default(),
-            sel: Selection::default(),
-            hover: None,
-            drag_grab: None,
-            drag: dnd_ctl::DragState::default(),
-            edit: edit_ctl::EditState::default(),
-            watch: watch_ctl::Watching::new(),
-            prefs: prefs_ctl::Prefs::load(),
-            thumbs: thumb_ctl::Thumbs::new(hwnd),
-            col_drag: None,
-            tab_drag: None,
-            menu: None,
-            undo_stack: undo_ctl::UndoStack::default(),
-            rubber: None,
-            launcher: None,
-            update_ready: None,
-            update_quiet: false,
-            update_tx,
-            update_rx,
-            last_tick: None,
-            typed: String::new(),
-            typed_at: Instant::now(),
-            dirty_list: true,
-            dirty_chrome: true,
-            dirty_toolbar: false,
-            dirty_header: false,
-            dirty_status: false,
-            dirty_preview: false,
-            dirty_tabs: false,
-            shortcuts_open: false,
-            settings_open: false,
-            settings_hot: None,
-            split_other: None,
-            header_focus: true,
-            tabs: vec![None],
-            active_tab: 0,
-            closed: Vec::new(),
-            tab_hot: None,
-            preview_open: false,
-            preview_hot: false,
-            split_hot: false,
-            preview: luna_core::preview::Preview::None,
-            preview_for: None,
-            preview_gen: 0,
-            preview_cancel: None,
-            preview_tx,
-            preview_rx,
-            search_active: false,
-            view: crate::display::opts().view,
-            status_hot: None,
-            hot: paint::Hot::default(),
-            header_hot: None,
-            recent: Vec::new(),
-            recent_tx,
-            recent_rx,
-            places: places::known_folders(),
-            drives: places::drives(),
-            side_items: Vec::new(),
-            side_hover: None,
-            side_scroll: 0.0,
-            side_drag: None,
-            home_cards: Vec::new(),
-            home_sections: Vec::new(),
-            home_hover: None,
-            ops_tx,
-            ops_rx,
-            restore: None,
-            flash: None,
-        };
-        app.apply_theme();
-        tab_drag::place_window(hwnd, at, scale);
-        app.register_drop_target();
-        launcher_ctl::register_hotkey(hwnd);
-        app.auto_check_updates();
-        app.navigate(start, false);
-        app.load_recent();
-        Ok(app)
-    }
-
-    fn navigate(&mut self, target: String, record: bool) {
-        if record && !self.model.path.is_empty() && self.model.path != target {
-            self.history.visit(self.model.path.clone());
-        }
-        let hwnd = self.hwnd.0 as usize;
-        if target == HOME {
-            self.model.show_home(HOME);
-            self.rebuild_sidebar();
-            self.load_recent();
-        } else {
-            self.model.open(target, move || {
-                // SAFETY: Posting to our window from a worker; a destroyed window just drops it.
-                let _ = unsafe {
-                    PostMessageW(
-                        Some(HWND(hwnd as *mut c_void)),
-                        WM_LISTING,
-                        WPARAM(0),
-                        LPARAM(0),
-                    )
-                };
-            });
-        }
-        self.sel.reset(0);
-        self.preview_for = None;
-        self.preview = luna_core::preview::Preview::None;
-        self.dirty_preview = true;
-        self.search_active = false;
-        self.flash = None;
-        self.restore = None;
-        self.hover = None;
-        self.edit.reset();
-        self.clear_thumb_queue();
-        self.vp.count = 0;
-        self.vp.jump_to(0.0);
-        self.dirty_list = true;
-        self.dirty_chrome = true;
-        // Errors here only affect layout; the next resize retries.
-        let _ = self.apply_preview_layout();
-    }
-
     /// Applies a selection change, repaints visible rows and optionally scrolls `reveal` into view.
     fn change_selection(
         &mut self,
@@ -363,6 +234,8 @@ impl App {
             self.drag.drop_row,
             self.edit.rename_view(),
             &self.model.path,
+            (self.model.path == crate::recycle::RECYCLE_BIN)
+                .then_some(self.recycle.visible.as_slice()),
         );
         self.scene
             .repaint_visible(&self.fonts, &self.icons, &self.model.entries, &style)?;
@@ -377,19 +250,4 @@ impl App {
         self.dirty_chrome = true;
         self.render()
     }
-
-    fn start_animation(&mut self) {
-        if !self.vp.is_animating() {
-            self.last_tick = None;
-        }
-    }
-
-    fn is_home(&self) -> bool {
-        self.model.path == HOME
-    }
-}
-
-/// Number of rows a selection is sized for (used to clear while keeping capacity).
-fn sel_len(sel: &Selection) -> usize {
-    sel.capacity()
 }

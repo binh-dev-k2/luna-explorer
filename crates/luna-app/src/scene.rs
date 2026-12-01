@@ -59,6 +59,7 @@ pub struct Scene {
     pub preview_open: bool,
     /// Preview pane width in pixels (0 when closed or too narrow).
     pub preview_w: u32,
+    pub sidebar_collapsed: bool,
     pub sidebar_w: u32,
     pub crumbs: Vec<(f32, f32)>,
     crumb_paths: Vec<String>,
@@ -151,6 +152,7 @@ impl Scene {
                 popup,
                 preview_open: false,
                 preview_w: 0,
+                sidebar_collapsed: crate::display::opts().sidebar_collapsed,
                 sidebar_w: 0,
                 home,
                 status,
@@ -209,7 +211,8 @@ impl Scene {
         self.width = width.max(1);
         self.height = height.max(1);
         self.scale = scale;
-        self.sidebar_w = crate::sidebar::width_for(self.width as f32, scale) as u32;
+        self.sidebar_w =
+            crate::sidebar::width_for(self.width as f32, scale, self.sidebar_collapsed) as u32;
         let pane = (crate::preview_pane::PANE_DIP * scale).round() as u32;
         let room = self.width.saturating_sub(self.sidebar_w);
         self.preview_w = if self.preview_open && room >= pane + (360.0 * scale) as u32 {

@@ -53,6 +53,8 @@ impl Scene {
         let s = self.scale;
         let segs = if current == crate::home::HOME {
             vec![("Home".to_owned(), current.to_owned())]
+        } else if current == crate::recycle::RECYCLE_BIN {
+            vec![("Recycle Bin".to_owned(), current.to_owned())]
         } else {
             path::segments(current)
         };
@@ -90,7 +92,7 @@ impl Scene {
         fonts: &Fonts,
         items: &[crate::sidebar::Item],
         current: &str,
-        hover: Option<usize>,
+        hover: Option<crate::sidebar::SideHit>,
     ) -> Result<()> {
         if self.sidebar_w == 0 {
             return Ok(());
@@ -99,7 +101,15 @@ impl Scene {
         let surface = new_surface(gpu, w, h)?;
         draw_surface(&surface, full(w, h), palette().transparent, |dc| {
             let mut p = Painter::new(dc, fonts, self.scale)?;
-            crate::sidebar::paint(&mut p, items, w as f32, h as f32, current, hover);
+            crate::sidebar::paint(
+                &mut p,
+                items,
+                w as f32,
+                h as f32,
+                current,
+                hover,
+                self.sidebar_collapsed,
+            );
             Ok(())
         })?;
         // SAFETY: Attaching a surface from the same device.

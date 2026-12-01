@@ -46,14 +46,16 @@ impl App {
             // SAFETY: Converting a screen point relative to our own window.
             let _ = unsafe { ScreenToClient(self.hwnd, &raw mut client) };
             let (cx, cy) = (client.x as f32, client.y as f32);
-            if let Some(i) = self.sidebar_hit(cx, cy) {
+            if let Some(sidebar::SideHit::Item(i)) = self.sidebar_hit(cx, cy) {
                 self.sidebar_menu(i, screen)?;
                 return Ok(true);
             }
             match self.hit(cx, cy) {
                 Hit::List => {}
                 Hit::Header(_) | Hit::ColumnEdge(_)
-                    if self.view == crate::layout::View::Details && !self.is_home() =>
+                    if self.view == crate::layout::View::Details
+                        && !self.is_home()
+                        && !self.is_recycle() =>
                 {
                     self.focus_pane_at(cx, cy)?;
                     self.column_menu(screen)?;
@@ -67,7 +69,7 @@ impl App {
             );
             (screen, row.is_some_and(|r| self.sel.contains(r)))
         };
-        if extended {
+        if extended && !self.is_recycle() {
             self.context_menu(at, on_items, true);
             return self.render().map(|()| true);
         }

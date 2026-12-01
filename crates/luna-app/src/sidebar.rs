@@ -1,4 +1,4 @@
-//! Sidebar: Quick access folders and This PC drives. Layout is pure; painting uses glyphs.
+//! Sidebar: Quick access, This PC drives, Recycle Bin and Network. Collapses to an icon rail.
 
 use luna_core::format;
 use luna_core::places::{Drive, DriveKind, Place, PlaceKind};
@@ -7,8 +7,10 @@ use luna_ui::theme::palette;
 use luna_ui::Painter;
 
 pub const SIDEBAR_DIP: f32 = 220.0;
+pub const SIDEBAR_COLLAPSED_DIP: f32 = 52.0;
 /// Below this window width (DIP) the sidebar is hidden to give the list room.
 pub const SIDEBAR_MIN_WINDOW_DIP: f32 = 640.0;
+pub const TOGGLE_DIP: f32 = 38.0;
 const PAD_DIP: f32 = 10.0;
 const SECTION_DIP: f32 = 30.0;
 const PLACE_DIP: f32 = 32.0;
@@ -22,6 +24,8 @@ pub enum ItemKind {
     /// A folder the user pinned.
     Pinned,
     Drive(DriveKind),
+    RecycleBin,
+    Network,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -35,16 +39,41 @@ pub struct Item {
     pub bottom: f32,
 }
 
-/// Sidebar width in pixels for a window width, 0 when too narrow.
-pub fn width_for(window_w: f32, s: f32) -> f32 {
+/// Interactive region hit in the sidebar (either a navigation item or the collapse button).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SideHit {
+    Item(usize),
+    Toggle,
+}
+
+/// Sidebar width in pixels for a window width and collapsed state, 0 when too narrow.
+pub fn width_for(window_w: f32, s: f32, collapsed: bool) -> f32 {
     if window_w < SIDEBAR_MIN_WINDOW_DIP * s {
         0.0
+    } else if collapsed {
+        (SIDEBAR_COLLAPSED_DIP * s).round()
     } else {
         (SIDEBAR_DIP * s).round()
     }
 }
 
-pub fn build(places: &[Place], pins: &[String], drives: &[Drive], s: f32) -> Vec<Item> {
+/// Vertical height above the bottom toggle button.
+pub fn list_height(sidebar_h: f32, s: f32) -> f32 {
+    (sidebar_h - TOGGLE_DIP * s).max(0.0)
+}
+
+/// `true` when local sidebar `y` falls inside the bottom collapse/expand button.
+pub fn hit_toggle(y: f32, sidebar_h: f32, s: f32) -> bool {
+    sidebar_h > 0.0 && y >= list_height(sidebar_h, s) && y < sidebar_h
+}
+
+pub fn build(
+    places: &[Place],
+    pins: &[String],
+    drives: &[Drive],
+    s: f32,
+    collapsed: bool,
+) -> Vec<Item> {
     let mut items = Vec::new();
     let mut y = PAD_DIP * s;
     let mut push = |kind, label: String, path, detail: String, usage, h: f32| {
@@ -67,14 +96,16 @@ pub fn build(places: &[Place], pins: &[String], drives: &[Drive], s: f32) -> Vec
         None,
         PLACE_DIP,
     );
-    push(
-        ItemKind::Section,
-        "Quick access".into(),
-        None,
-        String::new(),
-        None,
-        SECTION_DIP,
-    );
+    if !collapsed {
+        push(
+            ItemKind::Section,
+            "Quick access".into(),
+            None,
+            String::new(),
+            None,
+            SECTION_DIP,
+        );
+    }
     for p in places {
         push(
             ItemKind::Place(p.kind),
@@ -98,16 +129,18 @@ pub fn build(places: &[Place], pins: &[String], drives: &[Drive], s: f32) -> Vec
             PLACE_DIP,
         );
     }
-    push(
-        ItemKind::Section,
-        "This PC".into(),
-        None,
-        String::new(),
-        None,
-        SECTION_DIP,
-    );
+    if !collapsed {
+        push(
+            ItemKind::Section,
+            "This PC".into(),
+            None,
+            String::new(),
+            None,
+            SECTION_DIP,
+        );
+    }
     for d in drives {
-        let detail = if d.total > 0 {
+        let detail = if !collapsed && d.total > 0 {
             format!(
                 "{} free of {}",
                 format::bytes(d.free),
@@ -116,21 +149,40 @@ pub fn build(places: &[Place], pins: &[String], drives: &[Drive], s: f32) -> Vec
         } else {
             String::new()
         };
-        let h = if d.total > 0 { DRIVE_DIP } else { PLACE_DIP };
+        let h = if !collapsed && d.total > 0 {
+            DRIVE_DIP
+        } else {
+            PLACE_DIP
+        };
         push(
             ItemKind::Drive(d.kind),
             d.title(),
             Some(d.root.clone()),
             detail,
-            d.used_fraction(),
+            (!collapsed).then(|| d.used_fraction()).flatten(),
             h,
         );
     }
+    push(
+        ItemKind::RecycleBin,
+        "Recycle Bin".into(),
+        Some(crate::recycle::RECYCLE_BIN.to_owned()),
+        String::new(),
+        None,
+        PLACE_DIP,
+    );
+    push(
+        ItemKind::Network,
+        "Network".into(),
+        Some(crate::recycle::NETWORK_SHELL.to_owned()),
+        String::new(),
+        None,
+        PLACE_DIP,
+    );
     items
 }
 
-/// Shifts items up by `scroll` (clamped so the last item stays reachable). Returns the items
-/// and the scroll actually applied.
+/// Shifts items up by `scroll` (clamped so the last item stays reachable above the toggle strip).
 pub fn scrolled(items: Vec<Item>, scroll: f32, visible: f32, s: f32) -> (Vec<Item>, f32) {
     let content = items.last().map_or(0.0, |it| it.bottom) + PAD_DIP * s;
     let scroll = scroll.clamp(0.0, (content - visible).max(0.0));
@@ -161,6 +213,17 @@ pub fn hit(items: &[Item], y: f32) -> Option<usize> {
         .position(|it| it.path.is_some() && y >= it.top && y < it.bottom)
 }
 
+/// Classifies a sidebar point against the toggle strip and scrollable items.
+pub fn hit_at(items: &[Item], y: f32, sidebar_h: f32, s: f32) -> Option<SideHit> {
+    if y < 0.0 || y >= sidebar_h {
+        return None;
+    }
+    if hit_toggle(y, sidebar_h, s) {
+        return Some(SideHit::Toggle);
+    }
+    hit(items, y).map(SideHit::Item)
+}
+
 fn glyph(kind: &ItemKind) -> &'static str {
     match kind {
         ItemKind::Section => "",
@@ -176,6 +239,8 @@ fn glyph(kind: &ItemKind) -> &'static str {
         ItemKind::Drive(DriveKind::Network) => "\u{E8CE}",
         ItemKind::Drive(DriveKind::Optical) => "\u{E958}",
         ItemKind::Drive(_) => "\u{EDA2}",
+        ItemKind::RecycleBin => "\u{E74D}",
+        ItemKind::Network => "\u{E968}",
     }
 }
 
@@ -187,12 +252,28 @@ pub fn is_current(item: &Item, current: &str) -> bool {
         .is_some_and(|p| norm(p) == norm(current))
 }
 
-pub fn paint(p: &mut Painter, items: &[Item], w: f32, h: f32, current: &str, hover: Option<usize>) {
+pub fn paint(
+    p: &mut Painter,
+    items: &[Item],
+    w: f32,
+    h: f32,
+    current: &str,
+    hover: Option<SideHit>,
+    collapsed: bool,
+) {
     let s = p.scale;
     let fonts = p.fonts;
-    // Chrome is a light tint over Mica; the content layer's edge separates it from the list.
     p.fill(px_rect(0.0, 0.0, w, h), palette().surface);
+    let list_h = list_height(h, s);
+    let hot_item = match hover {
+        Some(SideHit::Item(i)) => Some(i),
+        _ => None,
+    };
+    p.push_clip(px_rect(0.0, 0.0, w, list_h));
     for (i, it) in items.iter().enumerate() {
+        if it.bottom <= 0.0 || it.top >= list_h {
+            continue;
+        }
         if it.kind == ItemKind::Section {
             p.text(
                 &it.label,
@@ -202,25 +283,29 @@ pub fn paint(p: &mut Painter, items: &[Item], w: f32, h: f32, current: &str, hov
             );
             continue;
         }
-        let band = px_rect(8.0 * s, it.top + 1.0, w - 8.0 * s, it.bottom - 1.0);
+        let side_pad = if collapsed { 6.0 * s } else { 8.0 * s };
+        let band = px_rect(side_pad, it.top + 1.0, w - side_pad, it.bottom - 1.0);
         if is_current(it, current) {
             p.fill_round(band, 6.0 * s, palette().selected);
-            // Fluent navigation pill marks the current place.
             let mid = it.top + PLACE_DIP * s / 2.0;
             p.fill_round(
-                px_rect(8.0 * s, mid - 8.0 * s, 11.0 * s, mid + 8.0 * s),
+                px_rect(side_pad, mid - 8.0 * s, side_pad + 3.0 * s, mid + 8.0 * s),
                 1.5 * s,
                 palette().accent,
             );
-        } else if hover == Some(i) {
+        } else if hot_item == Some(i) {
             p.fill_round(band, 6.0 * s, palette().hover);
         }
         let line_h = PLACE_DIP * s;
+        if collapsed {
+            let icon_rect = px_rect(side_pad, it.top, w - side_pad, it.top + line_h);
+            p.text(glyph(&it.kind), &fonts.icons, icon_rect, palette().accent);
+            continue;
+        }
         let glyph_rect = px_rect(14.0 * s, it.top, 40.0 * s, it.top + line_h);
         p.text(glyph(&it.kind), &fonts.icons, glyph_rect, palette().accent);
         let label_rect = px_rect(44.0 * s, it.top, w - 12.0 * s, it.top + line_h);
         if it.kind == ItemKind::Pinned {
-            // A folder name, not a UI label.
             p.text_raw(&it.label, &fonts.body, label_rect, palette().text);
         } else {
             p.text(&it.label, &fonts.body, label_rect, palette().text);
@@ -247,87 +332,33 @@ pub fn paint(p: &mut Painter, items: &[Item], w: f32, h: f32, current: &str, hov
             );
         }
     }
+    p.pop_clip();
+    paint_toggle(p, w, h, list_h, hover == Some(SideHit::Toggle), collapsed);
+}
+
+fn paint_toggle(p: &mut Painter, w: f32, h: f32, list_h: f32, hot: bool, collapsed: bool) {
+    let (s, fonts, pal) = (p.scale, p.fonts, palette());
+    p.fill(px_rect(0.0, list_h, w, list_h + 1.0), pal.divider);
+    let pad = 6.0 * s;
+    let band = px_rect(pad, list_h + 4.0 * s, w - pad, h - 4.0 * s);
+    if hot {
+        p.fill_round(band, 6.0 * s, pal.hover);
+    }
+    let glyph_str = if collapsed { "\u{E8A0}" } else { "\u{E89F}" };
+    if collapsed {
+        p.text(glyph_str, &fonts.icons, band, pal.text_muted);
+    } else {
+        let icon_rect = px_rect(14.0 * s, list_h, 40.0 * s, h);
+        p.text(glyph_str, &fonts.icons, icon_rect, pal.text_muted);
+        p.text(
+            "Collapse sidebar",
+            &fonts.body,
+            px_rect(44.0 * s, list_h, w - 12.0 * s, h),
+            pal.text_muted,
+        );
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{build, hit, is_current, scrolled, width_for, ItemKind, PAD_DIP};
-    use luna_core::places::{Drive, DriveKind, Place, PlaceKind};
-
-    fn sample() -> (Vec<Place>, Vec<Drive>) {
-        let places = vec![Place {
-            kind: PlaceKind::Downloads,
-            label: "Downloads",
-            path: r"C:\Users\u\Downloads".into(),
-        }];
-        let drives = vec![
-            Drive {
-                root: r"C:\".into(),
-                label: "OS".into(),
-                kind: DriveKind::Fixed,
-                total: 100,
-                free: 5,
-            },
-            Drive {
-                root: r"Z:\".into(),
-                label: String::new(),
-                kind: DriveKind::Network,
-                total: 0,
-                free: 0,
-            },
-        ];
-        (places, drives)
-    }
-
-    #[test]
-    fn pin_zone_is_the_heading_and_the_space_below() {
-        let (p, d) = sample();
-        let items = build(&p, &[], &d, 1.0);
-        let heading = &items[1];
-        assert!(super::is_pin_zone(&items, heading.top + 1.0));
-        assert!(!super::is_pin_zone(&items, items[2].top + 1.0), "a place");
-        assert!(super::is_pin_zone(
-            &items,
-            items.last().unwrap().bottom + 5.0
-        ));
-    }
-
-    #[test]
-    fn scrolling_is_clamped_to_the_content() {
-        let (p, d) = sample();
-        let items = build(&p, &[], &d, 1.0);
-        let bottom = items.last().unwrap().bottom;
-        let (moved, s) = scrolled(items.clone(), 50.0, bottom - 100.0, 1.0);
-        assert_eq!(s, 50.0);
-        assert_eq!(moved[0].top, items[0].top - 50.0);
-        let (_, s) = scrolled(items.clone(), 9999.0, bottom - 100.0, 1.0);
-        assert!((s - (100.0 + PAD_DIP)).abs() < 0.01, "clamped");
-        let (_, s) = scrolled(items, 30.0, 5000.0, 1.0);
-        assert_eq!(s, 0.0, "fits: no scroll");
-    }
-
-    #[test]
-    fn builds_sections_and_hits_only_clickable_items() {
-        let (p, d) = sample();
-        let items = build(&p, &[], &d, 1.0);
-        assert_eq!(items.len(), 6);
-        assert_eq!(items[1].kind, ItemKind::Section);
-        assert_eq!(items[4].label, "OS (C:)");
-        assert!(items[4].detail.contains("free of"));
-        assert_eq!(hit(&items, items[1].top + 1.0), None);
-        assert_eq!(hit(&items, items[2].top + 1.0), Some(2));
-        assert_eq!(hit(&items, items[5].bottom + 50.0), None);
-        assert!(items[4].bottom - items[4].top > items[5].bottom - items[5].top);
-    }
-
-    #[test]
-    fn current_matching_and_width() {
-        let (p, d) = sample();
-        let items = build(&p, &[], &d, 1.0);
-        assert!(is_current(&items[4], r"c:"));
-        assert!(is_current(&items[2], r"C:\Users\u\Downloads\"));
-        assert!(!is_current(&items[1], r"C:\"));
-        assert_eq!(width_for(600.0, 1.0), 0.0);
-        assert_eq!(width_for(1200.0, 1.5), 330.0);
-    }
-}
+#[path = "sidebar_tests.rs"]
+mod tests;
