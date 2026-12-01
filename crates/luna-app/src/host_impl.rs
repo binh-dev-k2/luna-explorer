@@ -111,9 +111,11 @@ impl HostApp for App {
             WM_MOUSEMOVE if self.menu_hover(x, y)? || self.launcher_hover(x, y)? => {}
             launcher_ctl::WM_HOTKEY => self.on_hotkey()?,
             system_ctl::WM_UPDATE => self.on_update()?,
+            crate::quicklook::WM_QL_NAV => self.on_quicklook_nav(wparam.0)?,
             WM_MOUSEMOVE => {
                 self.suggest_hover(x, y)?;
-                if !self.drag_pin(x, y)?
+                if !self.rubber_to(x, y)?
+                    && !self.drag_pin(x, y)?
                     && !self.field_drag(x)?
                     && !self.col_drag_to(x)?
                     && !self.tab_drag_to(x, y)?
@@ -143,9 +145,19 @@ impl HostApp for App {
             dnd_ctl::WM_DROPPED => self.on_dropped(true)?,
             dnd_ctl::WM_PINDROP => self.on_pin_drop()?,
             WM_TIMER if wparam.0 == dnd_ctl::DROP_REFRESH_TIMER => self.on_dropped(false)?,
+            WM_TIMER if wparam.0 == rubber::RUBBER_SCROLL_TIMER => self.on_rubber_timer()?,
+            WM_TIMER if wparam.0 == quicklook_ctl::QUICKLOOK_TIMER => self.on_quicklook_timer(),
+            WM_CAPTURECHANGED | WM_CANCELMODE => {
+                self.cancel_rubber()?;
+                return Ok(false);
+            }
             WM_LBUTTONUP => {
                 self.side_drag = None;
-                if self.end_field_drag() || self.end_col_drag()? || self.end_tab_drag()? {
+                if self.end_rubber()?
+                    || self.end_field_drag()
+                    || self.end_col_drag()?
+                    || self.end_tab_drag()?
+                {
                     return Ok(true);
                 }
                 self.release_row()?;

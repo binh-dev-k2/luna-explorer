@@ -16,6 +16,7 @@ mod nav;
 mod paint;
 mod paint_rows;
 mod preview_pane;
+mod quicklook;
 mod scene;
 mod selection;
 mod settings_panel;

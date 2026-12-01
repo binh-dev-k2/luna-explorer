@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use std::sync::mpsc::Sender;
 
 use super::{App, WM_OPDONE};
-use luna_core::ops::{self, OpKind, OpOutcome, OpRequest};
+use luna_core::ops::{self, OpKind, OpRequest};
 use luna_core::{clipboard, path, shellmenu, CoreError};
 use luna_ui::host::{set_msg_hook, MsgHook};
 use windows::core::{w, PCWSTR};
@@ -27,7 +27,17 @@ pub struct Restore {
     pub reveal: bool,
 }
 
-pub type OpResult = Result<OpOutcome, CoreError>;
+/// A finished background operation: normal tracked work or an undo/redo batch.
+pub enum OpResult {
+    Normal {
+        result: std::result::Result<luna_core::ops::Tracked, CoreError>,
+        select: Option<String>,
+    },
+    Inverse {
+        job: super::undo_ctl::Job,
+        outcome: luna_core::ops::UndoOutcome,
+    },
+}
 
 impl App {
     /// Full paths of the selected entries (falls back to the focused row).
@@ -114,7 +124,10 @@ impl App {
             let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
             let owner = HWND(hwnd as *mut c_void);
             // The receiver only disappears when the window is gone; nothing left to report to.
-            let _ = tx.send(ops::perform(&req, Some(owner), true));
+            let _ = tx.send(OpResult::Normal {
+                result: ops::perform_tracked(&req, Some(owner), true),
+                select: None,
+            });
             if init.is_ok() {
                 // SAFETY: Balances the successful CoInitializeEx on this thread.
                 unsafe { CoUninitialize() };
@@ -128,18 +141,25 @@ impl App {
     pub(super) fn on_ops_done(&mut self) {
         let mut any = false;
         let mut message = None;
-        while let Ok(result) = self.ops_rx.try_recv() {
+        let mut select = None;
+        while let Ok(op) = self.ops_rx.try_recv() {
             any = true;
-            message = match result {
-                Ok(OpOutcome::Done) => None,
-                Ok(OpOutcome::Aborted) => Some("Cancelled".to_owned()),
-                Err(e) => Some(e.to_string()),
-            };
+            match op {
+                OpResult::Normal { result, select: s } => {
+                    message = self.record_normal(result);
+                    if s.is_some() {
+                        select = s;
+                    }
+                }
+                OpResult::Inverse { job, outcome } => {
+                    message = self.undo_stack.apply_outcome(job, outcome);
+                }
+            }
         }
         if any {
             // Reload clears the status message, so set the result afterwards.
-            let renamed = self.edit.after_rename.take();
-            self.reload(renamed);
+            let pick = select.or_else(|| self.edit.after_rename.take());
+            self.reload(pick);
             if self.scene.split {
                 // The other pane may be the source or destination: reload it too.
                 let _ = self
@@ -215,6 +235,9 @@ impl App {
         }
         match ops::new_folder(&self.model.path) {
             Ok(name) => {
+                let path = path::join(&self.model.path, &name);
+                self.undo_stack
+                    .record(vec![luna_core::ops_track::Change::Created { path }]);
                 // Like Explorer, a new folder starts in rename mode.
                 self.edit.rename_when_listed = Some(name.clone());
                 self.reload(Some(name));

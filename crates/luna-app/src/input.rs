@@ -64,10 +64,8 @@ impl App {
             return self.end_deep_search().map(|()| true);
         }
         if vk == VK_SPACE && !ctrl {
-            return self
-                .toggle_preview()
-                .and_then(|()| self.render())
-                .map(|()| true);
+            self.toggle_quicklook();
+            return Ok(true);
         }
         if ctrl && vk.0 == VK_BACKTICK {
             return self.terminal_here().map(|()| true);
@@ -131,6 +129,9 @@ impl App {
             _ if ctrl && vk.0 == u16::from(b'C') => return self.act(|a| a.copy_selected(false)),
             _ if ctrl && vk.0 == u16::from(b'X') => return self.act(|a| a.copy_selected(true)),
             _ if ctrl && vk.0 == u16::from(b'V') => return self.act(App::paste),
+            _ if ctrl && shift && vk.0 == u16::from(b'Z') => return self.act(App::redo),
+            _ if ctrl && vk.0 == u16::from(b'Z') => return self.act(App::undo),
+            _ if ctrl && vk.0 == u16::from(b'Y') => return self.act(App::redo),
             _ if self.vp.count == 0 => return Ok(false),
             _ if ctrl && vk.0 == u16::from(b'A') => {
                 return self
@@ -338,6 +339,9 @@ impl App {
                 if double && row.is_some() && !ctrl && !shift {
                     self.open_selected();
                     return self.render();
+                }
+                if row.is_none() && !double {
+                    self.start_rubber(x, y, ctrl);
                 }
                 Ok(())
             }

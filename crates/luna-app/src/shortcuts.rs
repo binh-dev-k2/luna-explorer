@@ -39,6 +39,7 @@ pub const GROUPS: [Group; 6] = [
         &[
             ("Ctrl+C / Ctrl+X", "Copy / Cut"),
             ("Ctrl+V", "Paste"),
+            ("Ctrl+Z / Ctrl+Y", "Undo / Redo"),
             ("Delete", "Move to Recycle Bin"),
             ("Shift+Delete", "Delete permanently"),
             ("Ctrl+Shift+N", "New folder"),
@@ -76,7 +77,8 @@ pub const GROUPS: [Group; 6] = [
             ("Tab (address bar)", "Complete folder name"),
             ("Enter (search box)", "Search subfolders"),
             ("Esc", "Clear search / close"),
-            ("Space / Alt+P", "Preview pane"),
+            ("Space", "Quick Preview"),
+            ("Alt+P", "Preview pane"),
             ("Ctrl+Shift+6", "Details view"),
             ("Ctrl+Shift+2", "Grid view"),
             ("Ctrl+H", "Show hidden files"),

@@ -32,6 +32,10 @@ mod pointer;
 mod prefs_ctl;
 #[path = "preview_ctl.rs"]
 mod preview_ctl;
+#[path = "quicklook_ctl.rs"]
+mod quicklook_ctl;
+#[path = "rubber.rs"]
+mod rubber;
 #[path = "search.rs"]
 mod search;
 #[path = "settings_ctl.rs"]
@@ -48,6 +52,8 @@ mod tab_drag;
 mod tabs;
 #[path = "thumb_ctl.rs"]
 mod thumb_ctl;
+#[path = "undo_ctl.rs"]
+mod undo_ctl;
 #[path = "view.rs"]
 mod view;
 #[path = "watch_ctl.rs"]
@@ -84,8 +90,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, SW_SHOWNORMAL, WM_APP, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONUP,
+    KillTimer, PostMessageW, SetTimer, SW_SHOWNORMAL, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED,
+    WM_CHAR, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONUP,
 };
 
 /// Posted by listing workers when new results are queued.
@@ -131,6 +138,8 @@ pub struct App {
     tab_drag: Option<tab_drag::TabDrag>,
     /// Luna's context menu while open.
     menu: Option<ctxmenu_ctl::MenuState>,
+    undo_stack: undo_ctl::UndoStack,
+    rubber: Option<rubber::Rubber>,
     launcher: Option<launcher_ctl::LauncherState>,
     /// A found update waiting for the user to install it.
     update_ready: Option<luna_core::update::Manifest>,
@@ -229,6 +238,8 @@ impl App {
             col_drag: None,
             tab_drag: None,
             menu: None,
+            undo_stack: undo_ctl::UndoStack::default(),
+            rubber: None,
             launcher: None,
             update_ready: None,
             update_quiet: false,
@@ -356,6 +367,9 @@ impl App {
         self.scene
             .repaint_visible(&self.fonts, &self.icons, &self.model.entries, &style)?;
         self.update_preview();
+        if crate::quicklook::is_open() && self.rubber.is_none() {
+            self.schedule_quicklook();
+        }
         if let Some(r) = reveal {
             self.start_animation();
             self.vp.ensure_visible(self.row_of(r));

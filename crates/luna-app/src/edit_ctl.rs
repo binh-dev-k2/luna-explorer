@@ -321,7 +321,10 @@ impl App {
             let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
             let owner = HWND(hwnd as *mut c_void);
             // A closed receiver only means the window is gone.
-            let _ = tx.send(ops::rename(&full, &new, Some(owner), true));
+            let _ = tx.send(OpResult::Normal {
+                result: ops::rename_tracked(&full, &new, Some(owner), true),
+                select: None,
+            });
             if init.is_ok() {
                 // SAFETY: Balances the successful CoInitializeEx above.
                 unsafe { CoUninitialize() };

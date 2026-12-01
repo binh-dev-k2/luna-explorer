@@ -92,6 +92,81 @@ impl App {
         }
     }
 
+    /// Open with, ZIP, Share and wallpaper from Luna's context menu.
+    pub(super) fn file_command(&mut self, act: crate::ctxmenu::Act, names: &[String]) {
+        use crate::ctxmenu::Act;
+        use luna_core::shellx;
+        let dir = self.model.path.clone();
+        let first = names.first().map(|n| path::join(&dir, n));
+        let result = match (act, first) {
+            (Act::OpenWith, Some(p)) => shellx::open_with(self.hwnd, &p),
+            (Act::Share, Some(_)) => shellx::share(self.hwnd, &dir, names),
+            (Act::Wallpaper, Some(p)) => shellx::set_wallpaper(&p).map(|()| {
+                self.flash = Some(ts("Desktop background changed").to_owned());
+            }),
+            (Act::Compress, Some(_)) => {
+                self.flash = Some(ts("Compressing\u{2026}").to_owned());
+                let dir = dir.clone();
+                let names = names.to_vec();
+                self.run_archive(move || {
+                    let stem = luna_core::archive::archive_stem(&dir, &names);
+                    let zip = luna_core::archive::free_name(&dir, &stem, "zip");
+                    let path = luna_core::archive::compress(&dir, &names, &zip)?;
+                    Ok((path, zip))
+                });
+                Ok(())
+            }
+            (Act::Extract, Some(p)) => {
+                self.flash = Some(ts("Extracting\u{2026}").to_owned());
+                self.run_archive(move || {
+                    let folder = luna_core::archive::extract(&p)?;
+                    let name = folder.rsplit('\\').next().unwrap_or("").to_owned();
+                    Ok((folder, name))
+                });
+                Ok(())
+            }
+            _ => Ok(()),
+        };
+        if let Err(e) = result {
+            self.flash = Some(e.to_string());
+        }
+        self.dirty_status = true;
+    }
+
+    fn run_archive<F>(&self, work: F)
+    where
+        F: FnOnce() -> std::result::Result<(String, String), luna_core::CoreError> + Send + 'static,
+    {
+        let tx = self.ops_tx.clone();
+        let hwnd = self.hwnd.0 as usize;
+        std::thread::spawn(move || {
+            let msg = match work() {
+                Ok((path, select)) => OpResult::Normal {
+                    result: Ok((
+                        luna_core::ops::OpOutcome::Done,
+                        vec![luna_core::ops_track::Change::Created { path }],
+                    )),
+                    select: Some(select),
+                },
+                Err(e) => OpResult::Normal {
+                    result: Err(e),
+                    select: None,
+                },
+            };
+            // A closed receiver only means the window is gone.
+            let _ = tx.send(msg);
+            // SAFETY: Posting to our own window from the archive worker.
+            let _ = unsafe {
+                PostMessageW(
+                    Some(HWND(hwnd as *mut c_void)),
+                    WM_OPDONE,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
+        });
+    }
+
     /// Alt+Enter: the shell's Properties for the selection, or for the open folder.
     pub(super) fn show_properties(&mut self) -> Result<()> {
         if self.is_home() {

@@ -3,11 +3,14 @@
 //!
 //! [`perform`] blocks and must run on a COM STA thread (never the UI thread for big copies).
 
+use crate::ops_track::{Change, Sink};
+pub use crate::ops_undo::{apply_inverse, UndoOutcome};
 use crate::path::to_wide_z;
 use crate::CoreError;
 use windows::core::{HRESULT, PCWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+use windows::Win32::UI::Shell::IFileOperationProgressSink;
 use windows::Win32::UI::Shell::{
     FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName, FILEOPERATION_FLAGS,
     FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_RENAMEONCOLLISION,
@@ -44,7 +47,7 @@ pub enum OpOutcome {
 }
 
 /// Flags: interactive mode keeps Windows' own confirmations, conflict and error dialogs.
-fn flags(kind: OpKind, interactive: bool) -> FILEOPERATION_FLAGS {
+pub(crate) fn flags(kind: OpKind, interactive: bool) -> FILEOPERATION_FLAGS {
     let mut f = if interactive {
         FOF_ALLOWUNDO.0
     } else {
@@ -58,7 +61,7 @@ fn flags(kind: OpKind, interactive: bool) -> FILEOPERATION_FLAGS {
     FILEOPERATION_FLAGS(f)
 }
 
-fn shell_item(path: &str) -> Result<IShellItem, CoreError> {
+pub(crate) fn shell_item(path: &str) -> Result<IShellItem, CoreError> {
     let wide = to_wide_z(path);
     // SAFETY: `wide` is a NUL-terminated path; no bind context.
     unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None) }.map_err(|e| {
@@ -69,12 +72,15 @@ fn shell_item(path: &str) -> Result<IShellItem, CoreError> {
     })
 }
 
-fn win_err(e: &windows::core::Error, what: &str) -> CoreError {
+pub(crate) fn win_err(e: &windows::core::Error, what: &str) -> CoreError {
     CoreError::Win32 {
         code: e.code().0 as u32,
         path: what.to_owned(),
     }
 }
+
+/// An outcome plus what the copy engine reported changing.
+pub type Tracked = (OpOutcome, Vec<Change>);
 
 /// Runs `req`. `owner` parents the progress/confirmation dialogs.
 pub fn perform(
@@ -82,8 +88,17 @@ pub fn perform(
     owner: Option<HWND>,
     interactive: bool,
 ) -> Result<OpOutcome, CoreError> {
+    perform_tracked(req, owner, interactive).map(|t| t.0)
+}
+
+/// [`perform`], also returning the changes (for undo).
+pub fn perform_tracked(
+    req: &OpRequest,
+    owner: Option<HWND>,
+    interactive: bool,
+) -> Result<Tracked, CoreError> {
     if req.sources.is_empty() {
-        return Ok(OpOutcome::Done);
+        return Ok((OpOutcome::Done, Vec::new()));
     }
     // SAFETY: Creating the in-proc copy engine on a COM-initialized thread.
     let op: IFileOperation = unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL) }
@@ -115,11 +130,26 @@ pub fn perform(
         };
         queued.map_err(|e| win_err(&e, src))?;
     }
-    execute(&op)
+    execute_tracked(&op)
+}
+
+/// Runs `op` with a progress sink attached and returns what it changed.
+fn execute_tracked(op: &IFileOperation) -> Result<Tracked, CoreError> {
+    let sink = windows_core::ComObject::new(Sink::new());
+    let iface: IFileOperationProgressSink = sink.to_interface();
+    // SAFETY: Attaching our sink to our own operation; detached below.
+    let cookie = unsafe { op.Advise(&iface) }.ok();
+    let result = execute(op);
+    if let Some(c) = cookie {
+        // SAFETY: Detaching the sink attached above.
+        let _ = unsafe { op.Unadvise(c) };
+    }
+    let changes = sink.changes.borrow().clone();
+    result.map(|o| (o, changes))
 }
 
 /// Runs the queued work of `op` and reports whether anything was cancelled.
-fn execute(op: &IFileOperation) -> Result<OpOutcome, CoreError> {
+pub(crate) fn execute(op: &IFileOperation) -> Result<OpOutcome, CoreError> {
     // SAFETY: Executes the queued operations synchronously on this thread.
     match unsafe { op.PerformOperations() } {
         Ok(()) => {}
@@ -147,6 +177,16 @@ pub fn rename(
     owner: Option<HWND>,
     interactive: bool,
 ) -> Result<OpOutcome, CoreError> {
+    rename_tracked(path, new_name, owner, interactive).map(|t| t.0)
+}
+
+/// [`rename`], also returning the change (for undo).
+pub fn rename_tracked(
+    path: &str,
+    new_name: &str,
+    owner: Option<HWND>,
+    interactive: bool,
+) -> Result<Tracked, CoreError> {
     // SAFETY: Creating the in-proc copy engine on a COM-initialized thread.
     let op: IFileOperation = unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL) }
         .map_err(|e| win_err(&e, "IFileOperation"))?;
@@ -162,7 +202,7 @@ pub fn rename(
         op.RenameItem(&item, PCWSTR(wide.as_ptr()), None)
             .map_err(|e| win_err(&e, path))?;
     }
-    execute(&op)
+    execute_tracked(&op)
 }
 
 /// Checks a file name typed by the user and returns it trimmed the way Windows stores it

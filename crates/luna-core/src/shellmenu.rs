@@ -119,6 +119,26 @@ pub fn properties(owner: HWND, paths: &[String]) -> Result<(), CoreError> {
         .map_err(|e| win(&e, "Properties"))
 }
 
+/// Runs the shell verb `verb` (e.g. "Windows.ModernShare") on items in `dir`.
+pub fn invoke_verb(owner: HWND, dir: &str, names: &[String], verb: &str) -> Result<(), CoreError> {
+    let menu = for_items(owner, dir, names)?;
+    let _hmenu = populate(&menu, false)?;
+    let ansi: Vec<u8> = verb.bytes().chain(std::iter::once(0)).collect();
+    let wide = to_wide_z(verb);
+    let info = CMINVOKECOMMANDINFOEX {
+        cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
+        fMask: CMIC_MASK_UNICODE,
+        hwnd: owner,
+        lpVerb: PCSTR(ansi.as_ptr()),
+        lpVerbW: PCWSTR(wide.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: `info` is a correctly sized EX struct; the verb strings outlive the call.
+    unsafe { menu.InvokeCommand((&raw const info).cast::<CMINVOKECOMMANDINFO>()) }
+        .map_err(|e| win(&e, verb))
+}
+
 /// Number of top-level entries a menu produces (diagnostics/tests).
 pub fn item_count(menu: &IContextMenu) -> Result<i32, CoreError> {
     let hmenu = populate(menu, false)?;

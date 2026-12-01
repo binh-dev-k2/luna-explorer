@@ -44,8 +44,17 @@ impl App {
             .pins
             .iter()
             .any(|p| p.eq_ignore_ascii_case(&target));
+        let ext = match names.as_slice() {
+            [one] if !folder => std::path::Path::new(one)
+                .extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
         let items = ctxmenu::entries(&Context {
             items: names.len(),
+            zip: ext == "zip",
+            image: luna_core::shellx::is_wallpaper_ext(&ext),
             folder,
             pinned,
             can_paste: names.is_empty() && clipboard::get_files(self.hwnd).is_some(),
@@ -180,6 +189,9 @@ impl App {
         let names = m.names;
         match act {
             Act::Open => self.open_selected(),
+            Act::OpenWith | Act::Compress | Act::Extract | Act::Share | Act::Wallpaper => {
+                self.file_command(act, &names);
+            }
             Act::OpenNewTab => {
                 if let Some(n) = names.first() {
                     let target = path::join(&self.model.path, n);

@@ -9,6 +9,7 @@ use luna_ui::Painter;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
     Open,
+    OpenWith,
     OpenNewTab,
     Terminal,
     Cut,
@@ -18,6 +19,10 @@ pub enum Act {
     Delete,
     CopyPath,
     CopyName,
+    Compress,
+    Extract,
+    Share,
+    Wallpaper,
     Pin,
     Unpin,
     NewFolder,
@@ -30,6 +35,11 @@ impl Act {
     pub fn label(self) -> &'static str {
         match self {
             Self::Open => "Open",
+            Self::OpenWith => "Open with\u{2026}",
+            Self::Compress => "Compress to ZIP",
+            Self::Extract => "Extract all",
+            Self::Share => "Share",
+            Self::Wallpaper => "Set as desktop background",
             Self::OpenNewTab => "Open in new tab",
             Self::Terminal => "Open in Terminal",
             Self::Cut => "Cut",
@@ -62,7 +72,15 @@ impl Act {
             Self::Refresh => "F5",
             Self::Properties => "Alt+Enter",
             Self::More => "Shift+F10",
-            Self::OpenNewTab | Self::CopyName | Self::Pin | Self::Unpin => "",
+            Self::OpenNewTab
+            | Self::OpenWith
+            | Self::CopyName
+            | Self::Compress
+            | Self::Extract
+            | Self::Share
+            | Self::Wallpaper
+            | Self::Pin
+            | Self::Unpin => "",
         }
     }
 
@@ -70,6 +88,11 @@ impl Act {
     fn glyph(self) -> &'static str {
         match self {
             Self::Open => "\u{E8E5}",
+            Self::OpenWith => "\u{E7AC}",
+            Self::Compress => "\u{F012}",
+            Self::Extract => "\u{E8B7}",
+            Self::Share => "\u{E72D}",
+            Self::Wallpaper => "\u{E7F4}",
             Self::OpenNewTab => "\u{E8A7}",
             Self::Terminal => "\u{E756}",
             Self::Cut => "\u{E8C6}",
@@ -94,6 +117,9 @@ pub type Entry = Option<Act>;
 /// What the menu is opened on.
 pub struct Context {
     pub items: usize,
+    /// The single selected item is a .zip / an image.
+    pub zip: bool,
+    pub image: bool,
     pub folder: bool,
     pub pinned: bool,
     pub can_paste: bool,
@@ -112,6 +138,9 @@ pub fn entries(c: &Context) -> Vec<Entry> {
         v.extend([Some(Act::Terminal), Some(Act::CopyPath), Some(pin), None]);
     } else {
         v.push(Some(Act::Open));
+        if c.items == 1 && !c.folder {
+            v.push(Some(Act::OpenWith));
+        }
         if c.folder && c.items == 1 {
             v.extend([Some(Act::OpenNewTab), Some(Act::Terminal)]);
         }
@@ -127,6 +156,12 @@ pub fn entries(c: &Context) -> Vec<Entry> {
         ]);
         if c.folder && c.items == 1 {
             v.push(Some(pin));
+        }
+        v.push(None);
+        v.push(Some(if c.zip { Act::Extract } else { Act::Compress }));
+        v.push(Some(Act::Share));
+        if c.image {
+            v.push(Some(Act::Wallpaper));
         }
         v.push(None);
     }
@@ -252,6 +287,8 @@ mod tests {
     fn ctx(items: usize, folder: bool, background: bool) -> Context {
         Context {
             items,
+            zip: false,
+            image: false,
             folder,
             pinned: false,
             can_paste: true,

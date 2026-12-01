@@ -207,6 +207,40 @@ pub fn counting() -> String {
     )
 }
 
+fn op_name(kind: &str) -> &'static str {
+    match (kind, self::vi()) {
+        ("rename", false) => "rename",
+        ("rename", true) => "đổi tên",
+        ("move", false) => "move",
+        ("move", true) => "di chuyển",
+        ("copy", false) => "copy",
+        ("copy", true) => "sao chép",
+        ("delete", false) => "delete",
+        ("delete", true) => "xoá",
+        ("new folder", false) => "new folder",
+        ("new folder", true) => "tạo thư mục",
+        _ => "",
+    }
+}
+
+fn op_line(en: &str, vi: &str, kind: &str, n: usize) -> String {
+    let what = op_name(kind);
+    match (self::vi(), n) {
+        (false, 0 | 1) => format!("{en} {what}"),
+        (false, _) => format!("{en} {what} ({n} items)"),
+        (true, 0 | 1) => format!("{vi}: {what}"),
+        (true, _) => format!("{vi}: {what} ({n} mục)"),
+    }
+}
+
+pub fn undid(kind: &str, n: usize) -> String {
+    op_line("Undid", "Đã hoàn tác", kind, n)
+}
+
+pub fn redid(kind: &str, n: usize) -> String {
+    op_line("Redid", "Đã làm lại", kind, n)
+}
+
 pub fn installed_to(dir: &str) -> String {
     pick(
         format!("Installed to {dir} \u{2022} open Luna from the Start menu"),
