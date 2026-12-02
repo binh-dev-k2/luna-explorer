@@ -15,6 +15,22 @@ use windows::Win32::Storage::FileSystem::{
     FIND_FIRST_EX_LARGE_FETCH, WIN32_FIND_DATAW,
 };
 
+/// OneDrive / Cloud Files status derived from `dwFileAttributes`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloudState {
+    None,
+    /// Online-only placeholder (`UNPINNED` / `RECALL_ON_DATA_ACCESS` / `RECALL_ON_OPEN` / `OFFLINE`).
+    CloudOnly,
+    /// Explicitly kept offline on this device (`FILE_ATTRIBUTE_PINNED`).
+    AlwaysPinned,
+}
+
+const ATTR_OFFLINE: u32 = 0x0000_1000;
+const ATTR_RECALL_ON_OPEN: u32 = 0x0004_0000;
+const ATTR_PINNED: u32 = 0x0008_0000;
+const ATTR_UNPINNED: u32 = 0x0010_0000;
+const ATTR_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+
 /// One directory entry. `modified` is a raw FILETIME (100 ns ticks since 1601).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileEntry {
@@ -30,6 +46,19 @@ pub struct FileEntry {
 impl FileEntry {
     pub fn is_hidden(&self) -> bool {
         self.attrs & (FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0) != 0
+    }
+
+    pub fn cloud_state(&self) -> CloudState {
+        if self.attrs
+            & (ATTR_UNPINNED | ATTR_RECALL_ON_DATA_ACCESS | ATTR_RECALL_ON_OPEN | ATTR_OFFLINE)
+            != 0
+        {
+            CloudState::CloudOnly
+        } else if self.attrs & ATTR_PINNED != 0 {
+            CloudState::AlwaysPinned
+        } else {
+            CloudState::None
+        }
     }
 
     /// Lowercase extension without the dot (empty for folders).

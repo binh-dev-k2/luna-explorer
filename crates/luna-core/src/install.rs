@@ -73,6 +73,13 @@ pub fn install(src: &Path, layout: &Layout, version: &str) -> Result<PathBuf, Co
     if !layout.is_installed_exe(src) {
         std::fs::copy(src, &exe).map_err(|e| io(e, &exe))?;
     }
+    for helper in ["luna-launcher.exe", "luna-admin.exe"] {
+        let sib = src.with_file_name(helper);
+        let dst = layout.dir.join(helper);
+        if sib.is_file() && sib != dst {
+            let _ = std::fs::copy(&sib, &dst);
+        }
+    }
     if let Some(dir) = layout.shortcut.parent() {
         std::fs::create_dir_all(dir).map_err(|e| io(e, dir))?;
     }

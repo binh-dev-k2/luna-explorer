@@ -1,20 +1,24 @@
 //! Luna Explorer (native). Usage: `luna.exe [folder]` — opens the folder, or the Home page.
 #![windows_subsystem = "windows"]
 
+mod actionbar;
 mod app;
 mod columns;
 mod ctxmenu;
 mod display;
 mod grid;
+mod group_view;
 mod home;
 mod i18n;
 mod icons;
 mod launcher;
 mod layout;
+mod miller;
 mod model;
 mod nav;
 mod paint;
 mod paint_rows;
+mod popup_menu;
 mod preview_pane;
 mod quicklook;
 mod recycle;
@@ -45,13 +49,18 @@ fn main() {
         luna_core::update::cleanup(&exe);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let start = start_folder(args.iter().find(|a| !a.starts_with("--")).cloned());
+    let (start, select) = match luna_core::shell_windows::resolve_launch_target(&args) {
+        luna_core::shell_windows::LaunchTarget::DefaultHome => (home::HOME.to_owned(), None),
+        luna_core::shell_windows::LaunchTarget::Folder(f) => (f, None),
+        luna_core::shell_windows::LaunchTarget::SelectFile { dir, name } => (dir, Some(name)),
+    };
     let at = args.iter().find_map(|a| app::parse_at(a));
+    let open_launcher = args.iter().any(|a| a == "--launcher");
     let result = luna_ui::host::run(
         w!("LunaExplorerMain"),
         w!("Luna Explorer"),
         (1200.0, 780.0),
-        |hwnd, dpi| app::App::new(hwnd, dpi, start, at),
+        |hwnd, dpi| app::App::new(hwnd, dpi, start, at, open_launcher, select),
     );
     if let Err(e) = result {
         eprintln!("luna failed: {e}");
@@ -59,21 +68,16 @@ fn main() {
     }
 }
 
-/// First CLI argument if given, otherwise the Home page.
-fn start_folder(arg: Option<String>) -> String {
-    arg.filter(|a| !a.trim().is_empty() && !a.starts_with("--"))
-        .unwrap_or_else(|| home::HOME.to_owned())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::start_folder;
-    use crate::home::HOME;
+    use luna_core::shell_windows::{resolve_launch_target, LaunchTarget};
 
     #[test]
     fn picks_start_folder() {
-        assert_eq!(start_folder(Some(r"D:\x".into())), r"D:\x");
-        assert_eq!(start_folder(Some("--flag".into())), HOME);
-        assert_eq!(start_folder(None), HOME);
+        assert_eq!(
+            resolve_launch_target(&["--flag".into()]),
+            LaunchTarget::DefaultHome
+        );
+        assert_eq!(resolve_launch_target(&[]), LaunchTarget::DefaultHome);
     }
 }

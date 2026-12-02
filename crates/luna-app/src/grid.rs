@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use crate::icons::IconCache;
 use crate::paint::RowStyle;
-use crate::paint_rows::draw;
+use crate::paint_rows::{draw, paint_cloud_badge};
 use crate::thumb_store::has_thumbnail;
 use luna_core::thumbs::Want;
 use luna_core::{path, FileEntry};
@@ -14,12 +14,9 @@ use luna_ui::theme::palette;
 use luna_ui::Painter;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 
-const TILE_W_DIP: f32 = 116.0;
-const TILE_H_DIP: f32 = 128.0;
-const ICON_DIP: f32 = 56.0;
-/// Box a thumbnail is fitted into (the icon sits centred in it).
-const THUMB_W_DIP: f32 = 96.0;
-const THUMB_H_DIP: f32 = 68.0;
+pub const MIN_THUMB_DIP: u16 = 80;
+pub const DEFAULT_THUMB_DIP: u16 = 116;
+pub const MAX_THUMB_DIP: u16 = 256;
 const EDGE_DIP: f32 = 12.0;
 /// Height of two caption lines under a tile.
 const LABEL_DIP: f32 = 34.0;
@@ -30,20 +27,31 @@ pub struct GridGeom {
     pub tile_w: f32,
     pub tile_h: f32,
     pub left: f32,
+    pub thumb_w: f32,
+    pub thumb_h: f32,
+    pub icon_px: f32,
 }
 
 impl GridGeom {
-    /// Fits as many fixed-width tiles as possible into `width`, spreading leftover space.
-    pub fn new(width: f32, s: f32) -> Self {
+    /// Fits as many tiles of `thumb_dip` width as possible into `width`, spreading leftover space.
+    pub fn new(width: f32, s: f32, thumb_dip: u16) -> Self {
+        let base_dip = f32::from(thumb_dip.clamp(MIN_THUMB_DIP, MAX_THUMB_DIP));
+        let thumb_w_dip = (base_dip - 20.0).max(56.0);
+        let thumb_h_dip = (thumb_w_dip * 0.72).round();
+        let tile_h_dip = thumb_h_dip + 60.0;
+        let icon_dip = (thumb_h_dip * 0.78).clamp(40.0, 96.0);
         let edge = EDGE_DIP * s;
-        let base = TILE_W_DIP * s;
+        let base = base_dip * s;
         let cols = (((width - 2.0 * edge) / base).floor() as usize).max(1);
         let tile_w = ((width - 2.0 * edge) / cols as f32).max(base * 0.8);
         Self {
             cols,
             tile_w,
-            tile_h: (TILE_H_DIP * s).round(),
+            tile_h: (tile_h_dip * s).round(),
             left: edge,
+            thumb_w: thumb_w_dip * s,
+            thumb_h: thumb_h_dip * s,
+            icon_px: icon_dip * s,
         }
     }
 
@@ -70,63 +78,98 @@ pub fn paint_rows(
     rows: Range<usize>,
     st: &RowStyle,
 ) {
-    let s = p.scale;
-    let pal = palette();
-    let fonts = p.fonts;
     let g = st.grid;
     for row in rows {
         for col in 0..g.cols {
             let i = row * g.cols + col;
             let Some(e) = entries.get(i) else { return };
-            let x0 = g.left + col as f32 * g.tile_w;
-            let y0 = row as f32 * g.tile_h;
-            let tile = px_rect(
-                x0 + 4.0 * s,
-                y0 + 4.0 * s,
-                x0 + g.tile_w - 4.0 * s,
-                y0 + g.tile_h - 4.0 * s,
-            );
-            crate::paint::row_band(p, tile, i, st);
-            let (bw, bh) = (THUMB_W_DIP * s, THUMB_H_DIP * s);
-            let (bx, by) = (x0 + (g.tile_w - bw) / 2.0, y0 + 10.0 * s);
-            match thumbnail(p, icons, e, st, bw) {
-                Some(bmp) => fit(p, &bmp, (bx, by, bx + bw, by + bh)),
-                None => {
-                    let icon = ICON_DIP * s;
-                    let (ix, iy) = (x0 + (g.tile_w - icon) / 2.0, by + (bh - icon) / 2.0);
-                    if let Some(bmp) = st
-                        .own_icon(p, icons, e, icon)
-                        .or_else(|| icons.get_large(p.dc, e))
-                    {
-                        draw(p, &bmp, px_rect(ix, iy, ix + icon, iy + icon));
-                    }
-                }
-            }
-            let color = if e.is_hidden() {
-                pal.text_muted
-            } else {
-                pal.text
-            };
-            let ty = by + bh + 6.0 * s;
-            if let Some((_, view)) = st.edit.filter(|(ei, _)| *ei == i) {
-                let r = px_rect(x0 + 4.0 * s, ty, x0 + g.tile_w - 4.0 * s, ty + 26.0 * s);
-                crate::paint::field(p, r, view);
-                continue;
-            }
-            p.text_raw(
-                crate::display::shown_name(&e.name, e.is_dir),
-                &fonts.caption,
-                // Exactly two caption lines; the format trims the rest with an ellipsis.
-                px_rect(
-                    x0 + 8.0 * s,
-                    ty,
-                    x0 + g.tile_w - 8.0 * s,
-                    ty + LABEL_DIP * s,
-                ),
-                color,
-            );
+            paint_tile(p, icons, e, i, row, col, st);
         }
     }
+}
+
+/// Paints a single tile for item `e` (`entry` index `i`) at virtual `(row, col)`.
+pub fn paint_tile(
+    p: &mut Painter,
+    icons: &IconCache,
+    e: &FileEntry,
+    i: usize,
+    row: usize,
+    col: usize,
+    st: &RowStyle,
+) {
+    let s = p.scale;
+    let pal = palette();
+    let fonts = p.fonts;
+    let g = st.grid;
+    let x0 = g.left + col as f32 * g.tile_w;
+    let y0 = row as f32 * g.tile_h;
+    let tile = px_rect(
+        x0 + 4.0 * s,
+        y0 + 4.0 * s,
+        x0 + g.tile_w - 4.0 * s,
+        y0 + g.tile_h - 4.0 * s,
+    );
+    crate::paint::row_band(p, tile, i, st);
+    let (bw, bh) = (g.thumb_w, g.thumb_h);
+    let (bx, by) = (x0 + (g.tile_w - bw) / 2.0, y0 + 10.0 * s);
+    match thumbnail(p, icons, e, st, bw) {
+        Some(bmp) => fit(p, &bmp, (bx, by, bx + bw, by + bh)),
+        None => {
+            let icon = g.icon_px;
+            let (ix, iy) = (x0 + (g.tile_w - icon) / 2.0, by + (bh - icon) / 2.0);
+            if let Some(bmp) = st
+                .own_icon(p, icons, e, icon)
+                .or_else(|| icons.get_large(p.dc, e))
+            {
+                draw(p, &bmp, px_rect(ix, iy, ix + icon, iy + icon));
+            }
+        }
+    }
+    let color = if e.is_hidden() {
+        pal.text_muted
+    } else {
+        pal.text
+    };
+    paint_cloud_badge(
+        p,
+        e.cloud_state(),
+        px_rect(x0 + 8.0 * s, y0 + 8.0 * s, x0 + 24.0 * s, y0 + 24.0 * s),
+    );
+    if let Some(tags) = st.item_tags.and_then(|m| m.get(&e.name.to_lowercase())) {
+        let r = 4.0 * s;
+        let mut dx = x0 + g.tile_w - 14.0 * s;
+        let dy = y0 + 12.0 * s;
+        for &(cr, cg, cb) in tags {
+            if dx < x0 + 8.0 * s {
+                break;
+            }
+            p.fill_round(
+                px_rect(dx - r, dy - r, dx + r, dy + r),
+                r,
+                luna_render::rgba(cr, cg, cb, 1.0),
+            );
+            dx -= 10.0 * s;
+        }
+    }
+    let ty = by + bh + 6.0 * s;
+    if let Some((_, view)) = st.edit.filter(|(ei, _)| *ei == i) {
+        let r = px_rect(x0 + 4.0 * s, ty, x0 + g.tile_w - 4.0 * s, ty + 26.0 * s);
+        crate::paint::field(p, r, view);
+        return;
+    }
+    p.text_raw(
+        crate::display::shown_name(&e.name, e.is_dir),
+        &fonts.caption,
+        // Exactly two caption lines; the format trims the rest with an ellipsis.
+        px_rect(
+            x0 + 8.0 * s,
+            ty,
+            x0 + g.tile_w - 8.0 * s,
+            ty + LABEL_DIP * s,
+        ),
+        color,
+    );
 }
 
 /// Content thumbnail of a photo/video/PDF, once the worker produced it.
@@ -175,7 +218,7 @@ mod tests {
 
     #[test]
     fn fits_columns_and_maps_items() {
-        let g = GridGeom::new(1000.0, 1.0);
+        let g = GridGeom::new(1000.0, 1.0, super::DEFAULT_THUMB_DIP);
         assert_eq!(g.cols, 8);
         assert!(g.tile_w >= 116.0);
         assert_eq!(g.rows(17), 3);
@@ -186,6 +229,8 @@ mod tests {
             "past the last item"
         );
         assert_eq!(g.item_at(0, 1.0, 17), None, "left margin");
-        assert_eq!(GridGeom::new(50.0, 1.0).cols, 1);
+        assert_eq!(GridGeom::new(50.0, 1.0, super::DEFAULT_THUMB_DIP).cols, 1);
+        let xl = GridGeom::new(1000.0, 1.0, super::MAX_THUMB_DIP);
+        assert!(xl.tile_w >= 256.0 && xl.tile_h > g.tile_h && xl.cols < g.cols);
     }
 }

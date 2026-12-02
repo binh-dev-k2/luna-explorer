@@ -33,9 +33,9 @@ pub fn enable(base: &str, exe: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// Undoes [`enable`]: Explorer is the file manager again.
+/// Undoes [`enable`]: restores Windows Explorer by removing all Luna HKCU verbs and Win+E CLSID.
 pub fn disable(base: &str) -> Result<(), CoreError> {
-    for class in ["Directory", "Drive"] {
+    for class in ["Directory", r"Directory\Background", "Drive", "Folder"] {
         let shell = classes(base, &format!(r"{class}\shell"));
         winreg::delete_tree(&format!(r"{shell}\{VERB}"))?;
         if winreg::get_str(&shell, None).as_deref() == Some(VERB) {
@@ -93,8 +93,13 @@ mod tests {
             !is_enabled(base, r"D:\other\luna.exe"),
             "another copy is not 'enabled'"
         );
+        winreg::set_str(&format!(r"{base}\Folder\shell\{VERB}\command"), None, exe).unwrap();
         disable(base).unwrap();
         assert!(!is_enabled(base, exe));
+        assert_eq!(
+            winreg::get_str(&format!(r"{base}\Folder\shell\{VERB}\command"), None),
+            None
+        );
         assert_eq!(
             winreg::get_str(&format!(r"{base}\Directory\shell"), None),
             None

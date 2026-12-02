@@ -6,14 +6,20 @@ use std::time::{Duration, Instant};
 
 #[path = "actions.rs"]
 mod actions;
+#[path = "admin_ctl.rs"]
+mod admin_ctl;
 #[path = "app_init.rs"]
 mod app_init;
 #[path = "chrome.rs"]
 mod chrome;
 #[path = "col_ctl.rs"]
 mod col_ctl;
+#[path = "confirm_ctl.rs"]
+mod confirm_ctl;
 #[path = "ctxmenu_ctl.rs"]
 mod ctxmenu_ctl;
+#[path = "dirsize_ctl.rs"]
+mod dirsize_ctl;
 #[path = "dnd_ctl.rs"]
 mod dnd_ctl;
 #[path = "edit_ctl.rs"]
@@ -22,6 +28,8 @@ mod edit_ctl;
 mod extras_ctl;
 #[path = "host_impl.rs"]
 mod host_impl;
+#[path = "index_ctl.rs"]
+mod index_ctl;
 #[path = "input.rs"]
 mod input;
 #[path = "input_mouse.rs"]
@@ -30,6 +38,10 @@ mod input_mouse;
 mod launcher_ctl;
 #[path = "menu_input.rs"]
 mod menu_input;
+#[path = "miller_ctl.rs"]
+mod miller_ctl;
+#[path = "miller_input.rs"]
+mod miller_input;
 #[path = "pointer.rs"]
 mod pointer;
 #[path = "prefs_ctl.rs"]
@@ -56,14 +68,24 @@ mod system_ctl;
 mod tab_drag;
 #[path = "tabs.rs"]
 mod tabs;
+#[path = "tag_ctl.rs"]
+mod tag_ctl;
+#[path = "tag_editor.rs"]
+mod tag_editor;
+#[path = "tag_ui.rs"]
+mod tag_ui;
 #[path = "thumb_ctl.rs"]
 mod thumb_ctl;
 #[path = "undo_ctl.rs"]
 mod undo_ctl;
 #[path = "view.rs"]
 mod view;
+#[path = "view2.rs"]
+mod view2;
 #[path = "watch_ctl.rs"]
 mod watch_ctl;
+#[path = "zip_ctl.rs"]
+mod zip_ctl;
 
 use crate::grid::GridGeom;
 use crate::home::{self, HOME};
@@ -208,6 +230,7 @@ pub struct App {
     home_sections: Vec<home::Section>,
     home_hover: Option<usize>,
     recycle: recycle_ctl::RecycleState,
+    view2: view2::View2State,
     ops_tx: Sender<OpResult>,
     ops_rx: Receiver<OpResult>,
     restore: Option<Restore>,
@@ -224,6 +247,9 @@ impl App {
     ) -> Result<()> {
         self.sel.grow(self.model.entries.len());
         f(&mut self.sel);
+        let recycle = (self.model.path == crate::recycle::RECYCLE_BIN)
+            .then_some(self.recycle.visible.as_slice());
+        let special = self.is_home() || self.is_recycle();
         let style = row_style(
             &self.sel,
             self.view,
@@ -234,8 +260,10 @@ impl App {
             self.drag.drop_row,
             self.edit.rename_view(),
             &self.model.path,
-            (self.model.path == crate::recycle::RECYCLE_BIN)
-                .then_some(self.recycle.visible.as_slice()),
+            recycle,
+            self.view2.active_groups(self.view, special),
+            (!self.is_recycle()).then_some(&self.view2.dirsize.current),
+            (!self.is_recycle()).then_some(&self.view2.tags.entry_tags),
         );
         self.scene
             .repaint_visible(&self.fonts, &self.icons, &self.model.entries, &style)?;
@@ -243,9 +271,9 @@ impl App {
         if crate::quicklook::is_open() && self.rubber.is_none() {
             self.schedule_quicklook();
         }
-        if let Some(r) = reveal {
+        if let Some(r) = reveal.and_then(|idx| self.row_of(idx)) {
             self.start_animation();
-            self.vp.ensure_visible(self.row_of(r));
+            self.vp.ensure_visible(r);
         }
         self.dirty_chrome = true;
         self.render()

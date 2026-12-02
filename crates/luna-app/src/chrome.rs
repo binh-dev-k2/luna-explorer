@@ -47,6 +47,16 @@ impl App {
         self.dirty_status = false;
         self.dirty_preview = false;
         self.dirty_tabs = false;
+        if self.is_columns_view() {
+            self.paint_miller_list()?;
+            let zero_vp = Viewport::new(self.vp.row_h, 0, self.vp.height);
+            self.scene.sync_thumb(&self.gpu, &self.fonts, &zero_vp)?;
+            // SAFETY: Commits this thread's pending composition changes.
+            return unsafe { self.gpu.dcomp.Commit() };
+        }
+        let recycle = (self.model.path == crate::recycle::RECYCLE_BIN)
+            .then_some(self.recycle.visible.as_slice());
+        let special = self.is_home() || self.is_recycle();
         let style = row_style(
             &self.sel,
             self.view,
@@ -57,8 +67,10 @@ impl App {
             self.drag.drop_row,
             self.edit.rename_view(),
             &self.model.path,
-            (self.model.path == crate::recycle::RECYCLE_BIN)
-                .then_some(self.recycle.visible.as_slice()),
+            recycle,
+            self.view2.active_groups(self.view, special),
+            (!self.is_recycle()).then_some(&self.view2.dirsize.current),
+            (!self.is_recycle()).then_some(&self.view2.tags.entry_tags),
         );
         self.scene.sync_list(
             &self.fonts,
@@ -81,6 +93,9 @@ impl App {
             true,
         ];
         let cur = self.model.path.clone();
+        let tag_label = cur
+            .strip_prefix(luna_core::tags::TAG_PREFIX)
+            .and_then(|id| self.view2.tags.tag_display_name(id));
         self.scene.paint_toolbar(
             &self.gpu,
             &self.fonts,
@@ -95,6 +110,7 @@ impl App {
             ),
             self.hot,
             self.edit.address_view(),
+            tag_label.as_deref(),
         )
     }
 
@@ -112,12 +128,14 @@ impl App {
                 .paint_home(&self.gpu, &self.fonts, &self.icons, &page);
         }
         let summary = self.summary();
+        let actionbar = self.actionbar_state();
         self.scene.paint_header(
             &self.gpu,
             &self.fonts,
             self.model.sort,
             self.model.descending,
             &summary,
+            &actionbar,
             self.header_hot,
         )
     }
@@ -172,6 +190,24 @@ impl App {
             self.preview_hot = preview_hot;
             self.dirty_status = true;
         }
+        let action_hot = match hit {
+            Hit::ActionBar(a) if !self.is_home() => Some(a),
+            _ => None,
+        };
+        if action_hot != self.view2.action_hot {
+            self.view2.action_hot = action_hot;
+            self.dirty_header = true;
+        }
+        let group_hot = hit == Hit::GroupToggle;
+        if group_hot != self.view2.group_hot {
+            self.view2.group_hot = group_hot;
+            self.dirty_status = true;
+        }
+        let slider_hot = hit == Hit::ThumbSlider;
+        if slider_hot != self.view2.slider_hot {
+            self.view2.slider_hot = slider_hot;
+            self.dirty_status = true;
+        }
         if status != self.status_hot {
             self.status_hot = status;
             self.dirty_status = true;
@@ -220,8 +256,11 @@ impl App {
             LoadState::Ready if !self.model.filter().is_empty() => {
                 crate::i18n::matching(n, self.model.total())
             }
-            LoadState::Ready if self.sel.count() > 0 => crate::i18n::selected(self.sel.count(), n),
-            LoadState::Ready => crate::i18n::items(n),
+            LoadState::Ready if self.sel.count() > 0 => format_status(
+                crate::i18n::selected(self.sel.count(), n),
+                &self.folder_stats(),
+            ),
+            LoadState::Ready => format_status(crate::i18n::items(n), &self.folder_stats()),
             LoadState::Failed(_) => String::new(),
         }
     }
@@ -250,6 +289,12 @@ impl App {
             }
             LoadState::Ready if self.model.entries.is_empty() && self.is_recycle() => {
                 Some("Recycle Bin is empty".to_owned())
+            }
+            LoadState::Ready if self.model.entries.is_empty() && self.is_tag_view() => {
+                Some("No items with this tag".to_owned())
+            }
+            LoadState::Ready if self.model.entries.is_empty() && self.is_zip_view() => {
+                Some(crate::i18n::ts("Read-only ZIP archive").to_owned())
             }
             LoadState::Ready if self.model.entries.is_empty() => {
                 Some("This folder is empty".to_owned())
@@ -290,13 +335,42 @@ impl App {
     }
 }
 
+/// Combines the item/selection prefix with folder stats for the footer bar.
+fn format_status(lead: String, stats: &str) -> String {
+    format!("{lead} \u{2022} {stats}")
+}
+
 /// Up from a folder goes to its parent; up from a drive, share root or Recycle Bin goes to Home.
 fn up_target(cur: &str) -> Option<String> {
     if cur == HOME {
         return None;
     }
-    if cur == crate::recycle::RECYCLE_BIN {
+    if cur == crate::recycle::RECYCLE_BIN || cur.starts_with(luna_core::tags::TAG_PREFIX) {
         return Some(HOME.to_owned());
     }
     path::parent(cur).or_else(|| Some(HOME.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_status;
+    use crate::i18n::{items, selected, set_lang, stats, Lang};
+
+    #[test]
+    fn footer_status_combines_items_and_folder_stats() {
+        set_lang(Lang::Vietnamese);
+        assert_eq!(
+            format_status(items(17), &stats("2.2 MB", 1, 16)),
+            "17 mục \u{2022} 2.2 MB \u{2022} 1 tệp \u{2022} 16 thư mục"
+        );
+        assert_eq!(
+            format_status(selected(2, 17), &stats("2.2 MB", 1, 16)),
+            "Đã chọn 2 / 17 \u{2022} 2.2 MB \u{2022} 1 tệp \u{2022} 16 thư mục"
+        );
+        set_lang(Lang::English);
+        assert_eq!(
+            format_status(items(17), &stats("2.2 MB", 1, 16)),
+            "17 items \u{2022} 2.2 MB \u{2022} 1 file \u{2022} 16 folders"
+        );
+    }
 }

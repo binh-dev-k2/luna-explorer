@@ -178,8 +178,24 @@ fn run(
     }
 }
 
-/// Asks the shell for the image; `None` when it has none of that kind.
+/// Asks the shell (or in-proc WIC for raster images under Low IL) for the image; `None` when missing.
 pub fn fetch(path: &str, px: u32, want: Want) -> Option<Image> {
+    if want == Want::Thumb {
+        let ext = std::path::Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        if crate::preview::kind_of(&ext) == crate::preview::Kind::Image {
+            if let Some((width, height, pixels)) = crate::preview::load_image_data(path, px) {
+                return Some(Image {
+                    width,
+                    height,
+                    pixels,
+                });
+            }
+        }
+    }
     let wide = to_wide_z(path);
     let flags: SIIGBF = match want {
         Want::Thumb => SIIGBF_THUMBNAILONLY,
@@ -323,5 +339,29 @@ mod tests {
         let img = fetch(&exe, 48, Want::Icon).expect("notepad icon");
         assert!(img.width > 0 && img.width <= 48);
         assert_eq!(img.pixels.len(), (img.width * img.height * 4) as usize);
+    }
+
+    #[test]
+    fn wic_thumbnail_decodes_ico_for_low_il() {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        // SAFETY: Test thread initializes its own STA.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let tmp = tempfile::tempdir().unwrap();
+        let bmp = tmp.path().join("dot.bmp");
+        // Minimal 1x1 24-bpp BMP (58 bytes)
+        let mut raw = vec![0u8; 58];
+        raw[0..2].copy_from_slice(b"BM");
+        raw[2..6].copy_from_slice(&58u32.to_le_bytes());
+        raw[10..14].copy_from_slice(&54u32.to_le_bytes());
+        raw[14..18].copy_from_slice(&40u32.to_le_bytes());
+        raw[18..22].copy_from_slice(&1i32.to_le_bytes());
+        raw[22..26].copy_from_slice(&1i32.to_le_bytes());
+        raw[26..28].copy_from_slice(&1u16.to_le_bytes());
+        raw[28..30].copy_from_slice(&24u16.to_le_bytes());
+        raw[54..57].copy_from_slice(&[0x10, 0x20, 0xF0]);
+        std::fs::write(&bmp, raw).unwrap();
+        let img = fetch(&bmp.to_string_lossy(), 96, Want::Thumb).expect("bmp thumb");
+        assert_eq!((img.width, img.height), (1, 1));
+        assert_eq!(img.pixels, [0x10, 0x20, 0xF0, 0xFF]);
     }
 }

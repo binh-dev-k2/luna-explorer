@@ -195,6 +195,68 @@ pub(super) fn exact(s: &str) -> Option<&'static str> {
         "Copied" => "Đã sao chép",
         "Path copied" => "Đã sao chép đường dẫn",
         "Cancelled" => "Đã huỷ",
+        // View modes, grouping, folder sizes, tags, and action bar (Việc 2)
+        "Columns view" => "Kiểu cột",
+        "Group" => "Nhóm",
+        "Group by" => "Nhóm theo",
+        "Folders" => "Thư mục",
+        "Today" => "Hôm nay",
+        "This week" => "Tuần này",
+        "Older" => "Cũ hơn",
+        "Empty (0 B)" => "Trống (0 B)",
+        "Small (< 100 KB)" => "Nhỏ (< 100 KB)",
+        "Medium (100 KB - 10 MB)" => "Trung bình (100 KB - 10 MB)",
+        "Large (10 MB - 100 MB)" => "Lớn (10 MB - 100 MB)",
+        "Huge (> 100 MB)" => "Rất lớn (> 100 MB)",
+        "Thumbnail size" => "Cỡ ảnh thu nhỏ",
+        "Tags" => "Nhãn",
+        "Tag" => "Gắn nhãn",
+        "Red" => "Đỏ",
+        "Orange" => "Cam",
+        "Yellow" => "Vàng",
+        "Green" => "Xanh lá",
+        "Blue" => "Xanh dương",
+        "Purple" => "Tím",
+        "No items with this tag" => "Không có mục nào gắn nhãn này",
+        "New tag" => "Tạo nhãn mới",
+        "New tag\u{2026}" => "Tạo nhãn mới\u{2026}",
+        "Edit tag" => "Sửa nhãn",
+        "Edit tag\u{2026}" => "Sửa nhãn\u{2026}",
+        "Delete tag" => "Xoá nhãn",
+        "Save" => "Lưu",
+        "Cancel" => "Huỷ",
+        "This action cannot be undone." => "Thao tác này không thể hoàn tác.",
+        "Permanently delete all items in the Recycle Bin?" => {
+            "Xoá vĩnh viễn tất cả các mục trong Thùng rác?"
+        }
+        "Empty" => "Dọn sạch",
+        "Search index" => "Chỉ mục tìm kiếm",
+        "NTFS index (hides folders you cannot open)" => {
+            "Chỉ mục NTFS (ẩn thư mục không có quyền mở)"
+        }
+        "Start with Windows" => "Khởi động cùng Windows",
+        "Keep Win+Alt+E launcher hotkey active" => "Giữ phím tắt mở nhanh Win+Alt+E chạy nền",
+        "Enter Open  \u{2022}  Ctrl+Enter Open folder  \u{2022}  Esc Close" => {
+            "Enter Mở  \u{2022}  Ctrl+Enter Mở thư mục chứa  \u{2022}  Esc Đóng"
+        }
+        "Search index enabled" => "Đã bật chỉ mục tìm kiếm",
+        "Search index disabled" => "Đã tắt chỉ mục tìm kiếm",
+        "Start with Windows enabled" => "Đã bật khởi động cùng Windows",
+        "Start with Windows disabled" => "Đã tắt khởi động cùng Windows",
+        "Indexing drives\u{2026}" => "Đang lập chỉ mục ổ đĩa\u{2026}",
+        "Windows Explorer restored" => "Đã khôi phục Windows Explorer",
+        "Map network drive\u{2026}" => "Kết nối ổ đĩa mạng\u{2026}",
+        "Read-only ZIP archive" => "Tệp nén ZIP chỉ đọc",
+        "ZIP archive is read-only" => "Tệp nén ZIP chỉ cho phép đọc",
+        "Read-only ZIP archive (extract to open files)" => {
+            "Tệp nén ZIP chỉ đọc (hãy giải nén để mở tệp)"
+        }
+        "Administrator permission required" => "Cần quyền Quản trị viên",
+        "Run this action as administrator?" => "Chạy thao tác này với quyền Quản trị viên?",
+        "Windows UAC will ask for your approval." => "Windows UAC sẽ hỏi xác nhận của bạn.",
+        "Continue" => "Tiếp tục",
+        "Elevated operation completed" => "Đã hoàn tất với quyền Quản trị viên",
+        "Elevation cancelled" => "Đã huỷ cấp quyền Quản trị viên",
         _ => return None,
     })
 }

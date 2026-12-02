@@ -5,20 +5,19 @@
 //! - request: `"{px}\t{t|i}\t{path}\n"`
 //! - reply:   `"ok {width} {height}\n"` followed by `width * height * 4` bytes, or `"no\n"`.
 
+use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
+use crate::sandbox::{spawn_sandboxed, SandboxLevel, SandboxedChild};
 use crate::thumbs::{fetch, Image, Want};
 
 /// The helper is restarted when one image takes longer than this (hung handler).
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// Largest image the parent accepts (guards against a corrupt reply).
 const MAX_SIDE: u32 = 2048;
-/// `CREATE_NO_WINDOW`.
-const NO_WINDOW: u32 = 0x0800_0000;
 
 /// Command-line switch that turns `luna.exe` into the helper.
 pub const HELPER_ARG: &str = "--thumb-helper";
@@ -99,12 +98,12 @@ pub fn serve() {
 }
 
 struct Running {
-    child: Child,
-    stdin: ChildStdin,
+    _child: SandboxedChild,
+    stdin: File,
     replies: Receiver<std::io::Result<Option<Image>>>,
 }
 
-/// Parent side: a lazily started helper, restarted after a crash or a hang.
+/// Parent side: a lazily started helper running in a Low Integrity + Job Object sandbox.
 pub struct Helper {
     exe: PathBuf,
     running: Option<Running>,
@@ -115,18 +114,14 @@ impl Helper {
         Self { exe, running: None }
     }
 
+    pub fn sandbox_level(&self) -> Option<SandboxLevel> {
+        self.running.as_ref().map(|r| r._child.level)
+    }
+
     fn start(&self) -> Option<Running> {
-        use std::os::windows::process::CommandExt;
-        let mut child = Command::new(&self.exe)
-            .arg(HELPER_ARG)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .creation_flags(NO_WINDOW)
-            .spawn()
-            .ok()?;
-        let stdin = child.stdin.take()?;
-        let stdout = child.stdout.take()?;
+        let child = spawn_sandboxed(&self.exe, HELPER_ARG)?;
+        let stdin = child.stdin.try_clone().ok()?;
+        let stdout = child.stdout.try_clone().ok()?;
         let (tx, replies) = channel();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
@@ -139,18 +134,14 @@ impl Helper {
             }
         });
         Some(Running {
-            child,
+            _child: child,
             stdin,
             replies,
         })
     }
 
     fn stop(&mut self) {
-        if let Some(mut r) = self.running.take() {
-            // The helper may already be gone; nothing else to clean up.
-            let _ = r.child.kill();
-            let _ = r.child.wait();
-        }
+        self.running = None;
     }
 
     /// One image from the helper; `None` when it has none, crashed or hung.
@@ -243,5 +234,36 @@ mod tests {
         assert!(read_reply(&mut r).is_err(), "end of stream");
         let mut huge = std::io::Cursor::new(b"ok 99999 1\n".to_vec());
         assert!(read_reply(&mut huge).is_err());
+    }
+
+    #[test]
+    fn release_helper_fetches_wic_thumb_in_low_il() {
+        let rel = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("target")
+            .join("release")
+            .join("luna.exe");
+        if !rel.is_file() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let bmp = tmp.path().join("red.bmp");
+        let mut raw = vec![0u8; 58];
+        raw[0..2].copy_from_slice(b"BM");
+        raw[2..6].copy_from_slice(&58u32.to_le_bytes());
+        raw[10..14].copy_from_slice(&54u32.to_le_bytes());
+        raw[14..18].copy_from_slice(&40u32.to_le_bytes());
+        raw[18..22].copy_from_slice(&1i32.to_le_bytes());
+        raw[22..26].copy_from_slice(&1i32.to_le_bytes());
+        raw[26..28].copy_from_slice(&1u16.to_le_bytes());
+        raw[28..30].copy_from_slice(&24u16.to_le_bytes());
+        raw[54..57].copy_from_slice(&[0x10, 0x20, 0xF0]);
+        std::fs::write(&bmp, raw).unwrap();
+
+        let mut helper = Helper::new(rel);
+        let got = helper.fetch(&bmp.to_string_lossy(), 96, Want::Thumb);
+        assert_eq!(helper.sandbox_level(), Some(SandboxLevel::LowIntegrityJob));
+        assert_eq!(got.map(|i| (i.width, i.height)), Some((1, 1)));
     }
 }

@@ -54,6 +54,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
+name = "luna-admin"
+version = "0.1.0"
+dependencies = [
+ "luna-core",
+ "windows",
+]
+
+[[package]]
 name = "luna-app"
 version = "0.1.0"
 dependencies = [
@@ -70,6 +78,14 @@ name = "luna-core"
 version = "0.1.0"
 dependencies = [
  "tempfile",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
+name = "luna-launcher"
+version = "0.1.0"
+dependencies = [
  "windows",
  "windows-core",
 ]

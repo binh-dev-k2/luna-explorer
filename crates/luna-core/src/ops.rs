@@ -46,10 +46,11 @@ pub enum OpOutcome {
     Aborted,
 }
 
-/// Flags: interactive mode keeps Windows' own confirmations, conflict and error dialogs.
+/// Flags: interactive mode keeps Windows' progress and conflict dialogs, while returning
+/// access/permission errors cleanly to Luna (`FOF_NOERRORUI`) so our UAC prompt can handle them.
 pub(crate) fn flags(kind: OpKind, interactive: bool) -> FILEOPERATION_FLAGS {
     let mut f = if interactive {
-        FOF_ALLOWUNDO.0
+        (FOF_ALLOWUNDO | FOF_NOERRORUI).0
     } else {
         (FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI).0
     };
@@ -142,10 +143,13 @@ pub(crate) fn execute_tracked_partial(
     let iface: IFileOperationProgressSink = sink.to_interface();
     // SAFETY: Attaching our sink to our own operation; detached below.
     let cookie = unsafe { op.Advise(&iface) }.ok();
-    let result = execute(op);
+    let mut result = execute(op);
     if let Some(c) = cookie {
         // SAFETY: Detaching the sink attached above.
         let _ = unsafe { op.Unadvise(c) };
+    }
+    if sink.access_denied.get() && !matches!(result, Ok(OpOutcome::Done)) {
+        result = Err(CoreError::AccessDenied("Access denied".into()));
     }
     let changes = sink.changes.borrow().clone();
     (result, changes)

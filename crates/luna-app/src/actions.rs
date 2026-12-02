@@ -4,18 +4,12 @@
 //! own progress, conflict and confirmation dialogs. Results come back through a channel and a
 //! posted message, after which the folder is reloaded keeping scroll position and selection.
 
-use std::ffi::c_void;
-use std::sync::mpsc::Sender;
-
-use super::{App, WM_OPDONE};
+use super::App;
+use luna_core::elevate::AdminJob;
 use luna_core::ops::{self, OpKind, OpRequest};
 use luna_core::{clipboard, path, shellmenu, CoreError};
 use luna_ui::host::{set_msg_hook, MsgHook};
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL};
+use windows::Win32::Foundation::POINT;
 
 /// What to restore after the current folder is listed again.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -30,15 +24,21 @@ pub struct Restore {
 /// A finished background operation: normal tracked work or an undo/redo batch.
 pub enum OpResult {
     Normal {
+        label: Option<&'static str>,
         result: std::result::Result<luna_core::ops::Tracked, CoreError>,
         select: Option<String>,
     },
     Inverse {
         job: super::undo_ctl::Job,
+        label: &'static str,
         outcome: luna_core::ops::UndoOutcome,
     },
     Status {
         message: Option<String>,
+    },
+    AccessDenied {
+        job: AdminJob,
+        error: String,
     },
 }
 
@@ -110,34 +110,28 @@ impl App {
         self.vp.count = self.virtual_rows();
         self.vp.jump_to(r.offset);
         if let Some(f) = focus.filter(|_| r.reveal) {
-            self.vp.ensure_visible(self.row_of(f));
-            self.vp.jump_to(self.vp.target);
+            if let Some(row) = self.row_of(f) {
+                self.vp.ensure_visible(row);
+                self.vp.jump_to(self.vp.target);
+            }
         }
     }
 
     /// Queues a copy-engine operation on a worker thread.
     pub(super) fn run_op(&mut self, req: OpRequest) {
-        if req.sources.is_empty() {
-            return;
+        self.run_op_mode(req, true);
+    }
+
+    /// Queues a copy-engine operation with explicit shell interactivity.
+    pub(super) fn run_op_mode(&mut self, req: OpRequest, interactive: bool) {
+        if !req.sources.is_empty() {
+            super::admin_ctl::spawn_tracked_op(
+                self.hwnd.0 as usize,
+                self.ops_tx.clone(),
+                req,
+                interactive,
+            );
         }
-        let tx: Sender<OpResult> = self.ops_tx.clone();
-        let hwnd = self.hwnd.0 as usize;
-        std::thread::spawn(move || {
-            // SAFETY: The copy engine requires an STA; this thread owns its COM lifetime.
-            let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-            let owner = HWND(hwnd as *mut c_void);
-            // The receiver only disappears when the window is gone; nothing left to report to.
-            let _ = tx.send(OpResult::Normal {
-                result: ops::perform_tracked(&req, Some(owner), true),
-                select: None,
-            });
-            if init.is_ok() {
-                // SAFETY: Balances the successful CoInitializeEx on this thread.
-                unsafe { CoUninitialize() };
-            }
-            // SAFETY: Posting (not sending) to our window from a worker thread.
-            let _ = unsafe { PostMessageW(Some(owner), WM_OPDONE, WPARAM(0), LPARAM(0)) };
-        });
     }
 
     /// Handles finished operations: shows failures in the status area and reloads.
@@ -145,20 +139,33 @@ impl App {
         let mut any = false;
         let mut message = None;
         let mut select = None;
+        let mut elevate_job = None;
         while let Ok(op) = self.ops_rx.try_recv() {
             any = true;
             match op {
-                OpResult::Normal { result, select: s } => {
-                    message = self.record_normal(result);
+                OpResult::Normal {
+                    label,
+                    result,
+                    select: s,
+                } => {
+                    message = self.record_normal(result, label);
                     if s.is_some() {
                         select = s;
                     }
                 }
-                OpResult::Inverse { job, outcome } => {
-                    message = self.undo_stack.apply_outcome(job, outcome);
+                OpResult::Inverse {
+                    job,
+                    label,
+                    outcome,
+                } => {
+                    message = self.undo_stack.apply_outcome(job, label, outcome);
                 }
                 OpResult::Status { message: msg } => {
                     message = msg;
+                }
+                OpResult::AccessDenied { job, error } => {
+                    message = Some(error);
+                    elevate_job = Some(job);
                 }
             }
         }
@@ -174,6 +181,9 @@ impl App {
                     .and_then(|()| self.focus_other());
             }
             self.flash = message;
+            if let Some(job) = elevate_job {
+                self.ask_elevate(job);
+            }
         }
     }
 
@@ -182,21 +192,37 @@ impl App {
             self.delete_recycle_selected();
             return;
         }
-        let kind = if permanent {
-            OpKind::Delete
-        } else {
-            OpKind::Recycle
-        };
+        if self.guard_zip_writable() {
+            return;
+        }
         let sources = self.selected_paths();
+        if sources.is_empty() {
+            return;
+        }
+        if permanent {
+            self.open_confirm_delete_files(sources);
+            return;
+        }
         self.run_op(OpRequest {
-            kind,
+            kind: OpKind::Recycle,
             sources,
             dest: None,
         });
     }
 
+    pub(super) fn exec_delete_files(&mut self, sources: Vec<String>) {
+        self.run_op_mode(
+            OpRequest {
+                kind: OpKind::Delete,
+                sources,
+                dest: None,
+            },
+            false,
+        );
+    }
+
     pub(super) fn copy_selected(&mut self, cut: bool) {
-        if self.is_recycle() {
+        if self.is_recycle() || (cut && self.guard_zip_writable()) {
             return;
         }
         let paths = self.selected_paths();
@@ -230,7 +256,7 @@ impl App {
     }
 
     pub(super) fn paste(&mut self) {
-        if self.is_home() || self.is_recycle() {
+        if self.is_home() || self.is_recycle() || self.guard_zip_writable() {
             return;
         }
         let Some((sources, cut)) = clipboard::get_files(self.hwnd) else {
@@ -246,14 +272,16 @@ impl App {
     }
 
     pub(super) fn create_folder(&mut self) {
-        if self.is_home() || self.is_recycle() {
+        if self.is_home() || self.is_recycle() || self.guard_zip_writable() {
             return;
         }
         match ops::new_folder(&self.model.path) {
             Ok(name) => {
                 let path = path::join(&self.model.path, &name);
-                self.undo_stack
-                    .record(vec![luna_core::ops_track::Change::Created { path }]);
+                self.undo_stack.record_labeled(
+                    "new folder",
+                    vec![luna_core::ops_track::Change::Created { path }],
+                );
                 // Like Explorer, a new folder starts in rename mode.
                 self.edit.rename_when_listed = Some(name.clone());
                 self.reload(Some(name));
@@ -308,26 +336,16 @@ impl App {
             return;
         }
         let target = self.sel.single().or(self.sel.focus);
-        let Some(e) = target.and_then(|i| self.model.entries.get(i)) else {
+        let Some((e, full)) = target.and_then(|i| {
+            let e = self.model.entries.get(i)?;
+            let full = self.entry_full_path(i)?;
+            Some((e, full))
+        }) else {
             return;
         };
-        let full = path::join(&self.model.path, &e.name);
-        if e.is_dir {
-            self.navigate(full, true);
-        } else {
-            let wide = path::to_wide_z(&full);
-            // SAFETY: `wide` is NUL-terminated; ShellExecute launches the default handler.
-            unsafe {
-                ShellExecuteW(
-                    Some(self.hwnd),
-                    w!("open"),
-                    PCWSTR(wide.as_ptr()),
-                    None,
-                    None,
-                    SW_SHOWNORMAL,
-                )
-            };
-        }
+        let ext = e.ext();
+        let is_dir = e.is_dir;
+        self.open_zip_or_file(is_dir, &ext, full);
     }
 
     /// Split view: copy (or move) the selection into the other pane's folder.

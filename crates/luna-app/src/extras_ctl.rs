@@ -99,6 +99,10 @@ impl App {
     pub(super) fn file_command(&mut self, act: crate::ctxmenu::Act, names: &[String]) {
         use crate::ctxmenu::Act;
         use luna_core::shellx;
+        if matches!(act, Act::Compress | Act::Extract) && self.guard_zip_writable() {
+            let _ = self.render();
+            return;
+        }
         let dir = self.model.path.clone();
         let first = names.first().map(|n| path::join(&dir, n));
         let result = match (act, first) {
@@ -111,7 +115,7 @@ impl App {
                 self.flash = Some(ts("Compressing\u{2026}").to_owned());
                 let dir = dir.clone();
                 let names = names.to_vec();
-                self.run_archive(move || {
+                self.run_archive("compress", move || {
                     let stem = luna_core::archive::archive_stem(&dir, &names);
                     let zip = luna_core::archive::free_name(&dir, &stem, "zip");
                     let path = luna_core::archive::compress(&dir, &names, &zip)?;
@@ -121,7 +125,7 @@ impl App {
             }
             (Act::Extract, Some(p)) => {
                 self.flash = Some(ts("Extracting\u{2026}").to_owned());
-                self.run_archive(move || {
+                self.run_archive("extract", move || {
                     let folder = luna_core::archive::extract(&p)?;
                     let name = folder.rsplit('\\').next().unwrap_or("").to_owned();
                     Ok((folder, name))
@@ -136,7 +140,7 @@ impl App {
         self.dirty_status = true;
     }
 
-    fn run_archive<F>(&self, work: F)
+    fn run_archive<F>(&self, label: &'static str, work: F)
     where
         F: FnOnce() -> std::result::Result<(String, String), luna_core::CoreError> + Send + 'static,
     {
@@ -145,6 +149,7 @@ impl App {
         std::thread::spawn(move || {
             let msg = match work() {
                 Ok((path, select)) => OpResult::Normal {
+                    label: Some(label),
                     result: Ok((
                         luna_core::ops::OpOutcome::Done,
                         vec![luna_core::ops_track::Change::Created { path }],
@@ -152,6 +157,7 @@ impl App {
                     select: Some(select),
                 },
                 Err(e) => OpResult::Normal {
+                    label: None,
                     result: Err(e),
                     select: None,
                 },

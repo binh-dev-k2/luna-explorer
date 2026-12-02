@@ -82,6 +82,9 @@ pub(super) fn resolve_typed(text: &str, cur: &str) -> Typed {
     };
     let full = std::path::absolute(&joined).unwrap_or(joined);
     let shown = full.to_string_lossy().into_owned();
+    if luna_core::zip_vfs::split_zip_path(&shown).is_some() {
+        return Typed::Folder(tidy(&shown));
+    }
     if full.is_dir() {
         return Typed::Folder(tidy(&shown));
     }
@@ -145,6 +148,11 @@ fn subfolders_starting(dir: &str, prefix: &str) -> Vec<String> {
     out
 }
 
+/// `true` for Explorer `shell:…` namespaces (unlike web URLs with `://`).
+fn is_shell_folder(target: &str) -> bool {
+    target.len() >= 6 && target[..6].eq_ignore_ascii_case("shell:")
+}
+
 impl App {
     /// Enter in the address bar: open the folder, reveal the file, or report what failed.
     pub(super) fn go_to_typed(&mut self, text: &str) {
@@ -165,9 +173,15 @@ impl App {
                     reveal: true,
                 });
             }
+            Typed::Shell(target) if is_shell_folder(&target) => {
+                self.open_shell_folder(
+                    &target,
+                    target.eq_ignore_ascii_case(crate::recycle::NETWORK_SHELL),
+                );
+            }
             Typed::Shell(target) => {
                 let wide = path::to_wide_z(&target);
-                // SAFETY: `wide` is NUL-terminated; the shell resolves the location.
+                // SAFETY: `wide` is NUL-terminated; the shell resolves the URL.
                 unsafe {
                     ShellExecuteW(
                         Some(self.hwnd),
@@ -228,7 +242,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{expand_env, resolve_typed, subfolders_starting, tidy, Typed};
+    use super::{expand_env, is_shell_folder, resolve_typed, subfolders_starting, tidy, Typed};
     use crate::home::HOME;
 
     #[test]
@@ -256,6 +270,9 @@ mod tests {
             resolve_typed("shell:Downloads", &root),
             Typed::Shell("shell:Downloads".into())
         );
+        assert!(is_shell_folder("shell:NetworkPlacesFolder"));
+        assert!(is_shell_folder("SHELL:Downloads"));
+        assert!(!is_shell_folder("https://example.com"));
         assert_eq!(resolve_typed("  ", &root), Typed::Empty);
         assert_eq!(resolve_typed("Home", &root), Typed::Home);
         assert_eq!(

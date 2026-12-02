@@ -121,6 +121,16 @@ pub fn fit(w: u32, h: u32, max: u32) -> (u32, u32) {
 }
 
 fn load_image(path: &str, max_px: u32) -> Option<Preview> {
+    let (width, height, pixels) = load_image_data(path, max_px)?;
+    Some(Preview::Image {
+        width,
+        height,
+        pixels,
+    })
+}
+
+/// Decodes an image file via in-proc WIC scaled to fit `max_px` (works inside Low IL sandbox).
+pub(crate) fn load_image_data(path: &str, max_px: u32) -> Option<(u32, u32, Vec<u8>)> {
     if std::fs::metadata(path).ok()?.len() > IMAGE_FILE_LIMIT {
         return None;
     }
@@ -162,11 +172,7 @@ fn load_image(path: &str, max_px: u32) -> Option<Preview> {
         converter
             .CopyPixels(std::ptr::null(), stride, &mut pixels)
             .ok()?;
-        Some(Preview::Image {
-            width: tw,
-            height: th,
-            pixels,
-        })
+        Some((tw, th, pixels))
     }
 }
 

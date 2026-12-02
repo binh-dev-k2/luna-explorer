@@ -184,6 +184,9 @@ impl App {
 
     /// F2: edit the focused (or single selected) entry's name, stem pre-selected.
     pub(super) fn start_rename(&mut self) -> Result<()> {
+        if self.guard_zip_writable() {
+            return self.render();
+        }
         let Some(index) = self.sel.single().or(self.sel.focus) else {
             return Ok(());
         };
@@ -213,7 +216,9 @@ impl App {
         self.focus_search(false);
         self.edit.active = Some((Target::Rename { name, index, ext }, field));
         self.start_animation();
-        self.vp.ensure_visible(self.row_of(index));
+        if let Some(row) = self.row_of(index) {
+            self.vp.ensure_visible(row);
+        }
         self.edit_changed()
     }
 
@@ -238,7 +243,7 @@ impl App {
             None => return self.render(),
             Some((Target::Rename { index, .. }, _)) => {
                 let w = match self.view {
-                    crate::layout::View::Details => {
+                    crate::layout::View::Details | crate::layout::View::Columns => {
                         let c = crate::layout::columns(self.scene.list_w() as f32, s);
                         c.name.1 - c.name.0 + 6.0 * s
                     }
@@ -325,11 +330,22 @@ impl App {
             // SAFETY: The copy engine needs an STA; this thread owns its COM lifetime.
             let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
             let owner = HWND(hwnd as *mut c_void);
+            let msg = match ops::rename_tracked(&full, &new, Some(owner), true) {
+                Err(ref e) if luna_core::elevate::is_access_denied(e) => OpResult::AccessDenied {
+                    job: luna_core::elevate::AdminJob::Rename {
+                        path: full,
+                        new_name: new,
+                    },
+                    error: e.to_string(),
+                },
+                result => OpResult::Normal {
+                    label: None,
+                    result,
+                    select: None,
+                },
+            };
             // A closed receiver only means the window is gone.
-            let _ = tx.send(OpResult::Normal {
-                result: ops::rename_tracked(&full, &new, Some(owner), true),
-                select: None,
-            });
+            let _ = tx.send(msg);
             if init.is_ok() {
                 // SAFETY: Balances the successful CoInitializeEx above.
                 unsafe { CoUninitialize() };

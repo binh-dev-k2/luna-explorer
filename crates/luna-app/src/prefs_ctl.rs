@@ -2,17 +2,12 @@
 
 use super::*;
 use crate::columns::{self, ColCfg};
-use crate::i18n::ts;
-use luna_core::popup::{popup, Item};
 use luna_core::settings::{self, Settings};
 
 use super::extras_ctl::PIN_CMD;
-const UNPIN: u32 = 1;
-const MOVE_UP: u32 = 2;
-const MOVE_DOWN: u32 = 3;
-const NEW_TAB: u32 = 4;
-const EMPTY_BIN: u32 = 5;
-const OPEN_LINK: u32 = 6;
+
+#[path = "sidebar_menu.rs"]
+mod sidebar_menu;
 
 pub(super) struct Prefs {
     path: Option<std::path::PathBuf>,
@@ -213,105 +208,5 @@ impl App {
             self.render()?;
         }
         Ok(true)
-    }
-
-    /// Right-click on a sidebar item: pinned reorder/unpin, Recycle Bin empty, or open in tab.
-    pub(super) fn sidebar_menu(&mut self, item: usize, at: POINT) -> Result<()> {
-        let Some(side_item) = self.side_items.get(item).cloned() else {
-            return Ok(());
-        };
-        let Some(path) = side_item.path.clone() else {
-            return Ok(());
-        };
-        match side_item.kind {
-            sidebar::ItemKind::RecycleBin => {
-                let id = popup(
-                    self.hwnd,
-                    at,
-                    &[
-                        Item::action(NEW_TAB, ts("Open in new tab")),
-                        Item::Separator,
-                        Item::action(EMPTY_BIN, ts("Empty Recycle Bin")),
-                    ],
-                );
-                match id {
-                    Some(NEW_TAB) => self.new_tab(path, true)?,
-                    Some(EMPTY_BIN) => self.empty_recycle_bin(),
-                    _ => {}
-                }
-                return self.render();
-            }
-            sidebar::ItemKind::Network => {
-                if popup(self.hwnd, at, &[Item::action(OPEN_LINK, ts("Open"))]) == Some(OPEN_LINK) {
-                    self.open_network_folder();
-                }
-                return Ok(());
-            }
-            sidebar::ItemKind::Home => {
-                if popup(
-                    self.hwnd,
-                    at,
-                    &[Item::action(NEW_TAB, ts("Open in new tab"))],
-                ) == Some(NEW_TAB)
-                {
-                    self.new_tab(path, true)?;
-                }
-                return self.render();
-            }
-            _ => {}
-        }
-        let Some(pos) = self.prefs.pins.iter().position(|p| same(p, &path)) else {
-            let id = popup(
-                self.hwnd,
-                at,
-                &[
-                    Item::action(NEW_TAB, ts("Open in new tab")),
-                    Item::action(PIN_CMD, ts("Pin to sidebar")),
-                ],
-            );
-            match id {
-                Some(NEW_TAB) => self.new_tab(path, true)?,
-                Some(PIN_CMD) => self.toggle_pin(&path),
-                _ => {}
-            }
-            return self.render();
-        };
-        let n = self.prefs.pins.len();
-        let items = [
-            Item::action(NEW_TAB, ts("Open in new tab")),
-            Item::Separator,
-            Item::Action {
-                id: MOVE_UP,
-                label: ts("Move up"),
-                checked: false,
-                enabled: pos > 0,
-            },
-            Item::Action {
-                id: MOVE_DOWN,
-                label: ts("Move down"),
-                checked: false,
-                enabled: pos + 1 < n,
-            },
-            Item::Separator,
-            Item::action(UNPIN, ts("Unpin from sidebar")),
-        ];
-        let mut pins = self.prefs.pins.clone();
-        match popup(self.hwnd, at, &items) {
-            Some(NEW_TAB) => self.new_tab(path, true)?,
-            Some(UNPIN) => {
-                pins.remove(pos);
-                self.save_pins(pins);
-            }
-            Some(MOVE_UP) => {
-                pins.swap(pos, pos - 1);
-                self.save_pins(pins);
-            }
-            Some(MOVE_DOWN) => {
-                pins.swap(pos, pos + 1);
-                self.save_pins(pins);
-            }
-            _ => {}
-        }
-        self.render()
     }
 }

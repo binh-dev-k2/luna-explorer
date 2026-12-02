@@ -1,14 +1,17 @@
 //! Details-view rows (and the shared row background), drawn into the list surface.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::columns::columns;
+use crate::columns::{columns, Col, Columns};
+use crate::group_view::VRow;
 use crate::icons::IconCache;
 use crate::selection::Selection;
 use crate::thumb_store::has_own_icon;
+use luna_core::list::CloudState;
 use luna_core::thumbs::Want;
 use luna_core::{path, FileEntry};
-use luna_render::{px_rect, RectF};
+use luna_render::{px_rect, rgba, RectF};
 use luna_ui::theme::palette;
 use luna_ui::Painter;
 use windows::Win32::Graphics::Direct2D::{
@@ -30,15 +33,25 @@ pub struct RowStyle<'a> {
     pub edit: Option<(usize, &'a crate::textfield::FieldView)>,
     /// Items for the virtual Recycle Bin view, when active.
     pub recycle: Option<&'a [luna_core::recycle::RecycleItem]>,
+    pub vrows: Option<&'a [VRow]>,
+    pub entry_to_vrow: Option<&'a [Option<usize>]>,
+    pub dir_sizes: Option<&'a HashMap<String, u64>>,
+    pub item_tags: Option<&'a EntryTags>,
 }
+
+/// Tag colors indexed by lowercase entry name for the active directory.
+pub type EntryTags = HashMap<String, Vec<(u8, u8, u8)>>;
 
 impl RowStyle<'_> {
     /// Virtual row that contains item `i`.
-    pub fn row_of(&self, i: usize) -> usize {
-        match self.view {
-            crate::layout::View::Grid => i / self.grid.cols.max(1),
-            crate::layout::View::Details => i,
+    pub fn row_of(&self, i: usize) -> Option<usize> {
+        if let Some(map) = self.entry_to_vrow {
+            return map.get(i).copied().flatten();
         }
+        Some(match self.view {
+            crate::layout::View::Grid => i / self.grid.cols.max(1),
+            crate::layout::View::Details | crate::layout::View::Columns => i,
+        })
     }
 
     /// The file's own icon (`.exe`, `.lnk`…) at `px`, once the worker produced it.
@@ -85,75 +98,155 @@ pub fn rows(
         crate::recycle::paint_rows(p, icons, items, entries, range, st);
         return;
     }
+    let c = columns(st.width, p.scale);
+    if let Some(vrows) = st.vrows {
+        for vr in range {
+            let Some(vr_item) = vrows.get(vr) else { break };
+            let top = vr as f32 * st.row_h;
+            match vr_item {
+                VRow::Header {
+                    label,
+                    count,
+                    collapsed,
+                    ..
+                } => crate::group_view::paint_header(
+                    p,
+                    top,
+                    top + st.row_h,
+                    st.width,
+                    label,
+                    *count,
+                    *collapsed,
+                ),
+                VRow::Item(i) => {
+                    if let Some(e) = entries.get(*i) {
+                        paint_detail_row(p, icons, e, *i, vr, &c, st);
+                    }
+                }
+                VRow::GridRow(items) => {
+                    for (col, &i) in items.iter().enumerate() {
+                        if let Some(e) = entries.get(i) {
+                            crate::grid::paint_tile(p, icons, e, i, vr, col, st);
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
     if st.view == crate::layout::View::Grid {
         crate::grid::paint_rows(p, icons, entries, range, st);
         return;
     }
-    let s = p.scale;
-    let c = columns(st.width, s);
-    let fonts = p.fonts;
-    let pal = palette();
     for i in range {
         let Some(e) = entries.get(i) else { break };
-        let top = i as f32 * st.row_h;
-        let bottom = top + st.row_h;
-        let band = px_rect(6.0 * s, top + 1.5 * s, st.width - 8.0 * s, bottom - 1.5 * s);
-        row_band(p, band, i, st);
-        if st.selection.contains(i) && st.selection.focus == Some(i) {
-            p.fill_round(
-                px_rect(6.0 * s, top + 9.0 * s, 9.0 * s, bottom - 9.0 * s),
-                1.5 * s,
-                pal.accent,
+        paint_detail_row(p, icons, e, i, i, &c, st);
+    }
+}
+
+fn paint_detail_row(
+    p: &mut Painter,
+    icons: &IconCache,
+    e: &FileEntry,
+    i: usize,
+    row_slot: usize,
+    c: &Columns,
+    st: &RowStyle,
+) {
+    let s = p.scale;
+    let fonts = p.fonts;
+    let pal = palette();
+    let top = row_slot as f32 * st.row_h;
+    let bottom = top + st.row_h;
+    let band = px_rect(6.0 * s, top + 1.5 * s, st.width - 8.0 * s, bottom - 1.5 * s);
+    row_band(p, band, i, st);
+    if st.selection.contains(i) && st.selection.focus == Some(i) {
+        p.fill_round(
+            px_rect(6.0 * s, top + 9.0 * s, 9.0 * s, bottom - 9.0 * s),
+            1.5 * s,
+            pal.accent,
+        );
+    }
+    let icon = 16.0 * s;
+    let iy = top + (st.row_h - icon) / 2.0;
+    let dest = px_rect(c.icon_x, iy, c.icon_x + icon, iy + icon);
+    match st
+        .own_icon(p, icons, e, icon)
+        .or_else(|| icons.get(p.dc, e))
+    {
+        Some(bmp) => draw(p, &bmp, dest),
+        None => {
+            let radius = if e.is_dir { 3.0 * s } else { 2.0 * s };
+            p.fill_round(dest, radius, crate::paint::icon_color(e));
+        }
+    }
+    paint_cloud_badge(
+        p,
+        e.cloud_state(),
+        px_rect(
+            c.icon_x + 7.0 * s,
+            iy + 7.0 * s,
+            c.icon_x + 19.0 * s,
+            iy + 19.0 * s,
+        ),
+    );
+    let name_color = if e.is_hidden() {
+        pal.text_muted
+    } else {
+        pal.text
+    };
+    match st.edit {
+        Some((ei, view)) if ei == i => {
+            let r = px_rect(
+                c.name.0 - 6.0 * s,
+                top + 3.0 * s,
+                c.name.1,
+                bottom - 3.0 * s,
             );
+            crate::paint::field(p, r, view);
         }
-        let icon = 16.0 * s;
-        let iy = top + (st.row_h - icon) / 2.0;
-        let dest = px_rect(c.icon_x, iy, c.icon_x + icon, iy + icon);
-        match st
-            .own_icon(p, icons, e, icon)
-            .or_else(|| icons.get(p.dc, e))
-        {
-            Some(bmp) => draw(p, &bmp, dest),
-            None => {
-                let radius = if e.is_dir { 3.0 * s } else { 2.0 * s };
-                p.fill_round(dest, radius, crate::paint::icon_color(e));
+        _ => p.text_raw(
+            crate::display::shown_name(&e.name, e.is_dir),
+            &fonts.body,
+            px_rect(c.name.0, top, c.name.1, bottom),
+            name_color,
+        ),
+    }
+    for &(col, (x0, x1)) in &c.cols {
+        if col == Col::Tags {
+            if let Some(tags) = st.item_tags.and_then(|m| m.get(&e.name.to_lowercase())) {
+                let mut dx = x0 + 4.0 * s;
+                let r = 4.0 * s;
+                let cy = (top + bottom) / 2.0;
+                for &(cr, cg, cb) in tags {
+                    if dx + 2.0 * r > x1 {
+                        break;
+                    }
+                    p.fill_round(
+                        px_rect(dx, cy - r, dx + 2.0 * r, cy + r),
+                        r,
+                        luna_render::rgba(cr, cg, cb, 1.0),
+                    );
+                    dx += 11.0 * s;
+                }
             }
+            continue;
         }
-        let name_color = if e.is_hidden() {
-            pal.text_muted
+        let text = if col == Col::Size && e.is_dir {
+            st.dir_sizes
+                .and_then(|m| m.get(&e.name.to_lowercase()))
+                .copied()
+                .map(luna_core::format::bytes)
+                .unwrap_or_default()
         } else {
-            pal.text
+            col.value(e)
         };
-        match st.edit {
-            Some((ei, view)) if ei == i => {
-                let r = px_rect(
-                    c.name.0 - 6.0 * s,
-                    top + 3.0 * s,
-                    c.name.1,
-                    bottom - 3.0 * s,
-                );
-                crate::paint::field(p, r, view);
-            }
-            _ => p.text_raw(
-                crate::display::shown_name(&e.name, e.is_dir),
-                &fonts.body,
-                px_rect(c.name.0, top, c.name.1, bottom),
-                name_color,
-            ),
-        }
-        for &(col, (x0, x1)) in &c.cols {
-            let font = if col.right_aligned() {
-                &fonts.body_right
-            } else {
-                &fonts.body
-            };
-            p.text(
-                &col.value(e),
-                font,
-                px_rect(x0, top, x1, bottom),
-                pal.text_muted,
-            );
-        }
+        let font = if col.right_aligned() {
+            &fonts.body_right
+        } else {
+            &fonts.body
+        };
+        p.text(&text, font, px_rect(x0, top, x1, bottom), pal.text_muted);
     }
 }
 
@@ -180,4 +273,16 @@ pub fn row_band(p: &Painter, band: RectF, i: usize, st: &RowStyle) {
     } else if st.hover == Some(i) {
         p.fill_round(band, radius, pal.hover);
     }
+}
+
+/// Compact OneDrive status badge (`CloudOnly` cloud or `AlwaysPinned` checkmark).
+pub(crate) fn paint_cloud_badge(p: &mut Painter, state: CloudState, rect: RectF) {
+    let pal = palette();
+    let (glyph, color) = match state {
+        CloudState::None => return,
+        CloudState::CloudOnly => ("\u{E753}", pal.accent),
+        CloudState::AlwaysPinned => ("\u{E930}", rgba(16, 185, 129, 1.0)),
+    };
+    p.fill_round(rect, 4.0 * p.scale, pal.base);
+    p.text_raw(glyph, &p.fonts.icons, rect, color);
 }

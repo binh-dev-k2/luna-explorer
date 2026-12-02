@@ -17,7 +17,10 @@ pub enum Choice {
     Extensions(bool),
     Thumbnails(bool),
     Language(Lang),
+    SearchIndex(bool),
+    Autostart(bool),
     DefaultFm(bool),
+    RestoreExplorer,
     Install,
     Updates,
     ResetColumns,
@@ -30,7 +33,7 @@ struct Row {
     options: &'static [(Choice, &'static str)],
 }
 
-const ROWS: [Row; 9] = [
+const ROWS: [Row; 11] = [
     Row {
         label: "Language",
         hint: "Menus, labels and messages",
@@ -54,6 +57,7 @@ const ROWS: [Row; 9] = [
         options: &[
             (Choice::View(View::Details), "Details"),
             (Choice::View(View::Grid), "Grid"),
+            (Choice::View(View::Columns), "Columns"),
         ],
     },
     Row {
@@ -86,6 +90,23 @@ const ROWS: [Row; 9] = [
         options: &[
             (Choice::DefaultFm(false), "Off"),
             (Choice::DefaultFm(true), "On"),
+            (Choice::RestoreExplorer, "Restore"),
+        ],
+    },
+    Row {
+        label: "Search index",
+        hint: "NTFS index (hides folders you cannot open)",
+        options: &[
+            (Choice::SearchIndex(false), "Off"),
+            (Choice::SearchIndex(true), "On"),
+        ],
+    },
+    Row {
+        label: "Start with Windows",
+        hint: "Keep Win+Alt+E launcher hotkey active",
+        options: &[
+            (Choice::Autostart(false), "Off"),
+            (Choice::Autostart(true), "On"),
         ],
     },
     Row {
@@ -104,8 +125,8 @@ const ROWS: [Row; 9] = [
 type Rect = (f32, f32, f32, f32);
 
 const CARD_W_DIP: f32 = 600.0;
-const CARD_H_DIP: f32 = 638.0;
-const ROW_H_DIP: f32 = 56.0;
+const CARD_H_DIP: f32 = 668.0;
+const ROW_H_DIP: f32 = 50.0;
 const CHIP_W_DIP: f32 = 78.0;
 
 pub fn card_rect(w: f32, h: f32, s: f32) -> (f32, f32, f32, f32) {
@@ -124,7 +145,10 @@ fn selected(c: Choice, d: &Display) -> bool {
         Choice::Extensions(b) => d.extensions == b,
         Choice::Thumbnails(b) => d.thumbnails == b,
         Choice::Language(l) => d.lang == l,
+        Choice::SearchIndex(b) => d.search_index == b,
+        Choice::Autostart(b) => d.autostart == b,
         Choice::DefaultFm(b) => d.default_fm == b,
+        Choice::RestoreExplorer => false,
         Choice::Install => d.installed,
         Choice::Updates => false,
         Choice::ResetColumns | Choice::Close => false,
@@ -141,8 +165,8 @@ fn chips(w: f32, h: f32, s: f32) -> Vec<(Choice, &'static str, Rect)> {
         (x1 - 48.0 * s, y0 + 14.0 * s, x1 - 14.0 * s, y0 + 48.0 * s),
     )];
     for (r, row) in ROWS.iter().enumerate() {
-        let top = y0 + 76.0 * s + r as f32 * ROW_H_DIP * s;
-        let (cy0, cy1) = (top + 12.0 * s, top + 44.0 * s);
+        let top = y0 + 72.0 * s + r as f32 * ROW_H_DIP * s;
+        let (cy0, cy1) = (top + 9.0 * s, top + 41.0 * s);
         let n = row.options.len() as f32;
         let mut x = x1 - pad - n * CHIP_W_DIP * s;
         for &(choice, label) in row.options {
@@ -179,7 +203,7 @@ pub fn paint(p: &mut Painter, w: f32, h: f32, d: &Display, hot: Option<Choice>) 
         pal.text,
     );
     for (r, row) in ROWS.iter().enumerate() {
-        let top = y0 + 76.0 * s + r as f32 * ROW_H_DIP * s;
+        let top = y0 + 72.0 * s + r as f32 * ROW_H_DIP * s;
         if r > 0 {
             p.fill(px_rect(x0 + pad, top, x1 - pad, top + 1.0), pal.divider);
         }
@@ -188,13 +212,13 @@ pub fn paint(p: &mut Painter, w: f32, h: f32, d: &Display, hot: Option<Choice>) 
         p.text(
             row.label,
             &fonts.body,
-            px_rect(x0 + pad, top + 6.0 * s, text_right, top + 28.0 * s),
+            px_rect(x0 + pad, top + 4.0 * s, text_right, top + 25.0 * s),
             pal.text,
         );
         p.text(
             row.hint,
             &fonts.body,
-            px_rect(x0 + pad, top + 27.0 * s, text_right, top + 50.0 * s),
+            px_rect(x0 + pad, top + 24.0 * s, text_right, top + 46.0 * s),
             pal.text_muted,
         );
     }

@@ -10,7 +10,7 @@ const VK_COMMA: u16 = 0xBC;
 impl App {
     /// The shortcut reference or the settings card covers the window.
     pub(super) fn overlay_open(&self) -> bool {
-        self.shortcuts_open || self.settings_open || self.launcher_open()
+        self.shortcuts_open || self.settings_open || self.launcher_open() || self.confirm_open()
     }
 
     pub(super) fn toggle_settings(&mut self) {
@@ -76,8 +76,20 @@ impl App {
             Choice::Extensions(b) => d.extensions = b,
             Choice::Thumbnails(b) => d.thumbnails = b,
             Choice::Language(l) => d.lang = l,
+            Choice::SearchIndex(on) => {
+                self.set_search_index(on);
+                return self.render();
+            }
+            Choice::Autostart(on) => {
+                self.set_autostart(on);
+                return self.render();
+            }
             Choice::DefaultFm(on) => {
                 self.set_default_fm(on);
+                return self.render();
+            }
+            Choice::RestoreExplorer => {
+                self.restore_explorer();
                 return self.render();
             }
             Choice::Install => {
@@ -137,7 +149,11 @@ impl App {
             let mut d = display::opts();
             d.default_fm = super::system_ctl::default_fm_on();
             d.installed = super::system_ctl::installed_here();
+            d.autostart = super::system_ctl::autostart_on();
             display::set(d);
+        }
+        if self.paint_confirm()? {
+            return Ok(());
         }
         if self.paint_launcher()? {
             return Ok(());

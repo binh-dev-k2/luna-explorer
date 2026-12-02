@@ -5,6 +5,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 
 use luna_core::search::search_tree;
 use luna_core::sort::{sort_entries, SortKey};
+use luna_core::zip_vfs::{list_dir, split_zip_path};
 use luna_core::{stream_dir, CancelToken, CoreError, FileEntry};
 
 const BATCH: usize = 1024;
@@ -164,9 +165,15 @@ impl DirModel {
                 });
                 notify();
             };
-            let result = stream_dir(&path, BATCH, &token, |batch, done| {
-                send(Payload::Batch(batch, done))
-            });
+            let result = if let Some((zip_path, inner)) = split_zip_path(&path) {
+                list_dir(&zip_path, &inner).map(|entries| {
+                    send(Payload::Batch(entries, true));
+                })
+            } else {
+                stream_dir(&path, BATCH, &token, |batch, done| {
+                    send(Payload::Batch(batch, done))
+                })
+            };
             if let Err(e) = result {
                 if !token.is_cancelled() {
                     send(Payload::Error(e));
@@ -193,6 +200,13 @@ impl DirModel {
     /// Shows the virtual Home page: no listing, nothing selected.
     pub fn show_home(&mut self, home: &str) {
         self.show_virtual(home, LoadState::Ready);
+    }
+
+    /// Shows an already-populated virtual list (e.g. a color tag filter).
+    pub fn show_virtual_entries(&mut self, marker: &str, entries: Vec<FileEntry>) {
+        self.show_virtual(marker, LoadState::Ready);
+        self.all = entries;
+        self.resort();
     }
 
     /// Applies pending worker results. Returns `true` when the entry list changed.

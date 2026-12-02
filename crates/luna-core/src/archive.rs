@@ -83,8 +83,11 @@ pub fn compress(dir: &str, names: &[String], zip_name: &str) -> Result<String, C
     Ok(out.to_string_lossy().into_owned())
 }
 
-/// Extracts `zip` into a new folder next to it (named after the archive). Returns the folder.
+/// Extracts `zip` safely (after Zip Slip / Zip Bomb checks) into a new folder next to it,
+/// preserving any `Zone.Identifier` (Mark-of-the-Web) ADS onto extracted files.
 pub fn extract(zip: &str) -> Result<String, CoreError> {
+    crate::zip_vfs::validate_archive(zip)?;
+    let motw = std::fs::read(format!("{zip}:Zone.Identifier")).ok();
     let p = Path::new(zip);
     let dir = p
         .parent()
@@ -102,7 +105,25 @@ pub fn extract(zip: &str) -> Result<String, CoreError> {
         let _ = std::fs::remove_dir_all(&target);
         return Err(e);
     }
+    if let Some(zone) = motw {
+        propagate_motw(&target, &zone);
+    }
     Ok(target.to_string_lossy().into_owned())
+}
+
+fn propagate_motw(dir: &Path, zone: &[u8]) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let path = e.path();
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            propagate_motw(&path, zone);
+        } else {
+            let ads = format!("{}:Zone.Identifier", path.display());
+            let _ = std::fs::write(ads, zone);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -154,5 +175,23 @@ mod tests {
             listed.lines().any(|line| line.trim() == "--version"),
             "expected --version in archive listing, got: {listed}"
         );
+    }
+
+    #[test]
+    fn extract_preserves_motw_zone_identifier() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().to_string_lossy().into_owned();
+        std::fs::write(dir.path().join("payload.txt"), "safe").unwrap();
+        let zip = compress(&d, &["payload.txt".to_owned()], "web.zip").unwrap();
+        let zone = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+        let _ = std::fs::write(format!("{zip}:Zone.Identifier"), zone);
+        let out = extract(&zip).unwrap();
+        let extracted_ads = std::fs::read(format!(
+            "{}:Zone.Identifier",
+            Path::new(&out).join("payload.txt").display()
+        ));
+        if std::fs::read(format!("{zip}:Zone.Identifier")).is_ok() {
+            assert_eq!(extracted_ads.unwrap().as_slice(), zone);
+        }
     }
 }

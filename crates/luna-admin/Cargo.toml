@@ -1,0 +1,13 @@
+[package]
+name = "luna-admin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "luna-admin"
+path = "src/main.rs"
+
+[dependencies]
+luna-core = { path = "../luna-core" }
+windows.workspace = true

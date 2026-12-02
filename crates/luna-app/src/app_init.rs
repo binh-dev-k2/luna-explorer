@@ -3,7 +3,14 @@
 use super::*;
 
 impl App {
-    pub fn new(hwnd: HWND, dpi: u32, start: String, at: Option<(i32, i32)>) -> Result<Self> {
+    pub fn new(
+        hwnd: HWND,
+        dpi: u32,
+        start: String,
+        at: Option<(i32, i32)>,
+        open_launcher: bool,
+        select: Option<String>,
+    ) -> Result<Self> {
         let prefs = prefs_ctl::Prefs::load();
         let gpu = GpuDevice::new()?;
         let scene = Scene::new(&gpu, hwnd)?;
@@ -86,6 +93,7 @@ impl App {
             home_sections: Vec::new(),
             home_hover: None,
             recycle: recycle_ctl::RecycleState::new(),
+            view2: view2::View2State::new(),
             ops_tx,
             ops_rx,
             restore: None,
@@ -96,8 +104,21 @@ impl App {
         app.register_drop_target();
         launcher_ctl::register_hotkey(hwnd);
         app.auto_check_updates();
+        app.init_search_index();
+        system_ctl::ensure_resident_running();
         app.navigate(start, false);
+        if let Some(name) = select {
+            app.restore = Some(Restore {
+                offset: 0.0,
+                names: vec![name.clone()],
+                focus: Some(name),
+                reveal: true,
+            });
+        }
         app.load_recent();
+        if open_launcher {
+            let _ = app.open_launcher();
+        }
         Ok(app)
     }
 
@@ -105,13 +126,25 @@ impl App {
         if record && !self.model.path.is_empty() && self.model.path != target {
             self.history.visit(self.model.path.clone());
         }
+        self.view2.dirsize.cancel_all();
+        self.view2.groups = None;
+        self.view2.tags.entry_tags.clear();
+        let _ = self.dismiss_tag_popup();
         let hwnd = self.hwnd.0 as usize;
         if target == HOME {
+            self.view2.miller.clear();
             self.model.show_home(HOME);
             self.rebuild_sidebar();
             self.load_recent();
         } else if target == crate::recycle::RECYCLE_BIN {
+            self.view2.miller.clear();
             self.open_recycle(false);
+        } else if let Some(tag_id) = target
+            .strip_prefix(luna_core::tags::TAG_PREFIX)
+            .map(str::to_owned)
+        {
+            self.view2.miller.clear();
+            self.open_tag_view(&tag_id);
         } else {
             self.model.open(target, move || {
                 // SAFETY: Posting to our window from a worker; a destroyed window just drops it.
@@ -124,6 +157,7 @@ impl App {
                     )
                 };
             });
+            self.sync_miller_to_current();
         }
         self.sel.reset(0);
         self.preview_for = None;

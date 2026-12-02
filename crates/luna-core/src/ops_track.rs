@@ -107,7 +107,7 @@ pub fn describe(changes: &[Change]) -> (&'static str, usize) {
         Some(Change::Moved { .. }) => "move",
         Some(Change::Copied { .. }) => "copy",
         Some(Change::Recycled { .. }) => "delete",
-        Some(Change::Created { .. }) => "new folder",
+        Some(Change::Created { .. }) => "create",
         None => "",
     };
     (kind, changes.len())
@@ -133,12 +133,23 @@ fn path_of(item: Ref<IShellItem>) -> Option<String> {
 #[implement(IFileOperationProgressSink)]
 pub struct Sink {
     pub changes: RefCell<Vec<Change>>,
+    pub access_denied: std::cell::Cell<bool>,
 }
 
 impl Sink {
     pub fn new() -> Self {
         Self {
             changes: RefCell::new(Vec::new()),
+            access_denied: std::cell::Cell::new(false),
+        }
+    }
+
+    fn note_hr(&self, hr: HRESULT) {
+        if matches!(
+            hr.0 as u32,
+            0x8007_0005 | 0x8027_0002 | 0x8027_0020..=0x8027_0025
+        ) {
+            self.access_denied.set(true);
         }
     }
 }
@@ -171,6 +182,7 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         hr: HRESULT,
         created: Ref<IShellItem>,
     ) -> windows::core::Result<()> {
+        self.note_hr(hr);
         if let (true, Some(from), Some(to)) = (ok(hr), path_of(item), path_of(created)) {
             self.changes.borrow_mut().push(Change::Renamed { from, to });
         }
@@ -194,6 +206,7 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         hr: HRESULT,
         created: Ref<IShellItem>,
     ) -> windows::core::Result<()> {
+        self.note_hr(hr);
         if let (true, Some(from), Some(to)) = (ok(hr), path_of(item), path_of(created)) {
             self.changes.borrow_mut().push(Change::Moved { from, to });
         }
@@ -217,6 +230,7 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         hr: HRESULT,
         created: Ref<IShellItem>,
     ) -> windows::core::Result<()> {
+        self.note_hr(hr);
         if let (true, Some(to)) = (ok(hr), path_of(created)) {
             self.changes.borrow_mut().push(Change::Copied { to });
         }
@@ -232,6 +246,7 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         hr: HRESULT,
         created: Ref<IShellItem>,
     ) -> windows::core::Result<()> {
+        self.note_hr(hr);
         // `created` is the item in the Recycle Bin; a permanent delete has none.
         let bin = created
             .ok()
@@ -339,6 +354,12 @@ mod tests {
             }]
         );
         assert_eq!(describe(&bin), ("delete", 1));
+        assert_eq!(
+            describe(&[Change::Created {
+                path: r"C:\a".into()
+            }]),
+            ("create", 1)
+        );
         assert_eq!(sibling(r"C:\a\b.txt", "c.txt"), r"C:\a\c.txt");
     }
 }

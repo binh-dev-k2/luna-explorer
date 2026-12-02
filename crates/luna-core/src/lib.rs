@@ -1,13 +1,21 @@
 //! UI-agnostic file system core shared by Luna's native front end.
 
 pub mod archive;
+pub mod autostart;
 pub mod clipboard;
 pub mod default_fm;
 pub mod dnd;
+pub mod elevate;
 mod error;
 pub mod format;
+pub mod group;
 pub mod install;
+pub mod launcher_freq;
 pub mod list;
+pub mod netdrive;
+pub mod ntfs_access;
+pub mod ntfs_index;
+pub mod ntfs_store;
 pub mod ops;
 pub mod ops_track;
 mod ops_undo;
@@ -18,16 +26,20 @@ pub mod preview;
 pub mod preview_handler;
 pub mod recent;
 pub mod recycle;
+pub mod sandbox;
 pub mod search;
 pub mod settings;
+pub mod shell_windows;
 pub mod shellmenu;
 pub mod shellx;
 pub mod sort;
+pub mod tags;
 pub mod thumb_proc;
 pub mod thumbs;
 pub mod update;
 pub mod watch;
 pub mod winreg;
+pub mod zip_vfs;
 
 pub use error::CoreError;
 pub use list::{stream_dir, CancelToken, FileEntry};

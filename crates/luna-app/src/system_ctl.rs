@@ -2,7 +2,8 @@
 
 use super::*;
 use luna_core::install::Layout;
-use luna_core::{default_fm, update};
+use luna_core::{autostart, default_fm, update};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, WM_CLOSE};
 
 /// Posted when a background update check or download finished.
 pub(super) const WM_UPDATE: u32 = WM_APP + 10;
@@ -36,6 +37,26 @@ pub(super) fn installed_here() -> bool {
         .is_some_and(|(l, exe)| l.is_installed_exe(&exe))
 }
 
+pub(super) fn autostart_on() -> bool {
+    autostart::default_launcher_exe()
+        .is_some_and(|exe| autostart::is_enabled(autostart::RUN_KEY, &exe))
+}
+
+/// Ensures the lightweight resident hotkey helper is active when the user opted into Start with Windows.
+pub(super) fn ensure_resident_running() {
+    if !autostart_on() {
+        return;
+    }
+    // SAFETY: Checks whether the single-instance message window is already active.
+    let alive = unsafe { FindWindowW(w!("LunaLauncherResident"), PCWSTR::null()) }
+        .is_ok_and(|h| !h.is_invalid());
+    if !alive {
+        if let Some(exe) = autostart::default_launcher_exe().filter(|p| p.is_file()) {
+            let _ = std::process::Command::new(exe).spawn();
+        }
+    }
+}
+
 /// Day number for "check once a day".
 fn today() -> u64 {
     std::time::SystemTime::now()
@@ -65,6 +86,51 @@ impl App {
             }
             Ok(()) if on => self.say(crate::i18n::ts("Folders and Win+E now open in Luna")),
             Ok(()) => self.say(crate::i18n::ts("Explorer is the file manager again")),
+        }
+    }
+
+    /// Removes all Luna shell integrations & autostart so Windows Explorer handles folders/Win+E cleanly.
+    pub(super) fn restore_explorer(&mut self) {
+        if let Err(e) = default_fm::disable(CLASSES) {
+            self.say(e.to_string());
+            return;
+        }
+        self.set_autostart(false);
+        self.say(crate::i18n::ts("Windows Explorer restored"));
+    }
+
+    pub(super) fn map_network_drive(&mut self) {
+        match luna_core::netdrive::map_network_drive(Some(self.hwnd)) {
+            Ok(true) => {
+                self.drives = luna_core::places::drives();
+                self.rebuild_sidebar();
+                self.dirty_chrome = true;
+            }
+            Ok(false) => {}
+            Err(e) => self.say(e.to_string()),
+        }
+    }
+
+    pub(super) fn set_autostart(&mut self, on: bool) {
+        let Some(exe) = autostart::default_launcher_exe() else {
+            return;
+        };
+        if let Err(e) = autostart::set_enabled(autostart::RUN_KEY, &exe, on) {
+            self.say(e.to_string());
+            return;
+        }
+        if on {
+            ensure_resident_running();
+            self.say(crate::i18n::ts("Start with Windows enabled"));
+        } else {
+            // SAFETY: Sends a graceful shutdown `WM_CLOSE` to our resident hotkey daemon if running.
+            if let Ok(hwnd) = unsafe { FindWindowW(w!("LunaLauncherResident"), PCWSTR::null()) } {
+                if !hwnd.is_invalid() {
+                    // SAFETY: `hwnd` is our own `HWND_MESSAGE` resident window.
+                    let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+                }
+            }
+            self.say(crate::i18n::ts("Start with Windows disabled"));
         }
     }
 
