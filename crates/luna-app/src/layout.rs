@@ -4,8 +4,8 @@ use luna_core::sort::SortKey;
 
 pub const TOOLBAR_DIP: f32 = 48.0;
 pub const HEADER_DIP: f32 = 30.0;
-/// Folder title + stats strip above the column header.
-pub const SUMMARY_DIP: f32 = 52.0;
+/// Action bar below the toolbar (Cut, Copy, Paste, Rename, Delete, Share, Tag).
+pub const ACTIONBAR_DIP: f32 = 34.0;
 pub const ROW_DIP: f32 = 32.0;
 const BUTTON_DIP: f32 = 34.0;
 const BUTTON_GAP_DIP: f32 = 2.0;
@@ -19,6 +19,7 @@ pub enum View {
     #[default]
     Details,
     Grid,
+    Columns,
 }
 
 impl View {
@@ -26,11 +27,24 @@ impl View {
         match self {
             Self::Details => "\u{E8FD}",
             Self::Grid => "\u{F0E2}",
+            Self::Columns => "\u{E8A9}",
         }
     }
 }
 
-pub const VIEWS: [View; 2] = [View::Details, View::Grid];
+pub const VIEWS: [View; 3] = [View::Details, View::Grid, View::Columns];
+
+/// `(left, right)` of the thumbnail-size slider in Grid mode, left of `group_button_x`.
+pub fn thumb_slider_x(width: f32, s: f32) -> (f32, f32) {
+    let right = group_button_x(width, s).0 - 10.0 * s;
+    (right - 88.0 * s, right)
+}
+
+/// `(left, right)` of the Group-by chip in the status bar, left of `split_button_x`.
+pub fn group_button_x(width: f32, s: f32) -> (f32, f32) {
+    let right = split_button_x(width, s).0 - 8.0 * s;
+    (right - 136.0 * s, right)
+}
 
 /// `(left, right)` of the split-view toggle, left of the preview toggle.
 pub fn split_button_x(width: f32, s: f32) -> (f32, f32) {
@@ -153,6 +167,7 @@ pub enum Hit {
     Crumb(usize),
     /// Empty part of the address bar: click to type a path.
     Address,
+    ActionBar(crate::actionbar::Action),
     Header(SortKey),
     /// Resize grip on the left edge of a column header.
     ColumnEdge(Col),
@@ -163,6 +178,10 @@ pub enum Hit {
     ViewButton(View),
     /// Tab strip: a tab, its close button or the new-tab button.
     Tab(crate::tabstrip::TabHit),
+    /// Status bar toggle for Group by.
+    GroupToggle,
+    /// Status bar slider for Grid thumbnail size.
+    ThumbSlider,
     /// Status bar toggle for the preview pane.
     PreviewToggle,
     /// Status bar toggle for split view.
@@ -173,8 +192,8 @@ pub enum Hit {
 /// Classifies a click. `crumbs` are the breadcrumb x-ranges painted last.
 pub fn hit_test(x: f32, y: f32, width: f32, s: f32, crumbs: &[(f32, f32)]) -> Hit {
     let toolbar = (TOOLBAR_DIP * s).round();
-    let summary = toolbar + (SUMMARY_DIP * s).round();
-    let header = summary + (HEADER_DIP * s).round();
+    let actionbar = toolbar + (ACTIONBAR_DIP * s).round();
+    let header = actionbar + (HEADER_DIP * s).round();
     if y < toolbar {
         if let Some(i) = (0..BUTTONS.len()).find(|&i| {
             let (a, b) = button_x(i, s);
@@ -201,8 +220,8 @@ pub fn hit_test(x: f32, y: f32, width: f32, s: f32, crumbs: &[(f32, f32)]) -> Hi
             .position(|&(a, b)| x >= a && x < b)
             .map_or(if in_bar { Hit::Address } else { Hit::Nothing }, Hit::Crumb);
     }
-    if y < summary {
-        return Hit::Nothing;
+    if y < actionbar {
+        return crate::actionbar::hit_at(x, width, s).map_or(Hit::Nothing, Hit::ActionBar);
     }
     if y < header {
         if let Some(col) = edge_at(&columns(width, s), x, s) {
@@ -267,9 +286,13 @@ mod tests {
         );
         assert_eq!(header_column(60.0, 1200.0, 1.0), Some(SortKey::Name));
         assert_eq!(
+            hit_test(24.0, 65.0, 1200.0, 1.0, &[]),
+            Hit::ActionBar(crate::actionbar::Action::Cut)
+        );
+        assert_eq!(
             hit_test(
                 c.get(Col::Modified).unwrap().0 + 1.0,
-                110.0,
+                95.0,
                 1200.0,
                 1.0,
                 &[]
@@ -277,7 +300,7 @@ mod tests {
             Hit::Header(SortKey::Modified)
         );
         assert_eq!(hit_test(500.0, 300.0, 1200.0, 1.0, &[]), Hit::List);
-        assert_eq!(hit_test(500.0, 70.0, 1200.0, 1.0, &[]), Hit::Nothing);
+        assert_eq!(hit_test(700.0, 65.0, 1200.0, 1.0, &[]), Hit::Nothing);
         assert_eq!(hit_test(1195.0, 300.0, 1200.0, 1.0, &[]), Hit::Scrollbar);
     }
 }

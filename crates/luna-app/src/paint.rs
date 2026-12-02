@@ -152,7 +152,7 @@ pub fn toolbar(p: &mut Painter, width: f32, height: f32, st: &ToolbarState) {
     search_box(p, width, top, bottom, &st.search);
 }
 
-/// Folder title and "size • files • folders" line shown above the columns.
+// Action bar, status bar and sort chips live in `paint_bars.rs`.
 #[path = "paint_bars.rs"]
 mod bars;
 pub use crate::paint_rows::{row_band, rows, RowStyle};
@@ -162,16 +162,17 @@ use bars::{search_box, sort_chips};
 pub use bars::{status, StatusBar};
 
 pub struct Summary {
-    pub title: String,
-    pub stats: String,
     /// Grid view: show "Sort by" chips instead of columns.
     pub grid: bool,
+    /// Miller columns view: omit column/sort strip.
+    pub columns_view: bool,
     /// Recycle Bin view: show Recycle Bin columns instead of filesystem columns.
     pub recycle: bool,
     /// Split view: this pane has focus (accent mark on top).
     pub focused: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn header(
     p: &mut Painter,
     width: f32,
@@ -179,37 +180,24 @@ pub fn header(
     sort: SortKey,
     descending: bool,
     summary: &Summary,
+    actionbar: &crate::actionbar::ActionBarState,
     hot: Option<SortKey>,
 ) {
     let s = p.scale;
     let c = columns(width, s);
     let fonts = p.fonts;
-    let top = (crate::layout::SUMMARY_DIP * s).round();
-    p.fill(px_rect(0.0, 0.0, width, top), palette().base);
+    let top = (crate::layout::ACTIONBAR_DIP * s).round();
+    crate::actionbar::paint(p, 0.0, top, width, actionbar);
     if summary.focused {
         p.fill(px_rect(0.0, 0.0, width, 2.0 * s), palette().accent);
     }
-    p.text_raw(
-        &summary.title,
-        &fonts.title,
-        px_rect(c.name.0 - 28.0 * s, 8.0 * s, width - 16.0 * s, 30.0 * s),
-        palette().text,
-    );
-    p.text(
-        &summary.stats,
-        &fonts.header,
-        px_rect(
-            c.name.0 - 28.0 * s,
-            30.0 * s,
-            width - 16.0 * s,
-            top - 4.0 * s,
-        ),
-        palette().text_muted,
-    );
     p.fill(px_rect(0.0, top, width, height), palette().header_bg);
     p.fill(px_rect(0.0, height - 1.0, width, height), palette().divider);
     if summary.recycle {
         crate::recycle::paint_header(p, top, height, width, sort, descending, hot);
+        return;
+    }
+    if summary.columns_view {
         return;
     }
     let arrow = if descending { " \u{2193}" } else { " \u{2191}" };

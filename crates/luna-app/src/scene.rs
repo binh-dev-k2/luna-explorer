@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use crate::icons::IconCache;
-use crate::layout::{crumbs_x, HEADER_DIP, SUMMARY_DIP, TOOLBAR_DIP};
+use crate::layout::{crumbs_x, HEADER_DIP, TOOLBAR_DIP};
 use crate::paint::{self, Crumb, RowStyle, ToolbarState};
 use luna_core::path;
 use luna_core::sort::SortKey;
@@ -181,7 +181,7 @@ impl Scene {
     }
 
     pub fn header_h(&self) -> u32 {
-        ((HEADER_DIP + SUMMARY_DIP) * self.scale).round() as u32
+        ((crate::layout::ACTIONBAR_DIP + HEADER_DIP) * self.scale).round() as u32
     }
 
     /// Top of the list area.
@@ -289,7 +289,7 @@ impl Scene {
         rows: &[usize],
         style: &RowStyle,
     ) -> Result<()> {
-        let mut grid_rows: Vec<usize> = rows.iter().map(|&i| style.row_of(i)).collect();
+        let mut grid_rows: Vec<usize> = rows.iter().filter_map(|&i| style.row_of(i)).collect();
         grid_rows.dedup();
         for row in grid_rows
             .into_iter()

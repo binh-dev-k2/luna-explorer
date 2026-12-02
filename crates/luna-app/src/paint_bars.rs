@@ -14,6 +14,11 @@ pub struct StatusBar<'a> {
     pub preview_hot: bool,
     pub split_open: bool,
     pub split_hot: bool,
+    pub group_by: luna_core::group::GroupBy,
+    pub group_hot: bool,
+    pub thumb_size: u16,
+    pub show_slider: bool,
+    pub slider_hot: bool,
 }
 
 pub fn status(p: &mut Painter, width: f32, height: f32, bar: &StatusBar) {
@@ -23,11 +28,64 @@ pub fn status(p: &mut Painter, width: f32, height: f32, bar: &StatusBar) {
     let fonts = p.fonts;
     p.fill(px_rect(0.0, 0.0, width, height), pal.surface);
     p.fill(px_rect(0.0, 0.0, width, 1.0), pal.divider);
-    p.text(
-        text,
+    let text_right = if bar.show_slider {
+        crate::layout::thumb_slider_x(width, s).0 - 10.0 * s
+    } else {
+        crate::layout::group_button_x(width, s).0 - 10.0 * s
+    };
+    if text_right > 24.0 * s {
+        p.text(
+            text,
+            &fonts.header,
+            px_rect(16.0 * s, 0.0, text_right, height),
+            pal.text_muted,
+        );
+    }
+    if bar.show_slider {
+        let (sa, sb) = crate::layout::thumb_slider_x(width, s);
+        let t = (f32::from(bar.thumb_size.saturating_sub(crate::grid::MIN_THUMB_DIP))
+            / f32::from(crate::grid::MAX_THUMB_DIP - crate::grid::MIN_THUMB_DIP))
+        .clamp(0.0, 1.0);
+        let cy = height / 2.0;
+        let kx = sa + (sb - sa) * t;
+        p.fill_round(
+            px_rect(sa, cy - 1.5 * s, sb, cy + 1.5 * s),
+            1.5 * s,
+            pal.track,
+        );
+        p.fill_round(
+            px_rect(sa, cy - 1.5 * s, kx.max(sa + 2.0), cy + 1.5 * s),
+            1.5 * s,
+            pal.accent,
+        );
+        let kr = 5.0 * s;
+        p.fill_round(
+            px_rect(kx - kr, cy - kr, kx + kr, cy + kr),
+            kr,
+            if bar.slider_hot { pal.accent } else { pal.text },
+        );
+    }
+    let (ga, gb) = crate::layout::group_button_x(width, s);
+    let gr = px_rect(ga, 3.0 * s, gb, height - 3.0 * s);
+    if bar.group_by != luna_core::group::GroupBy::None {
+        p.fill_round(gr, 5.0 * s, pal.selected);
+    } else if bar.group_hot {
+        p.fill_round(gr, 5.0 * s, pal.hover);
+    }
+    let glabel = format!(
+        "{}: {}",
+        crate::i18n::ts("Group"),
+        crate::i18n::ts(bar.group_by.label())
+    );
+    p.text_raw(
+        &glabel,
         &fonts.header,
-        px_rect(16.0 * s, 0.0, width - 120.0 * s, height),
-        pal.text_muted,
+        px_rect(ga + 8.0 * s, 0.0, gb - 6.0 * s, height),
+        if bar.group_by != luna_core::group::GroupBy::None {
+            pal.text
+        } else {
+            pal.text_muted
+        },
     );
     for (i, v) in crate::layout::VIEWS.iter().enumerate() {
         let (a, b) = crate::layout::view_button_x(i, width, s);
@@ -38,7 +96,18 @@ pub fn status(p: &mut Painter, width: f32, height: f32, bar: &StatusBar) {
             p.fill_round(r, 5.0 * s, pal.hover);
         }
         let color = if *v == view { pal.text } else { pal.text_muted };
-        p.text(v.glyph(), &fonts.icons, r, color);
+        if *v == crate::layout::View::Columns {
+            let (cx, cy) = ((a + b) / 2.0, height / 2.0);
+            for dx in [-6.0, -1.0, 4.0] {
+                p.fill_round(
+                    px_rect(cx + dx * s, cy - 5.0 * s, cx + (dx + 3.0) * s, cy + 5.0 * s),
+                    1.0 * s,
+                    color,
+                );
+            }
+        } else {
+            p.text(v.glyph(), &fonts.icons, r, color);
+        }
     }
     let (a, c) = crate::layout::preview_button_x(width, s);
     let r = px_rect(a, 3.0 * s, c, height - 3.0 * s);

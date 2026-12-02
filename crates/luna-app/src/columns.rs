@@ -13,19 +13,27 @@ pub enum Col {
     Created,
     Type,
     Size,
+    Tags,
     Attributes,
 }
 
 /// Left-to-right order.
-pub const ALL: [Col; 5] = [
+pub const ALL: [Col; 6] = [
     Col::Modified,
     Col::Created,
     Col::Type,
     Col::Size,
+    Col::Tags,
     Col::Attributes,
 ];
 /// Narrow panes hide columns in this order so names stay readable.
-const DROP_ORDER: [Col; 4] = [Col::Attributes, Col::Created, Col::Type, Col::Modified];
+const DROP_ORDER: [Col; 5] = [
+    Col::Attributes,
+    Col::Created,
+    Col::Tags,
+    Col::Type,
+    Col::Modified,
+];
 const MIN_NAME_DIP: f32 = 200.0;
 const GAP_DIP: f32 = 10.0;
 pub const MIN_W_DIP: f32 = 50.0;
@@ -44,6 +52,7 @@ impl Col {
             Self::Created => "Date created",
             Self::Type => "Type",
             Self::Size => "Size",
+            Self::Tags => "Tags",
             Self::Attributes => "Attributes",
         }
     }
@@ -54,6 +63,7 @@ impl Col {
             Self::Created => "created",
             Self::Type => "type",
             Self::Size => "size",
+            Self::Tags => "tags",
             Self::Attributes => "attributes",
         }
     }
@@ -64,7 +74,7 @@ impl Col {
             Self::Created => Some(SortKey::Created),
             Self::Type => Some(SortKey::Type),
             Self::Size => Some(SortKey::Size),
-            Self::Attributes => None,
+            Self::Tags | Self::Attributes => None,
         }
     }
 
@@ -73,6 +83,7 @@ impl Col {
             Self::Modified | Self::Created => 150.0,
             Self::Type => 130.0,
             Self::Size => 100.0,
+            Self::Tags => 84.0,
             Self::Attributes => 90.0,
         }
     }
@@ -88,6 +99,7 @@ impl Col {
             Self::Created => format::filetime(e.created),
             Self::Type => format::type_label(e),
             Self::Size => format::size(e),
+            Self::Tags => String::new(),
             Self::Attributes => attr_letters(e.attrs),
         }
     }
@@ -111,15 +123,15 @@ pub fn attr_letters(attrs: u32) -> String {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ColCfg {
     /// Widths in DIP, indexed like [`ALL`].
-    pub widths: [f32; 5],
-    pub shown: [bool; 5],
+    pub widths: [f32; 6],
+    pub shown: [bool; 6],
 }
 
 impl Default for ColCfg {
     fn default() -> Self {
         Self {
             widths: ALL.map(Col::default_w),
-            shown: ALL.map(|c| matches!(c, Col::Modified | Col::Type | Col::Size)),
+            shown: ALL.map(|c| matches!(c, Col::Modified | Col::Type | Col::Size | Col::Tags)),
         }
     }
 }
@@ -211,7 +223,7 @@ pub fn columns_with(cfg: &ColCfg, width: f32, s: f32) -> Columns {
     let name_start = 42.0 * s;
     let right = width - 22.0 * s;
     let mut shown = cfg.shown;
-    let need = |shown: &[bool; 5]| {
+    let need = |shown: &[bool; 6]| {
         ALL.iter()
             .filter(|c| shown[c.idx()])
             .map(|&c| (cfg.width(c) + GAP_DIP) * s)
@@ -266,9 +278,13 @@ mod tests {
     fn narrow_panes_drop_type_then_date() {
         let cfg = ColCfg::default();
         let wide = columns_with(&cfg, 1000.0, 1.0);
-        assert_eq!(wide.cols.len(), 3);
+        assert_eq!(wide.cols.len(), 4);
         let mid = columns_with(&cfg, 560.0, 1.0);
-        assert!(mid.get(Col::Type).is_none() && mid.get(Col::Modified).is_some());
+        assert!(
+            mid.get(Col::Tags).is_none()
+                && mid.get(Col::Type).is_none()
+                && mid.get(Col::Modified).is_some()
+        );
         let narrow = columns_with(&cfg, 420.0, 1.0);
         assert!(narrow.get(Col::Modified).is_none());
         assert!(narrow.name.1 - narrow.name.0 > 200.0);
@@ -282,7 +298,10 @@ mod tests {
         assert_eq!(cfg.width(Col::Size), MIN_W_DIP, "clamped");
         let c = columns_with(&cfg, 1400.0, 1.0);
         let order: Vec<Col> = c.cols.iter().map(|x| x.0).collect();
-        assert_eq!(order, [Col::Modified, Col::Created, Col::Type, Col::Size]);
+        assert_eq!(
+            order,
+            [Col::Modified, Col::Created, Col::Type, Col::Size, Col::Tags]
+        );
         let (a, b) = c.get(Col::Type).unwrap();
         assert!((b - a - 130.0).abs() < 0.01);
         assert_eq!(edge_at(&c, a - 5.0, 1.0), Some(Col::Type));
@@ -298,7 +317,7 @@ mod tests {
             .with_width(Col::Type, 210.0);
         let mut s = Settings::default();
         cfg.store(&mut s);
-        assert_eq!(s.get("columns"), Some("modified,type,size,attributes"));
+        assert_eq!(s.get("columns"), Some("modified,type,size,tags,attributes"));
         assert_eq!(ColCfg::load(&s), cfg);
         assert_eq!(ColCfg::load(&Settings::default()), ColCfg::default());
         assert_eq!(attr_letters(0x1 | 0x2 | 0x20), "RHA");

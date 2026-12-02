@@ -15,12 +15,16 @@ impl App {
     }
 
     pub(super) fn rebuild_sidebar(&mut self) {
-        let items = sidebar::build(
+        let tags = self.view2.tags.sidebar_tags();
+        let sections_collapsed = crate::display::opts().sidebar_sections_collapsed;
+        let items = sidebar::build_with_tags(
             &self.places,
             &self.prefs.pins,
             &self.drives,
+            &tags,
             self.scene.scale,
             self.scene.sidebar_collapsed,
+            sections_collapsed,
         );
         let side_h = self.scene.height.saturating_sub(self.scene.toolbar_h()) as f32;
         let visible = sidebar::list_height(side_h, self.scene.scale);
@@ -68,5 +72,20 @@ impl App {
         self.relayout()?;
         self.render()?;
         self.refresh_other_pane()
+    }
+
+    /// Click on a sidebar section header: toggles that section's collapse state and persists it.
+    pub(super) fn toggle_sidebar_section(&mut self, sec: sidebar::Section) -> Result<()> {
+        let mut d = crate::display::opts();
+        d.sidebar_sections_collapsed ^= sec.bit();
+        crate::display::set(d);
+        if let Err(e) = self.prefs.update(|s| d.store(s)) {
+            self.flash = Some(format!("Couldn't save settings: {}", e.message()));
+            self.dirty_status = true;
+        }
+        self.side_hover = None;
+        self.rebuild_sidebar();
+        self.paint_sidebar()?;
+        self.render()
     }
 }

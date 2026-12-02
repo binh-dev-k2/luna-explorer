@@ -1,4 +1,8 @@
-//! Sidebar: Quick access, This PC drives, Recycle Bin and Network. Collapses to an icon rail.
+//! Sidebar: Quick access, This PC drives, Recycle Bin, Network and Tags. Collapses to an icon rail.
+
+#[path = "sidebar_tags.rs"]
+mod tag_rows;
+pub use tag_rows::SidebarTag;
 
 use luna_core::format;
 use luna_core::places::{Drive, DriveKind, Place, PlaceKind};
@@ -10,22 +14,42 @@ pub const SIDEBAR_DIP: f32 = 220.0;
 pub const SIDEBAR_COLLAPSED_DIP: f32 = 52.0;
 /// Below this window width (DIP) the sidebar is hidden to give the list room.
 pub const SIDEBAR_MIN_WINDOW_DIP: f32 = 640.0;
-pub const TOGGLE_DIP: f32 = 38.0;
+pub const TOGGLE_DIP: f32 = crate::layout::STATUS_DIP;
 const PAD_DIP: f32 = 10.0;
 const SECTION_DIP: f32 = 30.0;
 const PLACE_DIP: f32 = 32.0;
 const DRIVE_DIP: f32 = 52.0;
 
+/// Collapsible groups in the expanded sidebar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    QuickAccess,
+    ThisPc,
+    Tags,
+}
+
+impl Section {
+    pub fn bit(self) -> u8 {
+        match self {
+            Self::QuickAccess => 1 << 0,
+            Self::ThisPc => 1 << 1,
+            Self::Tags => 1 << 2,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ItemKind {
     Home,
-    Section,
+    Section(Section, bool),
     Place(PlaceKind),
     /// A folder the user pinned.
     Pinned,
     Drive(DriveKind),
     RecycleBin,
     Network,
+    Tag(String, (u8, u8, u8)),
+    NewTag,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,10 +63,11 @@ pub struct Item {
     pub bottom: f32,
 }
 
-/// Interactive region hit in the sidebar (either a navigation item or the collapse button).
+/// Interactive region hit in the sidebar (navigation item, section toggle, or bottom rail button).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SideHit {
     Item(usize),
+    Section(Section),
     Toggle,
 }
 
@@ -59,7 +84,7 @@ pub fn width_for(window_w: f32, s: f32, collapsed: bool) -> f32 {
 
 /// Vertical height above the bottom toggle button.
 pub fn list_height(sidebar_h: f32, s: f32) -> f32 {
-    (sidebar_h - TOGGLE_DIP * s).max(0.0)
+    (sidebar_h - (TOGGLE_DIP * s).round()).max(0.0)
 }
 
 /// `true` when local sidebar `y` falls inside the bottom collapse/expand button.
@@ -67,6 +92,7 @@ pub fn hit_toggle(y: f32, sidebar_h: f32, s: f32) -> bool {
     sidebar_h > 0.0 && y >= list_height(sidebar_h, s) && y < sidebar_h
 }
 
+#[cfg(test)]
 pub fn build(
     places: &[Place],
     pins: &[String],
@@ -74,111 +100,132 @@ pub fn build(
     s: f32,
     collapsed: bool,
 ) -> Vec<Item> {
+    let tags = tag_rows::default_tags();
+    build_with_tags(places, pins, drives, &tags, s, collapsed, 0)
+}
+
+pub fn build_with_tags(
+    places: &[Place],
+    pins: &[String],
+    drives: &[Drive],
+    tags: &[SidebarTag],
+    s: f32,
+    collapsed: bool,
+    sections_collapsed: u8,
+) -> Vec<Item> {
     let mut items = Vec::new();
     let mut y = PAD_DIP * s;
-    let mut push = |kind, label: String, path, detail: String, usage, h: f32| {
-        items.push(Item {
-            kind,
-            label,
-            path,
-            detail,
-            usage,
-            top: y,
-            bottom: y + h * s,
-        });
-        y += h * s;
-    };
-    push(
-        ItemKind::Home,
-        "Home".into(),
-        Some(crate::home::HOME.to_owned()),
-        String::new(),
-        None,
-        PLACE_DIP,
-    );
-    if !collapsed {
+    let hide = |sec: Section| !collapsed && (sections_collapsed & sec.bit()) != 0;
+    {
+        let mut push = |kind, label: String, path, detail: String, usage, h: f32| {
+            items.push(Item {
+                kind,
+                label,
+                path,
+                detail,
+                usage,
+                top: y,
+                bottom: y + h * s,
+            });
+            y += h * s;
+        };
         push(
-            ItemKind::Section,
-            "Quick access".into(),
-            None,
-            String::new(),
-            None,
-            SECTION_DIP,
-        );
-    }
-    for p in places {
-        push(
-            ItemKind::Place(p.kind),
-            p.label.into(),
-            Some(p.path.clone()),
+            ItemKind::Home,
+            "Home".into(),
+            Some(crate::home::HOME.to_owned()),
             String::new(),
             None,
             PLACE_DIP,
         );
+        if !collapsed {
+            push(
+                ItemKind::Section(Section::QuickAccess, hide(Section::QuickAccess)),
+                "Quick access".into(),
+                None,
+                String::new(),
+                None,
+                SECTION_DIP,
+            );
+        }
+        if !hide(Section::QuickAccess) {
+            for p in places {
+                push(
+                    ItemKind::Place(p.kind),
+                    p.label.into(),
+                    Some(p.path.clone()),
+                    String::new(),
+                    None,
+                    PLACE_DIP,
+                );
+            }
+            for pin in pins {
+                let label = luna_core::path::segments(pin)
+                    .last()
+                    .map_or_else(|| pin.clone(), |(l, _)| l.clone());
+                push(
+                    ItemKind::Pinned,
+                    label,
+                    Some(pin.clone()),
+                    String::new(),
+                    None,
+                    PLACE_DIP,
+                );
+            }
+        }
+        if !collapsed {
+            push(
+                ItemKind::Section(Section::ThisPc, hide(Section::ThisPc)),
+                "This PC".into(),
+                None,
+                String::new(),
+                None,
+                SECTION_DIP,
+            );
+        }
+        if !hide(Section::ThisPc) {
+            for d in drives {
+                let detail = if !collapsed && d.total > 0 {
+                    format!(
+                        "{} free of {}",
+                        format::bytes(d.free),
+                        format::bytes(d.total)
+                    )
+                } else {
+                    String::new()
+                };
+                let h = if !collapsed && d.total > 0 {
+                    DRIVE_DIP
+                } else {
+                    PLACE_DIP
+                };
+                push(
+                    ItemKind::Drive(d.kind),
+                    d.title(),
+                    Some(d.root.clone()),
+                    detail,
+                    (!collapsed).then(|| d.used_fraction()).flatten(),
+                    h,
+                );
+            }
+            push(
+                ItemKind::RecycleBin,
+                "Recycle Bin".into(),
+                Some(crate::recycle::RECYCLE_BIN.to_owned()),
+                String::new(),
+                None,
+                PLACE_DIP,
+            );
+            push(
+                ItemKind::Network,
+                "Network".into(),
+                Some(crate::recycle::NETWORK_SHELL.to_owned()),
+                String::new(),
+                None,
+                PLACE_DIP,
+            );
+        }
     }
-    for pin in pins {
-        let label = luna_core::path::segments(pin)
-            .last()
-            .map_or_else(|| pin.clone(), |(l, _)| l.clone());
-        push(
-            ItemKind::Pinned,
-            label,
-            Some(pin.clone()),
-            String::new(),
-            None,
-            PLACE_DIP,
-        );
-    }
-    if !collapsed {
-        push(
-            ItemKind::Section,
-            "This PC".into(),
-            None,
-            String::new(),
-            None,
-            SECTION_DIP,
-        );
-    }
-    for d in drives {
-        let detail = if !collapsed && d.total > 0 {
-            format!(
-                "{} free of {}",
-                format::bytes(d.free),
-                format::bytes(d.total)
-            )
-        } else {
-            String::new()
-        };
-        let h = if !collapsed && d.total > 0 {
-            DRIVE_DIP
-        } else {
-            PLACE_DIP
-        };
-        push(
-            ItemKind::Drive(d.kind),
-            d.title(),
-            Some(d.root.clone()),
-            detail,
-            (!collapsed).then(|| d.used_fraction()).flatten(),
-            h,
-        );
-    }
-    push(
-        ItemKind::RecycleBin,
-        "Recycle Bin".into(),
-        Some(crate::recycle::RECYCLE_BIN.to_owned()),
-        String::new(),
-        None,
-        PLACE_DIP,
-    );
-    push(
-        ItemKind::Network,
-        "Network".into(),
-        Some(crate::recycle::NETWORK_SHELL.to_owned()),
-        String::new(),
-        None,
-        PLACE_DIP,
-    );
+    tag_rows::append(tags, s, collapsed, hide(Section::Tags), &mut y, &mut items);
     items
 }
 
@@ -201,19 +248,19 @@ pub fn scrolled(items: Vec<Item>, scroll: f32, visible: f32, s: f32) -> (Vec<Ite
 /// the last item.
 pub fn is_pin_zone(items: &[Item], y: f32) -> bool {
     match items.iter().find(|it| y >= it.top && y < it.bottom) {
-        Some(it) => it.kind == ItemKind::Section && it.label == "Quick access",
+        Some(it) => matches!(it.kind, ItemKind::Section(Section::QuickAccess, _)),
         None => items.last().is_some_and(|it| y >= it.bottom),
     }
 }
 
-/// Clickable item at a y coordinate relative to the sidebar top.
+/// Clickable navigation item at a y coordinate relative to the sidebar top.
 pub fn hit(items: &[Item], y: f32) -> Option<usize> {
-    items
-        .iter()
-        .position(|it| it.path.is_some() && y >= it.top && y < it.bottom)
+    items.iter().position(|it| {
+        (it.path.is_some() || it.kind == ItemKind::NewTag) && y >= it.top && y < it.bottom
+    })
 }
 
-/// Classifies a sidebar point against the toggle strip and scrollable items.
+/// Classifies a sidebar point against the toggle strip, section headers, and scrollable items.
 pub fn hit_at(items: &[Item], y: f32, sidebar_h: f32, s: f32) -> Option<SideHit> {
     if y < 0.0 || y >= sidebar_h {
         return None;
@@ -221,27 +268,14 @@ pub fn hit_at(items: &[Item], y: f32, sidebar_h: f32, s: f32) -> Option<SideHit>
     if hit_toggle(y, sidebar_h, s) {
         return Some(SideHit::Toggle);
     }
-    hit(items, y).map(SideHit::Item)
-}
-
-fn glyph(kind: &ItemKind) -> &'static str {
-    match kind {
-        ItemKind::Section => "",
-        ItemKind::Home => "\u{E80F}",
-        ItemKind::Place(PlaceKind::Desktop) => "\u{E7F4}",
-        ItemKind::Place(PlaceKind::Downloads) => "\u{E896}",
-        ItemKind::Place(PlaceKind::Documents) => "\u{E8A5}",
-        ItemKind::Place(PlaceKind::Pictures) => "\u{E91B}",
-        ItemKind::Place(PlaceKind::Music) => "\u{EC4F}",
-        ItemKind::Place(PlaceKind::Videos) => "\u{E714}",
-        ItemKind::Pinned => "\u{E718}",
-        ItemKind::Drive(DriveKind::Removable) => "\u{E88E}",
-        ItemKind::Drive(DriveKind::Network) => "\u{E8CE}",
-        ItemKind::Drive(DriveKind::Optical) => "\u{E958}",
-        ItemKind::Drive(_) => "\u{EDA2}",
-        ItemKind::RecycleBin => "\u{E74D}",
-        ItemKind::Network => "\u{E968}",
+    if let Some(ItemKind::Section(sec, _)) = items
+        .iter()
+        .find(|it| y >= it.top && y < it.bottom)
+        .map(|it| &it.kind)
+    {
+        return Some(SideHit::Section(*sec));
     }
+    hit(items, y).map(SideHit::Item)
 }
 
 /// `true` when `current` is this item's folder (case-insensitive, ignoring a trailing slash).
@@ -274,13 +308,8 @@ pub fn paint(
         if it.bottom <= 0.0 || it.top >= list_h {
             continue;
         }
-        if it.kind == ItemKind::Section {
-            p.text(
-                &it.label,
-                &fonts.header,
-                px_rect(16.0 * s, it.top, w - 8.0 * s, it.bottom),
-                palette().text_muted,
-            );
+        if let ItemKind::Section(sec, is_collapsed) = it.kind {
+            tag_rows::paint_section(p, it, is_collapsed, hover == Some(SideHit::Section(sec)), w);
             continue;
         }
         let side_pad = if collapsed { 6.0 * s } else { 8.0 * s };
@@ -297,18 +326,42 @@ pub fn paint(
             p.fill_round(band, 6.0 * s, palette().hover);
         }
         let line_h = PLACE_DIP * s;
-        if collapsed {
-            let icon_rect = px_rect(side_pad, it.top, w - side_pad, it.top + line_h);
-            p.text(glyph(&it.kind), &fonts.icons, icon_rect, palette().accent);
+        if let ItemKind::Tag(_, rgb) = it.kind {
+            tag_rows::paint_item(p, it, rgb, collapsed, line_h, w);
             continue;
         }
+        if collapsed {
+            let icon_rect = px_rect(side_pad, it.top, w - side_pad, it.top + line_h);
+            p.text(
+                tag_rows::glyph(&it.kind),
+                &fonts.icons,
+                icon_rect,
+                palette().accent,
+            );
+            continue;
+        }
+        let icon_color = if it.kind == ItemKind::NewTag {
+            palette().text_muted
+        } else {
+            palette().accent
+        };
         let glyph_rect = px_rect(14.0 * s, it.top, 40.0 * s, it.top + line_h);
-        p.text(glyph(&it.kind), &fonts.icons, glyph_rect, palette().accent);
+        p.text(
+            tag_rows::glyph(&it.kind),
+            &fonts.icons,
+            glyph_rect,
+            icon_color,
+        );
         let label_rect = px_rect(44.0 * s, it.top, w - 12.0 * s, it.top + line_h);
         if it.kind == ItemKind::Pinned {
             p.text_raw(&it.label, &fonts.body, label_rect, palette().text);
         } else {
-            p.text(&it.label, &fonts.body, label_rect, palette().text);
+            let text_color = if it.kind == ItemKind::NewTag {
+                palette().text_muted
+            } else {
+                palette().text
+            };
+            p.text(&it.label, &fonts.body, label_rect, text_color);
         }
         if let Some(used) = it.usage {
             let (x0, x1) = (44.0 * s, w - 16.0 * s);
@@ -333,30 +386,7 @@ pub fn paint(
         }
     }
     p.pop_clip();
-    paint_toggle(p, w, h, list_h, hover == Some(SideHit::Toggle), collapsed);
-}
-
-fn paint_toggle(p: &mut Painter, w: f32, h: f32, list_h: f32, hot: bool, collapsed: bool) {
-    let (s, fonts, pal) = (p.scale, p.fonts, palette());
-    p.fill(px_rect(0.0, list_h, w, list_h + 1.0), pal.divider);
-    let pad = 6.0 * s;
-    let band = px_rect(pad, list_h + 4.0 * s, w - pad, h - 4.0 * s);
-    if hot {
-        p.fill_round(band, 6.0 * s, pal.hover);
-    }
-    let glyph_str = if collapsed { "\u{E8A0}" } else { "\u{E89F}" };
-    if collapsed {
-        p.text(glyph_str, &fonts.icons, band, pal.text_muted);
-    } else {
-        let icon_rect = px_rect(14.0 * s, list_h, 40.0 * s, h);
-        p.text(glyph_str, &fonts.icons, icon_rect, pal.text_muted);
-        p.text(
-            "Collapse sidebar",
-            &fonts.body,
-            px_rect(44.0 * s, list_h, w - 12.0 * s, h),
-            pal.text_muted,
-        );
-    }
+    tag_rows::paint_toggle(p, w, h, list_h, hover == Some(SideHit::Toggle), collapsed);
 }
 
 #[cfg(test)]

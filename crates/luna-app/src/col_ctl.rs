@@ -1,9 +1,10 @@
 //! Column header interaction: drag an edge to resize, double-click it to reset, right-click
 //! to choose columns. Changes are saved and apply to every pane.
 
+use super::ctxmenu_ctl::CustomAction;
 use super::*;
 use crate::columns::{self, cfg, set_cfg, Col, ColCfg, ALL};
-use luna_core::popup::{popup, Item};
+use crate::popup_menu::{CustomEntry, CustomItem};
 use windows::Win32::UI::WindowsAndMessaging::{LoadCursorW, SetCursor, IDC_SIZEWE};
 
 const RESET_ID: u32 = 100;
@@ -65,23 +66,28 @@ impl App {
     /// Right-click on the header: tick the columns to show.
     pub(super) fn column_menu(&mut self, at: POINT) -> Result<()> {
         let now = cfg();
-        let mut items: Vec<Item> = vec![Item::Action {
-            id: 99,
-            label: crate::i18n::ts("Name"),
-            checked: true,
-            enabled: false,
-        }];
+        let mut items: Vec<CustomEntry> = vec![Some(
+            CustomItem::check(99, "Name", true).with_enabled(false),
+        )];
         items.extend(
-            ALL.iter().enumerate().map(|(i, &c)| {
-                Item::check(i as u32 + 1, crate::i18n::ts(c.title()), now.is_shown(c))
-            }),
+            ALL.iter()
+                .enumerate()
+                .map(|(i, &c)| Some(CustomItem::check(i as u32 + 1, c.title(), now.is_shown(c)))),
         );
-        items.push(Item::Separator);
-        items.push(Item::action(RESET_ID, crate::i18n::ts("Reset columns")));
-        match popup(self.hwnd, at, &items) {
-            Some(RESET_ID) => set_cfg(ColCfg::default()),
-            Some(id) if (1..=ALL.len() as u32).contains(&id) => {
-                set_cfg(now.toggled(ALL[id as usize - 1]));
+        items.push(None);
+        items.push(Some(CustomItem::action(
+            RESET_ID,
+            "Reset columns",
+            "\u{E72C}",
+        )));
+        self.open_custom_menu(at, items, CustomAction::Columns)
+    }
+
+    pub(super) fn on_column_menu(&mut self, id: u32) -> Result<()> {
+        match id {
+            RESET_ID => set_cfg(ColCfg::default()),
+            id if (1..=ALL.len() as u32).contains(&id) => {
+                set_cfg(cfg().toggled(ALL[id as usize - 1]));
             }
             _ => return Ok(()),
         }

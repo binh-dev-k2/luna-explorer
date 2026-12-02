@@ -15,9 +15,10 @@ impl App {
         Ok(())
     }
 
-    /// Re-lays out the content area for the pane (hidden on Home and Recycle Bin).
+    /// Re-lays out the content area for the pane (hidden on Home, Recycle Bin, and Miller columns).
     pub(super) fn apply_preview_layout(&mut self) -> Result<()> {
-        let open = self.preview_open && !self.is_home() && !self.is_recycle();
+        let open =
+            self.preview_open && !self.is_home() && !self.is_recycle() && !self.is_columns_view();
         if self.scene.preview_open == open {
             return Ok(());
         }
@@ -31,7 +32,6 @@ impl App {
         Ok(())
     }
 
-    /// Entry the pane should describe: the single selection, else the focused row.
     fn preview_target(&self) -> Option<&FileEntry> {
         self.sel
             .single()
@@ -39,15 +39,26 @@ impl App {
             .and_then(|i| self.model.entries.get(i))
     }
 
+    fn preview_target_and_path(&self) -> Option<(FileEntry, String)> {
+        if self.is_columns_view() {
+            return self.miller_preview_target();
+        }
+        let i = self.sel.single().or(self.sel.focus)?;
+        let e = self.model.entries.get(i)?.clone();
+        let full = self.entry_full_path(i)?;
+        Some((e, full))
+    }
+
     /// Starts loading the target if it changed. Details show immediately; media arrives later.
     pub(super) fn update_preview(&mut self) {
-        if !self.scene.preview_open || self.is_recycle() {
+        if (!self.scene.preview_open && !self.is_columns_view())
+            || self.is_recycle()
+            || self.is_home()
+        {
             return;
         }
-        let target = self.preview_target().cloned();
-        let path = target
-            .as_ref()
-            .map(|e| path::join(&self.model.path, &e.name));
+        let pair = self.preview_target_and_path();
+        let path = pair.as_ref().map(|(_, p)| p.clone());
         if path == self.preview_for {
             return;
         }
@@ -55,7 +66,10 @@ impl App {
         self.preview = Preview::None;
         self.preview_gen += 1;
         self.dirty_preview = true;
-        let (Some(e), Some(path)) = (target, path) else {
+        if self.is_columns_view() {
+            self.dirty_list = true;
+        }
+        let Some((e, path)) = pair else {
             return;
         };
         if let Some(old) = self.preview_cancel.take() {
@@ -145,6 +159,9 @@ impl App {
             if gen == self.preview_gen {
                 self.preview = data;
                 self.dirty_preview = true;
+                if self.is_columns_view() {
+                    self.dirty_list = true;
+                }
             }
         }
     }

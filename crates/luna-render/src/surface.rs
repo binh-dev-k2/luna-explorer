@@ -42,6 +42,31 @@ pub fn px_rect(left: f32, top: f32, right: f32, bottom: f32) -> D2D_RECT_F {
     }
 }
 
+/// Saved Direct2D transform matrix returned by [`push_offset_x`].
+#[derive(Clone, Copy)]
+pub struct SavedTransform(Matrix3x2);
+
+/// Saves the current Direct2D transform and translates the horizontal origin by `dx` pixels.
+pub fn push_offset_x(dc: &ID2D1DeviceContext, dx: f32) -> SavedTransform {
+    let mut orig = Matrix3x2::default();
+    // SAFETY: `dc` is a valid `ID2D1DeviceContext` reference and `&raw mut orig` points to aligned writable stack storage.
+    unsafe {
+        dc.GetTransform(&raw mut orig);
+        let shifted = Matrix3x2 {
+            M31: orig.M31 + dx,
+            ..orig
+        };
+        dc.SetTransform(&shifted);
+    }
+    SavedTransform(orig)
+}
+
+/// Restores a Direct2D transform previously saved by [`push_offset_x`].
+pub fn restore_transform(dc: &ID2D1DeviceContext, saved: SavedTransform) {
+    // SAFETY: `dc` is a valid `ID2D1DeviceContext` reference and `saved.0` is a valid transform returned by `GetTransform`.
+    unsafe { dc.SetTransform(&saved.0) };
+}
+
 /// Updates `area` of a DirectComposition surface with Direct2D.
 ///
 /// The closure draws in surface coordinates (the atlas offset DirectComposition returns is

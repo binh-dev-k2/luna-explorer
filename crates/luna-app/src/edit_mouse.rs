@@ -14,7 +14,7 @@ impl App {
                 Some(crate::layout::address_bar_x(self.scene.width as f32, s).0 + pad)
             }
             Some((Target::Rename { index, .. }, _)) => Some(match self.view {
-                crate::layout::View::Details => {
+                crate::layout::View::Details | crate::layout::View::Columns => {
                     let c = crate::layout::columns(self.scene.list_w() as f32, s);
                     list_x + c.name.0 - 6.0 * s + pad
                 }

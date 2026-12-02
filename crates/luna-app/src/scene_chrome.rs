@@ -17,8 +17,9 @@ impl Scene {
         search: (&str, bool),
         hot: paint::Hot,
         address: Option<&crate::textfield::FieldView>,
+        tag_label: Option<&str>,
     ) -> Result<()> {
-        let (crumbs, truncated) = self.layout_crumbs(gpu, fonts, current)?;
+        let (crumbs, truncated) = self.layout_crumbs(gpu, fonts, current, tag_label)?;
         self.crumbs = crumbs.iter().map(|c| (c.x0, c.x1)).collect();
         let (w, h) = (self.width, self.toolbar_row_h());
         let surface = new_surface(gpu, w, h)?;
@@ -49,12 +50,19 @@ impl Scene {
         gpu: &GpuDevice,
         fonts: &Fonts,
         current: &str,
+        tag_label: Option<&str>,
     ) -> Result<(Vec<Crumb>, bool)> {
         let s = self.scale;
         let segs = if current == crate::home::HOME {
             vec![("Home".to_owned(), current.to_owned())]
         } else if current == crate::recycle::RECYCLE_BIN {
             vec![("Recycle Bin".to_owned(), current.to_owned())]
+        } else if current.starts_with(luna_core::tags::TAG_PREFIX) {
+            let label = tag_label.map_or_else(
+                || current.to_owned(),
+                |name| format!("{}: {name}", crate::i18n::ts("Tags")),
+            );
+            vec![(label, current.to_owned())]
         } else {
             path::segments(current)
         };
@@ -300,6 +308,7 @@ impl Scene {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn paint_header(
         &self,
         gpu: &GpuDevice,
@@ -307,16 +316,49 @@ impl Scene {
         sort: SortKey,
         descending: bool,
         summary: &paint::Summary,
+        actionbar: &crate::actionbar::ActionBarState,
         hot: Option<SortKey>,
     ) -> Result<()> {
         let (w, h) = (self.list_w(), self.header_h());
         let surface = new_surface(gpu, w, h)?;
         draw_surface(&surface, full(w, h), palette().transparent, |dc| {
             let mut p = Painter::new(dc, fonts, self.scale)?;
-            paint::header(&mut p, w as f32, h as f32, sort, descending, summary, hot);
+            paint::header(
+                &mut p, w as f32, h as f32, sort, descending, summary, actionbar, hot,
+            );
             Ok(())
         })?;
         // SAFETY: Attaching a surface from the same device.
         unsafe { self.pane.header.SetContent(&surface) }
+    }
+
+    /// Repaints the entire list viewport directly (used by Miller columns).
+    pub fn paint_custom_list<F>(&mut self, fonts: &Fonts, draw: F) -> Result<()>
+    where
+        F: FnOnce(&mut Painter, f32, f32),
+    {
+        self.pane.valid = 0..0;
+        let w = self.list_w();
+        let h = (self.list_height().round() as u32).max(1);
+        // SAFETY: Resizing and resetting offset on our own list surface/visual.
+        unsafe {
+            self.pane.surface.Resize(w, h)?;
+            self.pane.content.SetOffsetY2(0.0)?;
+        }
+        draw_surface(
+            &self.pane.surface,
+            DrawArea {
+                left: 0,
+                top: 0,
+                right: w as i32,
+                bottom: h as i32,
+            },
+            palette().base,
+            |dc| {
+                let mut p = Painter::new(dc, fonts, self.scale)?;
+                draw(&mut p, w as f32, h as f32);
+                Ok(())
+            },
+        )
     }
 }

@@ -7,4 +7,6 @@ mod surface;
 
 pub use color::{rgba, Color};
 pub use device::GpuDevice;
-pub use surface::{draw_surface, px_rect, DrawArea, RectF};
+pub use surface::{
+    draw_surface, push_offset_x, px_rect, restore_transform, DrawArea, RectF, SavedTransform,
+};

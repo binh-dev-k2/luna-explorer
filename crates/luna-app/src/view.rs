@@ -1,20 +1,20 @@
-//! View mode (Details/Grid) geometry, theme application, Home data and folder summary.
+//! View mode (Details/Grid/Columns) geometry, theme application, Home data and folder stats.
 
 use super::*;
 
 impl App {
-    /// Title and "size, files, folders" line for the current folder.
+    /// Header mode flags for the current view and split-pane focus indicator.
     pub(super) fn summary(&self) -> paint::Summary {
-        let title = if self.is_recycle() {
-            crate::i18n::ts("Recycle Bin").to_owned()
-        } else if self.scene.split {
-            self.model.path.clone()
-        } else {
-            path::segments(&self.model.path)
-                .last()
-                .map(|(l, _)| l.clone())
-                .unwrap_or_default()
-        };
+        paint::Summary {
+            grid: self.view == crate::layout::View::Grid && !self.is_recycle(),
+            columns_view: self.is_columns_view(),
+            recycle: self.is_recycle(),
+            focused: self.scene.split && self.header_focus,
+        }
+    }
+
+    /// Formatted "size • files • folders" breakdown for the footer status bar.
+    pub(super) fn folder_stats(&self) -> String {
         let (mut files, mut folders, mut bytes) = (0usize, 0usize, 0u64);
         for e in &self.model.entries {
             if e.is_dir {
@@ -24,14 +24,7 @@ impl App {
                 bytes += e.size;
             }
         }
-        let stats = crate::i18n::stats(&luna_core::format::bytes(bytes), files, folders);
-        paint::Summary {
-            title,
-            stats,
-            grid: self.view == crate::layout::View::Grid && !self.is_recycle(),
-            recycle: self.is_recycle(),
-            focused: self.scene.split && self.header_focus,
-        }
+        crate::i18n::stats(&luna_core::format::bytes(bytes), files, folders)
     }
 
     pub(super) fn start_animation(&mut self) {
@@ -119,19 +112,29 @@ impl App {
 
 impl App {
     pub(super) fn grid(&self) -> GridGeom {
-        GridGeom::new(self.scene.list_w() as f32, self.scene.scale)
+        GridGeom::new(
+            self.scene.list_w() as f32,
+            self.scene.scale,
+            crate::display::opts().thumb_size,
+        )
     }
 
     pub(super) fn row_height(&self) -> f32 {
-        if self.is_recycle() || self.view == crate::layout::View::Details {
+        if self.is_recycle() || self.view != crate::layout::View::Grid {
             (ROW_DIP * self.scene.scale).round()
         } else {
             self.grid().tile_h
         }
     }
 
-    /// Number of virtual rows: one per entry, or one per line of tiles.
+    /// Number of virtual rows: grouped rows, flat entries, or lines of tiles.
     pub(super) fn virtual_rows(&self) -> usize {
+        if self.is_columns_view() {
+            return 0;
+        }
+        if let Some(gl) = self.active_groups() {
+            return gl.rows.len();
+        }
         let n = self.model.entries.len();
         if self.is_recycle() || self.view == crate::layout::View::Details {
             n
@@ -140,48 +143,72 @@ impl App {
         }
     }
 
-    /// Virtual row containing entry `i`.
-    pub(super) fn row_of(&self, i: usize) -> usize {
-        if self.is_recycle() || self.view == crate::layout::View::Details {
-            i
-        } else {
-            i / self.grid().cols.max(1)
+    /// Virtual row containing entry `i` (`None` when hidden inside a collapsed group).
+    pub(super) fn row_of(&self, i: usize) -> Option<usize> {
+        if let Some(gl) = self.active_groups() {
+            return gl.entry_to_vrow.get(i).copied().flatten();
         }
+        Some(
+            if self.is_recycle() || self.view == crate::layout::View::Details {
+                i
+            } else {
+                i / self.grid().cols.max(1)
+            },
+        )
     }
 
     /// Entry under window x and list-relative y.
     pub(super) fn item_at(&self, x: f32, list_y: f32) -> Option<usize> {
         let row = self.vp.row_at(list_y)?;
+        let lx = x - self.scene.list_x() as f32;
+        if let Some(gl) = self.active_groups() {
+            return gl.entry_at(row, &self.grid(), lx);
+        }
         if self.is_recycle() || self.view == crate::layout::View::Details {
             Some(row)
         } else {
-            let lx = x - self.scene.list_x() as f32;
             self.grid().item_at(row, lx, self.model.entries.len())
         }
     }
 
-    /// Switches Details/Grid keeping the focused (or first visible) entry in view.
+    /// Switches Details/Grid/Columns keeping the focused (or current folder) entry in view.
     pub(super) fn set_view(&mut self, view: crate::layout::View) {
         if view == self.view {
             return;
         }
+        let was_columns = self.view == crate::layout::View::Columns;
         let anchor = self.sel.focus.unwrap_or_else(|| match self.view {
-            crate::layout::View::Details => (self.vp.offset / self.vp.row_h.max(1.0)) as usize,
             crate::layout::View::Grid => {
                 (self.vp.offset / self.vp.row_h.max(1.0)) as usize * self.grid().cols
             }
+            crate::layout::View::Details | crate::layout::View::Columns => {
+                (self.vp.offset / self.vp.row_h.max(1.0)) as usize
+            }
         });
         self.view = view;
+        if was_columns && !self.is_home() && !self.is_recycle() && !self.is_tag_view() {
+            let cur = self.model.path.clone();
+            self.view2.miller.clear();
+            self.navigate(cur, false);
+        } else if view == crate::layout::View::Columns {
+            self.sync_miller_to_current();
+        }
+        self.rebuild_groups();
         self.vp.row_h = self.row_height();
         self.vp.count = self.virtual_rows();
-        self.vp.jump_to(self.row_of(anchor) as f32 * self.vp.row_h);
+        let row = self.row_of(anchor).unwrap_or(0);
+        self.vp.jump_to(row as f32 * self.vp.row_h);
         self.dirty_list = true;
         self.dirty_status = true;
         self.dirty_header = true;
+        let _ = self.apply_preview_layout();
     }
 
     pub(super) fn paint_status(&mut self) -> Result<()> {
         let text = self.status();
+        let d = crate::display::opts();
+        let show_slider =
+            self.view == crate::layout::View::Grid && !self.is_home() && !self.is_recycle();
         self.scene.paint_status(
             &self.gpu,
             &self.fonts,
@@ -193,12 +220,20 @@ impl App {
                 preview_hot: self.preview_hot,
                 split_open: self.scene.split,
                 split_hot: self.split_hot,
+                group_by: self.view2.group_by,
+                group_hot: self.view2.group_hot,
+                thumb_size: d.thumb_size,
+                show_slider,
+                slider_hot: self.view2.slider_hot,
             },
         )
     }
 
     /// Repaints rows `rows` (hover, drop highlight) with the current style.
     pub(super) fn repaint_rows(&mut self, rows: &[usize]) -> Result<()> {
+        let recycle = (self.model.path == crate::recycle::RECYCLE_BIN)
+            .then_some(self.recycle.visible.as_slice());
+        let special = self.is_home() || self.is_recycle();
         let style = row_style(
             &self.sel,
             self.view,
@@ -209,8 +244,10 @@ impl App {
             self.drag.drop_row,
             self.edit.rename_view(),
             &self.model.path,
-            (self.model.path == crate::recycle::RECYCLE_BIN)
-                .then_some(self.recycle.visible.as_slice()),
+            recycle,
+            self.view2.active_groups(self.view, special),
+            (!self.is_recycle()).then_some(&self.view2.dirsize.current),
+            (!self.is_recycle()).then_some(&self.view2.tags.entry_tags),
         );
         self.scene
             .repaint_rows(&self.fonts, &self.icons, &self.model.entries, rows, &style)
@@ -231,6 +268,9 @@ pub(super) fn row_style<'a>(
     edit: Option<(usize, &'a crate::textfield::FieldView)>,
     dir: &'a str,
     recycle: Option<&'a [luna_core::recycle::RecycleItem]>,
+    groups: Option<&'a crate::group_view::GroupLayout>,
+    dir_sizes: Option<&'a std::collections::HashMap<String, u64>>,
+    item_tags: Option<&'a crate::paint_rows::EntryTags>,
 ) -> RowStyle<'a> {
     RowStyle {
         view: if recycle.is_some() {
@@ -247,5 +287,9 @@ pub(super) fn row_style<'a>(
         drop,
         edit,
         recycle,
+        vrows: groups.map(|g| g.rows.as_slice()),
+        entry_to_vrow: groups.map(|g| g.entry_to_vrow.as_slice()),
+        dir_sizes,
+        item_tags,
     }
 }

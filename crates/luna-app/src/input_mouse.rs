@@ -9,6 +9,16 @@ impl App {
         let lx = x - self.scene.sidebar_w as f32;
         if y >= self.scene.height.saturating_sub(self.scene.status_h()) as f32 && lx >= 0.0 {
             let w = self.scene.content_w() as f32;
+            if self.view == crate::layout::View::Grid && !self.is_home() && !self.is_recycle() {
+                let (ta, tb) = crate::layout::thumb_slider_x(w, s);
+                if lx >= ta - 4.0 * s && lx <= tb + 4.0 * s {
+                    return Hit::ThumbSlider;
+                }
+            }
+            let (ga, gb) = crate::layout::group_button_x(w, s);
+            if lx >= ga && lx < gb {
+                return Hit::GroupToggle;
+            }
             let (sa, sb) = crate::layout::split_button_x(w, s);
             if lx >= sa && lx < sb {
                 return Hit::SplitToggle;
@@ -61,10 +71,13 @@ impl App {
     }
 
     pub(super) fn on_left_down(&mut self, x: f32, y: f32, double: bool, keys: usize) -> Result<()> {
+        if self.confirm_open() {
+            return self.confirm_click(x, y);
+        }
         if self.settings_open {
             return self.settings_click(x, y);
         }
-        if self.menu_click(x, y)? || self.launcher_click(x, y)? {
+        if self.menu_click(x, y)? || self.launcher_click(x, y)? || self.tag_popup_click(x, y)? {
             return Ok(());
         }
         if self.edit_click(x, y, double)? {
@@ -93,7 +106,17 @@ impl App {
                 self.toggle_sidebar()?;
                 return Ok(());
             }
+            Some(sidebar::SideHit::Section(sec)) => {
+                self.focus_search(false);
+                self.toggle_sidebar_section(sec)?;
+                return Ok(());
+            }
             Some(sidebar::SideHit::Item(i)) => {
+                if self.side_items[i].kind == sidebar::ItemKind::NewTag {
+                    self.focus_search(false);
+                    let ax = self.scene.sidebar_w as f32 + 8.0 * s;
+                    return self.open_tag_creator(ax, y, Vec::new());
+                }
                 if self.side_items[i].kind == sidebar::ItemKind::Network {
                     self.open_network_folder();
                     return Ok(());
@@ -125,10 +148,21 @@ impl App {
                 if self.is_recycle() {
                     self.sync_recycle_view();
                 }
+                self.rebuild_groups();
                 self.sel.reset(self.model.entries.len());
                 self.dirty_list = true;
                 self.dirty_chrome = true;
                 self.render()
+            }
+            Hit::ActionBar(act) => self.on_action(act),
+            Hit::GroupToggle => self.cycle_group_by(),
+            Hit::ThumbSlider => {
+                self.view2.slider_drag = true;
+                // SAFETY: Captures mouse on main window while scrubbing thumbnail size slider.
+                unsafe { SetCapture(self.hwnd) };
+                let lx = x - self.scene.sidebar_w as f32;
+                let px = self.slider_size_at(lx);
+                self.set_thumb_size(px, false)
             }
             Hit::Scrollbar => {
                 let (h, ty) = thumb_geometry(&self.vp, 32.0 * s);
@@ -145,7 +179,21 @@ impl App {
                 self.render()
             }
             Hit::List => {
-                let row = self.item_at(x, y - self.scene.list_top() as f32);
+                if self.miller_click(x, y, double)? {
+                    return Ok(());
+                }
+                let list_y = y - self.scene.list_top() as f32;
+                if !double {
+                    if let Some(key) = self
+                        .vp
+                        .row_at(list_y)
+                        .and_then(|vr| self.active_groups().and_then(|g| g.header_at(vr)))
+                        .map(str::to_owned)
+                    {
+                        return self.toggle_group_header(&key);
+                    }
+                }
+                let row = self.item_at(x, list_y);
                 let (ctrl, shift) = (keys & MK_CONTROL != 0, keys & MK_SHIFT != 0);
                 if self.press_row(x, y, row.filter(|_| !double), !ctrl && !shift) {
                     // Selected row: keep the selection so it can be dragged as a whole.
