@@ -12,6 +12,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// `WM_HOTKEY`.
 pub(super) const WM_HOTKEY: u32 = 0x0312;
+/// Posted by `luna-launcher.exe` when Win+Alt+E wakes an open Luna window.
+pub(super) const WM_WAKE_LAUNCHER: u32 = WM_APP + 19;
 const HOTKEY_ID: i32 = 1;
 
 thread_local! {
@@ -22,6 +24,7 @@ thread_local! {
 pub(super) struct LauncherState {
     field: TextField,
     view: FieldView,
+    base_items: Vec<Item>,
     items: Vec<Item>,
     results: Vec<usize>,
     hot: Option<usize>,
@@ -102,15 +105,27 @@ impl App {
         self.dismiss_menu()?;
         self.settings_open = false;
         self.shortcuts_open = false;
-        let items = self.launcher_items();
-        let results = launcher::rank("", &items, launcher::MAX_RESULTS);
+        let base_items = self.launcher_items();
+        let freq = &self.view2.freq;
+        let results =
+            launcher::rank_with("", &base_items, launcher::MAX_RESULTS, |p| freq.bonus(p));
         self.launcher = Some(LauncherState {
             field: TextField::default(),
             view: FieldView::default(),
-            items,
+            items: base_items.clone(),
+            base_items,
             results,
             hot: Some(0),
         });
+        self.launcher_changed()
+    }
+
+    /// Typing on Home opens search immediately with the typed character.
+    pub(super) fn open_launcher_with(&mut self, initial: char) -> Result<()> {
+        self.open_launcher()?;
+        if let Some(l) = self.launcher.as_mut() {
+            l.field.insert(initial.encode_utf8(&mut [0; 4]));
+        }
         self.launcher_changed()
     }
 
@@ -132,13 +147,35 @@ impl App {
         self.open_launcher()
     }
 
-    /// Re-ranks and re-measures after typing.
-    fn launcher_changed(&mut self) -> Result<()> {
+    /// Re-ranks and re-measures after typing, blending optional NTFS index matches.
+    pub(super) fn launcher_changed(&mut self) -> Result<()> {
         let s = self.scene.scale;
         let w = self.scene.width as f32;
         let (dwrite, font) = (&self.gpu.dwrite, &self.fonts.body);
+        let index_state = &mut self.view2.index;
+        let freq = &self.view2.freq;
         if let Some(l) = self.launcher.as_mut() {
-            l.results = launcher::rank(l.field.text(), &l.items, launcher::MAX_RESULTS);
+            let query = l.field.text().to_owned();
+            let mut pool = l.base_items.clone();
+            if index_state.enabled && query.trim().chars().count() >= 2 {
+                for hit in
+                    index_state
+                        .index
+                        .search_accessible(&query, 16, &mut index_state.access_cache)
+                {
+                    if !pool.iter().any(|it| same(&it.path, &hit.path)) {
+                        pool.push(Item {
+                            kind: if hit.is_dir { Kind::Folder } else { Kind::File },
+                            title: hit.name,
+                            detail: hit.path.clone(),
+                            path: hit.path,
+                        });
+                    }
+                }
+            }
+            l.items = pool;
+            l.results =
+                launcher::rank_with(&query, &l.items, launcher::MAX_RESULTS, |p| freq.bonus(p));
             l.hot = (!l.results.is_empty()).then_some(0);
             let (fx0, _, fx1, _) = launcher::field_rect(w, s, l.results.len());
             let avail = fx1 - fx0 - 2.0 * paint::FIELD_PAD_DIP * s;
@@ -177,7 +214,7 @@ impl App {
                 self.dirty_chrome = true;
                 self.render()
             }
-            VK_RETURN => self.run_launcher(None),
+            VK_RETURN => self.run_launcher(None, ctrl),
             _ => {
                 let Some(key) = edit_ctl::key_of(vk, ctrl) else {
                     return Some(Ok(true));
@@ -220,7 +257,7 @@ impl App {
         let s = self.scene.scale;
         match launcher::hit(self.scene.width as f32, s, l.results.len(), x, y) {
             Err(()) => self.close_launcher()?,
-            Ok(Some(i)) => self.run_launcher(Some(i))?,
+            Ok(Some(i)) => self.run_launcher(Some(i), false)?,
             Ok(None) => {}
         }
         Ok(true)
@@ -244,8 +281,16 @@ impl App {
         Ok(true)
     }
 
-    /// Opens result `pick` (or the highlighted one).
-    fn run_launcher(&mut self, pick: Option<usize>) -> Result<()> {
+    fn record_launcher_pick(&mut self, target: &str) {
+        let now = luna_core::launcher_freq::unix_now();
+        self.view2.freq.record(target, now);
+        if let Some(path) = luna_core::launcher_freq::default_path() {
+            let _ = self.view2.freq.save(&path);
+        }
+    }
+
+    /// Opens result `pick` (or the highlighted one), or reveals its parent folder when `reveal` is set.
+    fn run_launcher(&mut self, pick: Option<usize>, reveal: bool) -> Result<()> {
         let Some(l) = self.launcher.take() else {
             return Ok(());
         };
@@ -258,6 +303,23 @@ impl App {
         else {
             return self.render();
         };
+        self.record_launcher_pick(&item.path);
+        if reveal {
+            let p = std::path::Path::new(&item.path);
+            if let Some(parent) = p.parent().filter(|par| !par.as_os_str().is_empty()) {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
+                self.navigate(parent.to_string_lossy().into_owned(), true);
+                if let Some(name) = name {
+                    self.restore = Some(actions::Restore {
+                        offset: 0.0,
+                        names: vec![name.clone()],
+                        focus: Some(name),
+                        reveal: true,
+                    });
+                }
+                return self.render();
+            }
+        }
         match item.kind {
             Kind::Folder => self.navigate(item.path, true),
             Kind::File | Kind::App => {

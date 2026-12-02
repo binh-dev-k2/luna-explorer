@@ -47,12 +47,22 @@ pub fn score(query: &str, title: &str) -> Option<u32> {
     q.chars().all(|c| chars.any(|tc| tc == c)).then_some(50)
 }
 
-/// Best matches first, at most `max`.
+#[cfg(test)]
 pub fn rank(query: &str, items: &[Item], max: usize) -> Vec<usize> {
+    rank_with(query, items, max, |_| 0)
+}
+
+/// Best matches first combining match quality and caller-supplied frequency bonus.
+pub fn rank_with<F>(query: &str, items: &[Item], max: usize, bonus: F) -> Vec<usize>
+where
+    F: Fn(&str) -> u32,
+{
     let mut hits: Vec<(u32, usize)> = items
         .iter()
         .enumerate()
-        .filter_map(|(i, it)| score(query, &it.title).map(|s| (s, i)))
+        .filter_map(|(i, it)| {
+            score(query, &it.title).map(|s| (s.saturating_add(bonus(&it.path)), i))
+        })
         .collect();
     // Stable: equal scores keep source order (pins and places before apps).
     hits.sort_by(|a, b| b.0.cmp(&a.0));
@@ -113,6 +123,7 @@ pub const MAX_RESULTS: usize = 8;
 const CARD_W_DIP: f32 = 640.0;
 const FIELD_H_DIP: f32 = 44.0;
 const ROW_H_DIP: f32 = 46.0;
+const FOOTER_H_DIP: f32 = 24.0;
 const TOP_DIP: f32 = 90.0;
 
 /// Card rectangle near the top of the window.
@@ -120,7 +131,7 @@ pub fn card_rect(w: f32, s: f32, rows: usize) -> (f32, f32, f32, f32) {
     let cw = (w - 40.0 * s).min(CARD_W_DIP * s);
     let x = (w - cw) / 2.0;
     let y = TOP_DIP * s;
-    let h = (16.0 + FIELD_H_DIP + 10.0 + rows.max(1) as f32 * ROW_H_DIP + 10.0) * s;
+    let h = (16.0 + FIELD_H_DIP + 10.0 + rows.max(1) as f32 * ROW_H_DIP + FOOTER_H_DIP + 8.0) * s;
     (x, y, x + cw, y + h)
 }
 
@@ -207,6 +218,26 @@ pub fn paint(p: &mut Painter, w: f32, h: f32, v: &View) {
             pal.text_muted,
         );
     }
+    p.fill(
+        px_rect(
+            x0 + 14.0 * s,
+            y1 - FOOTER_H_DIP * s - 4.0 * s,
+            x1 - 14.0 * s,
+            y1 - FOOTER_H_DIP * s - 3.0 * s,
+        ),
+        pal.divider,
+    );
+    p.text(
+        "Enter Open  \u{2022}  Ctrl+Enter Open folder  \u{2022}  Esc Close",
+        &fonts.header,
+        px_rect(
+            x0 + 18.0 * s,
+            y1 - FOOTER_H_DIP * s,
+            x1 - 18.0 * s,
+            y1 - 2.0 * s,
+        ),
+        pal.text_muted,
+    );
 }
 
 #[cfg(test)]
@@ -261,5 +292,25 @@ mod tests {
             hit(1200.0, 1.0, 3, mid, first + ROW_H_DIP * 2.0),
             Ok(Some(2))
         );
+    }
+
+    #[test]
+    fn frequency_boosts_often_opened_match() {
+        let items = vec![
+            Item {
+                kind: Kind::Folder,
+                title: "Notes".into(),
+                detail: String::new(),
+                path: r"C:\Notes".into(),
+            },
+            Item {
+                kind: Kind::Folder,
+                title: "Notes".into(),
+                detail: String::new(),
+                path: r"D:\Notes".into(),
+            },
+        ];
+        let ranked = rank_with("no", &items, 8, |p| if p == r"D:\Notes" { 200 } else { 0 });
+        assert_eq!(ranked, vec![1, 0]);
     }
 }

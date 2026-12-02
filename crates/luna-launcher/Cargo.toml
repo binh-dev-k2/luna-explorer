@@ -1,0 +1,13 @@
+[package]
+name = "luna-launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "luna-launcher"
+path = "src/main.rs"
+
+[dependencies]
+windows.workspace = true
+windows-core.workspace = true

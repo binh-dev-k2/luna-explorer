@@ -14,10 +14,16 @@ impl App {
                 GetKeyState(i32::from(VK_SHIFT.0)) < 0,
             )
         };
+        if let Some(r) = self.confirm_key(vk) {
+            return r;
+        }
         if let Some(r) = self.menu_key(vk) {
             return r;
         }
         if let Some(r) = self.launcher_key(vk, ctrl, shift) {
+            return r;
+        }
+        if let Some(r) = self.tag_editor_key(vk, ctrl, shift) {
             return r;
         }
         if let Some(r) = self
@@ -28,6 +34,10 @@ impl App {
         }
         if let Some(r) = self.settings_key(vk, ctrl) {
             return r;
+        }
+        if vk == VK_ESCAPE && self.view2.tags.popup.is_some() {
+            self.dismiss_tag_popup()?;
+            return self.render().map(|()| true);
         }
         if alt {
             let button = match vk {
@@ -127,6 +137,9 @@ impl App {
             _ if ctrl && shift && vk.0 == u16::from(b'2') => {
                 return self.act(|a| a.set_view(crate::layout::View::Grid))
             }
+            _ if ctrl && shift && vk.0 == u16::from(b'3') => {
+                return self.act(|a| a.set_view(crate::layout::View::Columns))
+            }
             _ if ctrl && shift && vk.0 == u16::from(b'C') => return self.act(App::copy_paths),
             _ if ctrl && shift && vk.0 == u16::from(b'N') => return self.act(App::create_folder),
             _ if ctrl && vk.0 == u16::from(b'C') => return self.act(|a| a.copy_selected(false)),
@@ -135,6 +148,7 @@ impl App {
             _ if ctrl && shift && vk.0 == u16::from(b'Z') => return self.act(App::redo),
             _ if ctrl && vk.0 == u16::from(b'Z') => return self.act(App::undo),
             _ if ctrl && vk.0 == u16::from(b'Y') => return self.act(App::redo),
+            _ if self.is_columns_view() => return self.miller_key(vk),
             _ if self.vp.count == 0 => return Ok(false),
             _ if ctrl && vk.0 == u16::from(b'A') => {
                 return self
@@ -167,7 +181,13 @@ impl App {
     }
 
     pub(super) fn on_char(&mut self, ch: char) -> Result<bool> {
+        if self.confirm_open() {
+            return Ok(true);
+        }
         if let Some(r) = self.launcher_char(ch) {
+            return r;
+        }
+        if let Some(r) = self.tag_editor_char(ch) {
             return r;
         }
         if self.edit.is_active() {
@@ -175,6 +195,9 @@ impl App {
         }
         if self.search_active {
             return self.search_char(ch);
+        }
+        if self.is_home() && !ch.is_control() && ch != ' ' && !self.overlay_open() {
+            return self.open_launcher_with(ch).map(|()| true);
         }
         // Space toggles the preview pane (handled in on_key); only a running prefix may include it.
         if ch.is_control() || self.model.entries.is_empty() || (ch == ' ' && self.typed.is_empty())

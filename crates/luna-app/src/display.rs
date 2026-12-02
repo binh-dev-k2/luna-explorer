@@ -17,9 +17,13 @@ pub struct Display {
     pub view: View,
     pub lang: Lang,
     pub sidebar_collapsed: bool,
+    pub sidebar_sections_collapsed: u8,
+    pub thumb_size: u16,
+    pub search_index: bool,
     /// Live system state (registry/disk), shown in Settings but not stored in the file.
     pub default_fm: bool,
     pub installed: bool,
+    pub autostart: bool,
 }
 
 impl Default for Display {
@@ -32,8 +36,12 @@ impl Default for Display {
             view: View::Details,
             lang: Lang::English,
             sidebar_collapsed: false,
+            sidebar_sections_collapsed: 0,
+            thumb_size: crate::grid::DEFAULT_THUMB_DIP,
+            search_index: false,
             default_fm: false,
             installed: false,
+            autostart: false,
         }
     }
 }
@@ -68,6 +76,7 @@ impl Display {
             },
             view: match s.get("view") {
                 Some("grid") => View::Grid,
+                Some("columns") => View::Columns,
                 _ => View::Details,
             },
             lang: match s.get("language") {
@@ -76,8 +85,20 @@ impl Display {
                 _ => i18n::system_lang(),
             },
             sidebar_collapsed: flag(s, "sidebar_collapsed", d.sidebar_collapsed),
+            sidebar_sections_collapsed: s
+                .get("sidebar_sections_collapsed")
+                .and_then(|v| v.parse::<u8>().ok())
+                .map_or(d.sidebar_sections_collapsed, |v| v & 0x07),
+            thumb_size: s
+                .get("thumb_size")
+                .and_then(|v| v.parse::<u16>().ok())
+                .map_or(d.thumb_size, |v| {
+                    v.clamp(crate::grid::MIN_THUMB_DIP, crate::grid::MAX_THUMB_DIP)
+                }),
+            search_index: flag(s, "search_index", d.search_index),
             default_fm: false,
             installed: false,
+            autostart: false,
         }
     }
 
@@ -86,6 +107,12 @@ impl Display {
         s.set("extensions", bit(self.extensions));
         s.set("thumbnails", bit(self.thumbnails));
         s.set("sidebar_collapsed", bit(self.sidebar_collapsed));
+        s.set(
+            "sidebar_sections_collapsed",
+            &self.sidebar_sections_collapsed.to_string(),
+        );
+        s.set("thumb_size", &self.thumb_size.to_string());
+        s.set("search_index", bit(self.search_index));
         let theme = match self.theme {
             Mode::System => "system",
             Mode::Light => "light",
@@ -95,6 +122,7 @@ impl Display {
         let view = match self.view {
             View::Details => "details",
             View::Grid => "grid",
+            View::Columns => "columns",
         };
         s.set("view", view);
         let lang = match self.lang {
@@ -139,11 +167,15 @@ mod tests {
             extensions: false,
             thumbnails: false,
             theme: Mode::Dark,
-            view: View::Grid,
+            view: View::Columns,
             lang: Lang::Vietnamese,
             sidebar_collapsed: true,
+            sidebar_sections_collapsed: 5,
+            thumb_size: 200,
+            search_index: true,
             default_fm: false,
             installed: false,
+            autostart: false,
         };
         let mut s = Settings::default();
         d.store(&mut s);

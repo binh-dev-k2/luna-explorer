@@ -26,6 +26,7 @@ impl HostApp for App {
         }
         self.scene.layout(width, height, scale)?;
         self.rebuild_sidebar();
+        self.rebuild_groups();
         self.vp.height = self.scene.list_height();
         self.dirty_list = true;
         self.dirty_chrome = true;
@@ -66,6 +67,7 @@ impl HostApp for App {
                     if finished {
                         self.sel.reset(self.model.entries.len());
                         self.apply_restore();
+                        self.after_entries_ready();
                         self.update_preview();
                     }
                     self.dirty_list = true;
@@ -100,6 +102,26 @@ impl HostApp for App {
                     return Ok(true);
                 }
                 self.focus_pane_at(pt.x as f32, pt.y as f32)?;
+                // SAFETY: Reads synchronous modifier state on UI thread alongside the message key-state bit.
+                let ctrl = (wparam.0 & MK_CONTROL) != 0
+                    || unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0;
+                if ctrl
+                    && self.view == crate::layout::View::Grid
+                    && !self.is_home()
+                    && !self.is_recycle()
+                {
+                    let cur = crate::display::opts().thumb_size as i32;
+                    let step = i32::from(delta) / 120 * 16;
+                    let next = (cur + step).clamp(
+                        i32::from(crate::grid::MIN_THUMB_DIP),
+                        i32::from(crate::grid::MAX_THUMB_DIP),
+                    ) as u16;
+                    self.set_thumb_size(next, true)?;
+                    return Ok(true);
+                }
+                if self.miller_wheel(pt.x as f32 - self.scene.list_x() as f32, delta)? {
+                    return Ok(true);
+                }
                 self.start_animation();
                 self.vp
                     .scroll_by(-f32::from(delta) / 120.0 * WHEEL_ROWS * self.vp.row_h);
@@ -107,14 +129,27 @@ impl HostApp for App {
             WM_KEYDOWN => return self.on_key(VIRTUAL_KEY(wparam.0 as u16), false),
             WM_SYSKEYDOWN => return self.on_key(VIRTUAL_KEY(wparam.0 as u16), true),
             WM_CHAR => return self.on_char(char::from_u32(wparam.0 as u32).unwrap_or('\0')),
+            WM_MOUSEMOVE if self.confirm_open() => self.confirm_hover(x, y)?,
             WM_MOUSEMOVE if self.settings_open => self.settings_hover(x, y)?,
-            WM_MOUSEMOVE if self.menu_hover(x, y)? || self.launcher_hover(x, y)? => {}
-            launcher_ctl::WM_HOTKEY => self.on_hotkey()?,
+            WM_MOUSEMOVE
+                if self.menu_hover(x, y)?
+                    || self.launcher_hover(x, y)?
+                    || self.tag_popup_hover(x, y)? => {}
+            launcher_ctl::WM_HOTKEY | launcher_ctl::WM_WAKE_LAUNCHER => self.on_hotkey()?,
+            index_ctl::WM_INDEX => self.on_index_ready()?,
             system_ctl::WM_UPDATE => self.on_update()?,
             recycle_ctl::WM_RECYCLE_LOADED => self.on_recycle_loaded()?,
             recycle_ctl::WM_RECYCLE_CHANGED => self.on_recycle_changed(),
+            dirsize_ctl::WM_DIRSIZE => self.on_dirsize()?,
+            miller_ctl::WM_MILLER => self.on_miller_listing()?,
             crate::quicklook::WM_QL_NAV => self.on_quicklook_nav(wparam.0)?,
             WM_MOUSEMOVE => {
+                if self.view2.slider_drag {
+                    let lx = x - self.scene.sidebar_w as f32;
+                    let px = self.slider_size_at(lx);
+                    self.set_thumb_size(px, false)?;
+                    return Ok(true);
+                }
                 self.suggest_hover(x, y)?;
                 if !self.rubber_to(x, y)?
                     && !self.drag_pin(x, y)?
@@ -155,6 +190,14 @@ impl HostApp for App {
             }
             WM_LBUTTONUP => {
                 self.side_drag = None;
+                if self.view2.slider_drag {
+                    self.view2.slider_drag = false;
+                    // SAFETY: Releasing mouse capture taken on slider drag start.
+                    let _ = unsafe { ReleaseCapture() };
+                    let cur = crate::display::opts().thumb_size;
+                    self.set_thumb_size(cur, true)?;
+                    return Ok(true);
+                }
                 if self.end_rubber()?
                     || self.end_field_drag()
                     || self.end_col_drag()?
