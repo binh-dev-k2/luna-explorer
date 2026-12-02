@@ -42,8 +42,12 @@ pub trait HostApp {
 /// Pre-dispatch hook for menu messages (owner-drawn shell submenus) while a popup menu tracks.
 pub type MsgHook = Box<dyn Fn(u32, WPARAM, LPARAM) -> Option<LRESULT>>;
 
+/// Pre-dispatch hook in [`dispatch`]; returning `true` skips `TranslateMessage`/`DispatchMessageW`.
+pub type PreDispatchHook = Box<dyn Fn(&MSG) -> bool>;
+
 thread_local! {
     static MSG_HOOK: RefCell<Option<MsgHook>> = RefCell::new(None);
+    static PRE_DISPATCH_HOOK: RefCell<Option<PreDispatchHook>> = RefCell::new(None);
     static APP: RefCell<Option<Box<dyn HostApp>>> = RefCell::new(None);
     static TRACKING_LEAVE: Cell<bool> = const { Cell::new(false) };
     static DEFERRED: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
@@ -64,6 +68,15 @@ fn run_deferred() {
 /// Installs or removes the menu-message hook (see [`MsgHook`]).
 pub fn set_msg_hook(hook: Option<MsgHook>) {
     MSG_HOOK.with(|h| {
+        if let Ok(mut slot) = h.try_borrow_mut() {
+            *slot = hook;
+        }
+    });
+}
+
+/// Installs or removes the message-loop pre-dispatch hook (see [`PreDispatchHook`]).
+pub fn set_pre_dispatch_hook(hook: Option<PreDispatchHook>) {
+    PRE_DISPATCH_HOOK.with(|h| {
         if let Ok(mut slot) = h.try_borrow_mut() {
             *slot = hook;
         }
@@ -206,6 +219,15 @@ fn message_loop() -> Result<()> {
 }
 
 fn dispatch(msg: &MSG) {
+    let handled = PRE_DISPATCH_HOOK.with(|h| {
+        h.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().map(|f| f(msg)))
+            .unwrap_or(false)
+    });
+    if handled {
+        return;
+    }
     // SAFETY: `msg` was filled by Get/PeekMessageW.
     unsafe {
         let _ = TranslateMessage(msg);

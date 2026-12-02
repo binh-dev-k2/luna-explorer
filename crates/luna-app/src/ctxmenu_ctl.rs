@@ -3,18 +3,62 @@
 
 use super::*;
 use crate::ctxmenu::{self, Act, Context, Entry};
+use crate::popup_menu::{self, CustomEntry};
 use luna_core::clipboard;
 
+#[derive(Clone, Debug)]
+pub(super) enum CustomAction {
+    Columns,
+    SidebarRecycle {
+        path: String,
+    },
+    SidebarNetwork,
+    SidebarHome {
+        path: String,
+    },
+    SidebarTag {
+        path: String,
+        tag_id: String,
+        client_y: f32,
+    },
+    SidebarFolder {
+        path: String,
+    },
+    SidebarPin {
+        path: String,
+        pos: usize,
+    },
+    TagsHeading {
+        client_y: f32,
+    },
+}
+
+enum MenuKind {
+    Files {
+        items: Vec<Entry>,
+        names: Vec<String>,
+        at: POINT,
+        on_items: bool,
+    },
+    Custom {
+        items: Vec<CustomEntry>,
+        action: CustomAction,
+    },
+}
+
 pub(super) struct MenuState {
-    items: Vec<Entry>,
+    kind: MenuKind,
     /// Top-left in client pixels.
     x: f32,
     y: f32,
     hot: Option<usize>,
-    names: Vec<String>,
-    /// Where it opened, for "Show more options".
-    at: POINT,
-    on_items: bool,
+}
+
+fn menu_size(kind: &MenuKind, s: f32) -> (f32, f32) {
+    match kind {
+        MenuKind::Files { items, .. } => ctxmenu::size(items, s),
+        MenuKind::Custom { items, .. } => popup_menu::size(items, s),
+    }
 }
 
 impl App {
@@ -64,11 +108,32 @@ impl App {
                 background: names.is_empty(),
             })
         };
+        let kind = MenuKind::Files {
+            items,
+            names,
+            at,
+            on_items,
+        };
+        self.place_menu(at, kind)
+    }
+
+    /// Opens a themed popup menu for custom non-file commands (sidebar items, Tags, columns).
+    pub(super) fn open_custom_menu(
+        &mut self,
+        at: POINT,
+        items: Vec<CustomEntry>,
+        action: CustomAction,
+    ) -> Result<()> {
+        self.end_edit()?;
+        self.place_menu(at, MenuKind::Custom { items, action })
+    }
+
+    fn place_menu(&mut self, at: POINT, kind: MenuKind) -> Result<()> {
         let mut client = at;
         // SAFETY: Converting a screen point for our own window.
         let _ = unsafe { ScreenToClient(self.hwnd, &raw mut client) };
         let s = self.scene.scale;
-        let (w, h) = ctxmenu::size(&items, s);
+        let (w, h) = menu_size(&kind, s);
         let (x, y) = ctxmenu::place(
             client.x as f32,
             client.y as f32,
@@ -78,13 +143,10 @@ impl App {
             self.scene.height as f32,
         );
         self.menu = Some(MenuState {
-            items,
+            kind,
             x,
             y,
             hot: None,
-            names,
-            at,
-            on_items,
         });
         self.paint_menu()?;
         self.render()
@@ -104,18 +166,34 @@ impl App {
                 .scene
                 .paint_popup(&self.gpu, &self.fonts, None, &|_, _, _| {});
         };
-        let (w, h) = ctxmenu::size(&m.items, s);
+        let (w, h) = menu_size(&m.kind, s);
         let at = Some((m.x, m.y, w.ceil() as u32, h.ceil() as u32));
-        let (items, hot) = (m.items.clone(), m.hot);
-        let paint = move |p: &mut luna_ui::Painter, w: f32, h: f32| {
-            ctxmenu::paint(p, &items, hot, w, h);
-        };
-        self.scene.paint_popup(&self.gpu, &self.fonts, at, &paint)
+        let hot = m.hot;
+        match &m.kind {
+            MenuKind::Files { items, .. } => {
+                let items = items.clone();
+                let paint = move |p: &mut luna_ui::Painter, w: f32, h: f32| {
+                    ctxmenu::paint(p, &items, hot, w, h);
+                };
+                self.scene.paint_popup(&self.gpu, &self.fonts, at, &paint)
+            }
+            MenuKind::Custom { items, .. } => {
+                let items = items.clone();
+                let paint = move |p: &mut luna_ui::Painter, w: f32, h: f32| {
+                    popup_menu::paint(p, &items, hot, w, h);
+                };
+                self.scene.paint_popup(&self.gpu, &self.fonts, at, &paint)
+            }
+        }
     }
 
     fn menu_hit(&self, x: f32, y: f32) -> Option<usize> {
         let m = self.menu.as_ref()?;
-        ctxmenu::hit(&m.items, self.scene.scale, x - m.x, y - m.y)
+        let (rx, ry) = (x - m.x, y - m.y);
+        match &m.kind {
+            MenuKind::Files { items, .. } => ctxmenu::hit(items, self.scene.scale, rx, ry),
+            MenuKind::Custom { items, .. } => popup_menu::hit(items, self.scene.scale, rx, ry),
+        }
     }
 
     /// Mouse move while open: hover highlight. Returns `false` when no menu is open.
@@ -145,7 +223,7 @@ impl App {
             None => {
                 // Separators and padding keep the menu open; outside closes it.
                 let inside = self.menu.as_ref().is_some_and(|m| {
-                    let (w, h) = ctxmenu::size(&m.items, self.scene.scale);
+                    let (w, h) = menu_size(&m.kind, self.scene.scale);
                     x >= m.x && x < m.x + w && y >= m.y && y < m.y + h
                 });
                 if !inside {
@@ -163,7 +241,11 @@ impl App {
         let r = match vk {
             VK_ESCAPE => self.close_menu().and_then(|()| self.render()),
             VK_UP | VK_DOWN => {
-                m.hot = ctxmenu::step(&m.items, m.hot, vk == VK_DOWN);
+                let down = vk == VK_DOWN;
+                m.hot = match &m.kind {
+                    MenuKind::Files { items, .. } => ctxmenu::step(items, m.hot, down),
+                    MenuKind::Custom { items, .. } => popup_menu::step(items, m.hot, down),
+                };
                 self.paint_menu().and_then(|()| self.render())
             }
             VK_RETURN | VK_SPACE => match m.hot {
@@ -187,14 +269,46 @@ impl App {
         // Hide it on screen now: some commands (the shell menu, Properties) run modal loops.
         self.paint_menu()?;
         self.render()?;
-        let Some(Some(act)) = m.items.get(i).copied() else {
-            return self.render();
-        };
-        let names = m.names;
+        match m.kind {
+            MenuKind::Files {
+                items,
+                names,
+                at,
+                on_items,
+            } => {
+                let Some(Some(act)) = items.get(i).copied() else {
+                    return self.render();
+                };
+                self.run_file_act(act, &names, at, on_items)?;
+            }
+            MenuKind::Custom { items, action } => {
+                let Some(Some(item)) = items.get(i) else {
+                    return self.render();
+                };
+                if !item.enabled {
+                    return Ok(());
+                }
+                match action {
+                    CustomAction::Columns => self.on_column_menu(item.id)?,
+                    other => self.on_sidebar_custom_menu(other, item.id)?,
+                }
+            }
+        }
+        self.dirty_chrome = true;
+        self.render()
+    }
+
+    fn run_file_act(
+        &mut self,
+        act: Act,
+        names: &[String],
+        at: POINT,
+        on_items: bool,
+    ) -> Result<()> {
         match act {
             Act::Open => self.open_selected(),
             Act::OpenWith | Act::Compress | Act::Extract | Act::Share | Act::Wallpaper => {
-                self.file_command(act, &names);
+                self.file_command(act, names);
             }
             Act::OpenNewTab => {
                 if let Some(n) = names.first() {
@@ -219,14 +333,13 @@ impl App {
                 });
             }
             Act::CopyPath => self.copy_paths(),
-            Act::CopyName => self.on_menu_extra(extras_ctl::COPY_NAME_CMD, &names),
-            Act::Pin | Act::Unpin => self.on_menu_extra(extras_ctl::PIN_CMD, &names),
+            Act::CopyName => self.on_menu_extra(extras_ctl::COPY_NAME_CMD, names),
+            Act::Pin | Act::Unpin => self.on_menu_extra(extras_ctl::PIN_CMD, names),
             Act::NewFolder => self.create_folder(),
             Act::Refresh => self.press(Button::Refresh),
             Act::Properties => self.show_properties()?,
-            Act::More => self.context_menu(m.at, m.on_items, false),
+            Act::More => self.context_menu(at, on_items, false),
         }
-        self.dirty_chrome = true;
-        self.render()
+        Ok(())
     }
 }

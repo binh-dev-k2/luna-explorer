@@ -33,7 +33,12 @@ impl App {
         if self.scene.split {
             want.extend(self.split_other.as_ref().map(|o| o.path().to_owned()));
         }
-        want.retain(|p| !p.is_empty() && p != HOME && p != crate::recycle::RECYCLE_BIN);
+        want.retain(|p| {
+            !p.is_empty()
+                && p != HOME
+                && p != crate::recycle::RECYCLE_BIN
+                && !p.starts_with(luna_core::tags::TAG_PREFIX)
+        });
         self.watch
             .list
             .retain(|(p, _)| want.iter().any(|w| w.eq_ignore_ascii_case(p)));

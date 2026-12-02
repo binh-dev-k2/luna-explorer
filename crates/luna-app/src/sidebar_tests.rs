@@ -1,6 +1,6 @@
 use super::{
-    build, hit, hit_at, is_current, list_height, scrolled, width_for, ItemKind, SideHit, PAD_DIP,
-    PLACE_DIP, TOGGLE_DIP,
+    build, build_with_tags, hit, hit_at, is_current, list_height, scrolled, width_for, ItemKind,
+    Section, SideHit, SidebarTag, PAD_DIP, PLACE_DIP, TOGGLE_DIP,
 };
 use luna_core::places::{Drive, DriveKind, Place, PlaceKind};
 
@@ -60,17 +60,28 @@ fn scrolling_is_clamped_to_the_content() {
 fn builds_sections_recycle_network_and_hits_only_clickable_items() {
     let (p, d) = sample();
     let items = build(&p, &[], &d, 1.0, false);
-    assert_eq!(items.len(), 8);
-    assert_eq!(items[1].kind, ItemKind::Section);
+    assert_eq!(items.len(), 16);
+    assert_eq!(
+        items[1].kind,
+        ItemKind::Section(Section::QuickAccess, false)
+    );
     assert_eq!(items[4].label, "OS (C:)");
     assert!(items[4].detail.contains("free of"));
     assert_eq!(items[6].kind, ItemKind::RecycleBin);
     assert_eq!(items[6].label, "Recycle Bin");
     assert_eq!(items[7].kind, ItemKind::Network);
     assert_eq!(items[7].label, "Network");
+    assert_eq!(items[8].kind, ItemKind::Section(Section::Tags, false));
+    assert_eq!(items[8].label, "Tags");
+    assert_eq!(
+        items[9].kind,
+        ItemKind::Tag("red".into(), luna_core::tags::PALETTE[0])
+    );
+    assert_eq!(items[15].kind, ItemKind::NewTag);
     assert_eq!(hit(&items, items[1].top + 1.0), None);
     assert_eq!(hit(&items, items[2].top + 1.0), Some(2));
-    assert_eq!(hit(&items, items[7].bottom + 50.0), None);
+    assert_eq!(hit(&items, items[15].top + 4.0), Some(15));
+    assert_eq!(hit(&items, items.last().unwrap().bottom + 50.0), None);
     assert!(items[4].bottom - items[4].top > items[5].bottom - items[5].top);
 }
 
@@ -93,13 +104,19 @@ fn current_matching_and_width() {
 fn collapsed_layout_omits_sections_and_toggle_hit_wins() {
     let (p, d) = sample();
     let items = build(&p, &[], &d, 1.0, true);
-    assert!(items.iter().all(|it| it.kind != ItemKind::Section));
+    assert!(items
+        .iter()
+        .all(|it| !matches!(it.kind, ItemKind::Section(..))));
     assert!(items
         .iter()
         .all(|it| (it.bottom - it.top - PLACE_DIP).abs() < 0.01));
-    assert_eq!(items.len(), 6);
+    assert_eq!(items.len(), 12);
     assert_eq!(items[4].kind, ItemKind::RecycleBin);
     assert_eq!(items[5].kind, ItemKind::Network);
+    assert_eq!(
+        items[6].kind,
+        ItemKind::Tag("red".into(), luna_core::tags::PALETTE[0])
+    );
 
     let sidebar_h = items.last().unwrap().bottom + TOGGLE_DIP;
     assert_eq!(list_height(sidebar_h, 1.0), items.last().unwrap().bottom);
@@ -118,4 +135,81 @@ fn collapsed_layout_omits_sections_and_toggle_hit_wins() {
         "toggle button area must capture clicks even if an item sits below list_height"
     );
     assert_eq!(hit_at(&items, -1.0, sidebar_h, 1.0), None);
+}
+
+#[test]
+fn collapsing_sections_hides_only_that_section_and_hits_section_header() {
+    let (p, d) = sample();
+    let default_tags: Vec<SidebarTag> = luna_core::tags::default_tags()
+        .into_iter()
+        .map(|t| SidebarTag {
+            id: t.id,
+            name: t.name,
+            rgb: t.rgb,
+            count: 0,
+        })
+        .collect();
+    let items = build_with_tags(
+        &p,
+        &[],
+        &d,
+        &default_tags,
+        1.0,
+        false,
+        Section::QuickAccess.bit(),
+    );
+    assert_eq!(items[1].kind, ItemKind::Section(Section::QuickAccess, true));
+    assert!(items
+        .iter()
+        .all(|it| !matches!(it.kind, ItemKind::Place(_) | ItemKind::Pinned)));
+    assert!(items.iter().any(|it| matches!(it.kind, ItemKind::Drive(_))));
+    assert!(items.iter().any(|it| matches!(it.kind, ItemKind::Tag(..))));
+    assert_eq!(
+        hit_at(&items, items[1].top + 4.0, 800.0, 1.0),
+        Some(SideHit::Section(Section::QuickAccess))
+    );
+    assert_eq!(
+        hit_at(&items, items[2].top + 4.0, 800.0, 1.0),
+        Some(SideHit::Section(Section::ThisPc))
+    );
+
+    let all_mask = Section::QuickAccess.bit() | Section::ThisPc.bit() | Section::Tags.bit();
+    let only_headers = build_with_tags(&p, &[], &d, &default_tags, 1.0, false, all_mask);
+    assert_eq!(only_headers.len(), 4);
+    assert_eq!(only_headers[0].kind, ItemKind::Home);
+    assert_eq!(
+        only_headers[1].kind,
+        ItemKind::Section(Section::QuickAccess, true)
+    );
+    assert_eq!(
+        only_headers[2].kind,
+        ItemKind::Section(Section::ThisPc, true)
+    );
+    assert_eq!(only_headers[3].kind, ItemKind::Section(Section::Tags, true));
+
+    let rail = build_with_tags(&p, &[], &d, &default_tags, 1.0, true, all_mask);
+    assert_eq!(rail.len(), 12);
+
+    let custom = vec![
+        SidebarTag {
+            id: "t1".into(),
+            name: "HoaDon".into(),
+            rgb: (0, 153, 188),
+            count: 3,
+        },
+        SidebarTag {
+            id: "t2".into(),
+            name: "Gấp".into(),
+            rgb: (227, 0, 140),
+            count: 0,
+        },
+    ];
+    let with_custom = build_with_tags(&p, &[], &d, &custom, 1.0, false, 0);
+    assert_eq!(with_custom.len(), 12);
+    assert_eq!(with_custom[9].label, "HoaDon (3)");
+    assert_eq!(
+        with_custom[10].kind,
+        ItemKind::Tag("t2".into(), (227, 0, 140))
+    );
+    assert_eq!(with_custom[11].kind, ItemKind::NewTag);
 }

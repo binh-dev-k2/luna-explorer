@@ -6,6 +6,9 @@ impl App {
     /// Right button down: Explorer keeps a multi-selection when the row is already selected,
     /// otherwise selects just that row (or clears on empty space).
     pub(super) fn on_right_down(&mut self, x: f32, y: f32) -> Result<()> {
+        if self.confirm_open() {
+            return Ok(());
+        }
         self.dismiss_menu()?;
         self.focus_pane_at(x, y)?;
         if !matches!(self.hit(x, y), Hit::List) {
@@ -21,12 +24,16 @@ impl App {
 
     /// `WM_CONTEXTMENU`: mouse (screen coordinates) or keyboard (Shift+F10 / Menu key, -1).
     pub(super) fn on_context_menu(&mut self, lparam: LPARAM) -> Result<bool> {
+        if self.confirm_open() {
+            return Ok(true);
+        }
         // SAFETY: Reading the keyboard state of this thread.
         let extended = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
         let keyboard = lparam.0 as i32 == -1;
         let (at, on_items) = if keyboard {
             let row = self.sel.focus.unwrap_or(0);
-            let y = self.scene.list_top() as f32 + self.row_of(row) as f32 * self.vp.row_h
+            let y = self.scene.list_top() as f32
+                + self.row_of(row).unwrap_or(0) as f32 * self.vp.row_h
                 - self.vp.offset
                 + self.vp.row_h;
             let mut pt = POINT {
@@ -48,6 +55,12 @@ impl App {
             let (cx, cy) = (client.x as f32, client.y as f32);
             if let Some(sidebar::SideHit::Item(i)) = self.sidebar_hit(cx, cy) {
                 self.sidebar_menu(i, screen)?;
+                return Ok(true);
+            }
+            if let Some(sidebar::SideHit::Section(sidebar::Section::Tags)) =
+                self.sidebar_hit(cx, cy)
+            {
+                self.tags_section_menu(screen)?;
                 return Ok(true);
             }
             match self.hit(cx, cy) {

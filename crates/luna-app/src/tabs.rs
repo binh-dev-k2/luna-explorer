@@ -100,7 +100,10 @@ impl App {
         });
         self.preview_for = None;
         self.preview = luna_core::preview::Preview::None;
+        self.view2.dirsize.cancel_all();
+        self.view2.miller.clear();
         self.apply_preview_layout()?;
+        self.after_entries_ready();
         self.rebuild_sidebar();
         self.vp.row_h = self.row_height();
         self.vp.count = self.virtual_rows();
@@ -109,6 +112,13 @@ impl App {
         self.dirty_chrome = true;
         if self.is_recycle() {
             self.open_recycle(false);
+        } else if let Some(tag_id) = self
+            .model
+            .path
+            .strip_prefix(luna_core::tags::TAG_PREFIX)
+            .map(str::to_owned)
+        {
+            self.open_tag_view(&tag_id);
         }
         self.update_preview();
         Ok(())

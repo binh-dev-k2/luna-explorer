@@ -2,6 +2,8 @@
 //! Windows preview handler (Word, Excel, PDF, HTML… out of process), or Luna's own preview
 //! for images and text loaded in the background. Esc/Space close it; arrow keys step through.
 
+#[path = "quicklook_keys.rs"]
+mod keys;
 #[path = "quicklook_paint.rs"]
 mod paint;
 
@@ -266,6 +268,7 @@ fn create(main: HWND) -> HWND {
     .unwrap_or_default();
     if !hwnd.is_invalid() {
         luna_ui::host::set_dark_titlebar(hwnd, luna_ui::palette::is_dark());
+        keys::attach(hwnd);
     }
     hwnd
 }
@@ -365,6 +368,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             LRESULT(0)
         }
         WM_DESTROY => {
+            keys::detach();
             let st = STATE.with(|s| s.borrow_mut().take());
             if let Some(st) = st {
                 // SAFETY: Telling the main window the preview closed.

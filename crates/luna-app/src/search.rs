@@ -16,6 +16,7 @@ impl App {
         if self.is_recycle() {
             self.sync_recycle_view();
         }
+        self.rebuild_groups();
         self.sel.reset(self.model.entries.len());
         self.hover = None;
         self.vp.jump_to(0.0);

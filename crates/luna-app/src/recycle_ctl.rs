@@ -11,9 +11,6 @@ use luna_core::ops::OpOutcome;
 use luna_core::recycle::{self as core_recycle, RecycleItem, RecycleWatcher};
 use luna_core::CoreError;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
-use windows::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MESSAGEBOX_STYLE,
-};
 
 /// Posted by `SHChangeNotifyRegister` when items in the Recycle Bin change.
 pub(super) const WM_RECYCLE_CHANGED: u32 = WM_APP + 13;
@@ -184,33 +181,24 @@ impl App {
 
     pub(super) fn delete_recycle_selected(&mut self) {
         let items = self.selected_recycle_items();
-        if items.is_empty() {
-            return;
+        if !items.is_empty() {
+            self.open_confirm_delete_recycle(items);
         }
-        let names: Vec<String> = items.iter().map(|it| it.name.clone()).collect();
-        let msg = path::to_wide_z(&crate::i18n::confirm_delete_permanent(&names));
-        let title = path::to_wide_z(ts("Delete permanently"));
-        let style = MESSAGEBOX_STYLE(MB_YESNO.0 | MB_ICONWARNING.0 | MB_DEFBUTTON2.0);
-        // SAFETY: `msg` and `title` are NUL-terminated UTF-16 strings; `self.hwnd` is the owner window.
-        let choice = unsafe {
-            MessageBoxW(
-                Some(self.hwnd),
-                PCWSTR(msg.as_ptr()),
-                PCWSTR(title.as_ptr()),
-                style,
-            )
-        };
-        if choice != IDYES {
-            return;
-        }
+    }
+
+    pub(super) fn exec_delete_recycle(&mut self, items: Vec<RecycleItem>) {
         self.run_recycle_op("Deleted permanently", move |owner| {
-            core_recycle::delete_permanently(&items, Some(owner), true)
+            core_recycle::delete_permanently(&items, Some(owner), false)
         });
     }
 
     pub(super) fn empty_recycle_bin(&mut self) {
+        self.open_confirm_empty_recycle();
+    }
+
+    pub(super) fn exec_empty_recycle(&mut self) {
         self.run_recycle_op("Recycle Bin emptied", |owner| {
-            core_recycle::empty(Some(owner))
+            core_recycle::empty(Some(owner), false)
         });
     }
 
@@ -240,25 +228,25 @@ impl App {
         });
     }
 
-    /// Opens Windows Network Places in Explorer without leaving the current Luna folder.
-    pub(super) fn open_network_folder(&mut self) {
-        let wide = path::to_wide_z(recycle::NETWORK_SHELL);
-        // SAFETY: `wide` is NUL-terminated; launches `shell:NetworkPlacesFolder` via ShellExecute.
-        let r = unsafe {
-            ShellExecuteW(
-                Some(self.hwnd),
-                w!("open"),
-                PCWSTR(wide.as_ptr()),
-                None,
-                None,
-                SW_SHOWNORMAL,
-            )
-        };
-        if (r.0 as usize) <= 32 {
-            self.flash =
-                Some(CoreError::NetworkUnavailable(recycle::NETWORK_SHELL.into()).to_string());
+    /// Launches a Windows shell location (`shell:…`) in `explorer.exe`.
+    pub(super) fn open_shell_folder(&mut self, target: &str, network: bool) {
+        if let Err(e) = std::process::Command::new("explorer.exe")
+            .arg(target)
+            .spawn()
+        {
+            let msg = if network {
+                CoreError::NetworkUnavailable(format!("{target}: {e}")).to_string()
+            } else {
+                format!("{target}: {e}")
+            };
+            self.flash = Some(msg);
             self.dirty_status = true;
             let _ = self.render();
         }
+    }
+
+    /// Opens Windows Network Places in Explorer without leaving the current Luna folder.
+    pub(super) fn open_network_folder(&mut self) {
+        self.open_shell_folder(recycle::NETWORK_SHELL, true);
     }
 }

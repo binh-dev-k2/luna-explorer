@@ -35,6 +35,9 @@ impl App {
             self.paint_sidebar()?;
             self.render()?;
         }
+        if self.miller_hover(x, y)? {
+            return Ok(());
+        }
         let in_list = x >= 0.0 && matches!(self.hit(x, y), Hit::List);
         let row = if in_list {
             self.item_at(x, y - top)

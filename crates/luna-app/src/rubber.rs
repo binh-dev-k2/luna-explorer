@@ -30,12 +30,44 @@ pub(super) fn items_in(
     grid: GridGeom,
     row_h: f32,
     n: usize,
+    vrows: Option<&[crate::group_view::VRow]>,
     (x0, y0, x1, y1): (f32, f32, f32, f32),
 ) -> Vec<usize> {
-    if n == 0 || y1 < 0.0 {
+    if view == View::Columns || n == 0 || y1 < 0.0 {
         return Vec::new();
     }
     let row = |y: f32, h: f32| (y.max(0.0) / h.max(1.0)) as usize;
+    if let Some(vr) = vrows {
+        if vr.is_empty() {
+            return Vec::new();
+        }
+        let h = if view == View::Grid {
+            grid.tile_h
+        } else {
+            row_h
+        };
+        let (r0, r1) = (row(y0, h), row(y1, h).min(vr.len() - 1));
+        let cols = grid.cols.max(1);
+        let col = |x: f32| (((x - grid.left).max(0.0)) / grid.tile_w.max(1.0)) as usize;
+        let mut out = Vec::new();
+        for vr_item in &vr[r0..=r1] {
+            match vr_item {
+                crate::group_view::VRow::Header { .. } => {}
+                crate::group_view::VRow::Item(i) => out.push(*i),
+                crate::group_view::VRow::GridRow(items) => {
+                    if x1 >= grid.left {
+                        let (c0, c1) = (col(x0), col(x1).min(cols - 1));
+                        for c in c0..=c1 {
+                            if let Some(&idx) = items.get(c) {
+                                out.push(idx);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    }
     match view {
         View::Details => {
             let (a, b) = (row(y0, row_h), row(y1, row_h).min(n - 1));
@@ -54,6 +86,7 @@ pub(super) fn items_in(
                 .filter(|&i| i < n)
                 .collect()
         }
+        View::Columns => Vec::new(),
     }
 }
 
@@ -129,6 +162,7 @@ impl App {
             self.vp.row_h,
             self.model.entries.len(),
         );
+        let special = self.is_home() || self.is_recycle();
         let (rect, wanted) = {
             let Some(r) = &mut self.rubber else {
                 return Ok(());
@@ -136,7 +170,11 @@ impl App {
             r.last_x = x;
             r.last_y = y;
             let rect = (r.x0.min(cx), r.y0.min(cy), r.x0.max(cx), r.y0.max(cy));
-            let hits = items_in(view, grid, row_h, n, rect);
+            let vrows = self
+                .view2
+                .active_groups(view, special)
+                .map(|g| g.rows.as_slice());
+            let hits = items_in(view, grid, row_h, n, vrows, rect);
             let wanted = combine_selection(&r.base, &hits, r.ctrl);
             (rect, wanted)
         };
@@ -258,21 +296,21 @@ mod tests {
 
     #[test]
     fn details_rows_and_grid_tiles_in_a_box() {
-        let g = GridGeom::new(1000.0, 1.0);
+        let g = GridGeom::new(1000.0, 1.0, crate::grid::DEFAULT_THUMB_DIP);
         assert_eq!(
-            items_in(View::Details, g, 32.0, 10, (0.0, 40.0, 500.0, 100.0)),
+            items_in(View::Details, g, 32.0, 10, None, (0.0, 40.0, 500.0, 100.0)),
             vec![1, 2, 3]
         );
         assert_eq!(
-            items_in(View::Details, g, 32.0, 3, (0.0, 0.0, 10.0, 900.0)),
+            items_in(View::Details, g, 32.0, 3, None, (0.0, 0.0, 10.0, 900.0)),
             vec![0, 1, 2],
             "clamped to the item count"
         );
         let (x0, x1) = (g.left + g.tile_w * 0.5, g.left + g.tile_w * 1.5);
-        let hits = items_in(View::Grid, g, 32.0, 20, (x0, 0.0, x1, g.tile_h * 1.2));
+        let hits = items_in(View::Grid, g, 32.0, 20, None, (x0, 0.0, x1, g.tile_h * 1.2));
         assert_eq!(hits, vec![0, 1, g.cols, g.cols + 1]);
         assert!(
-            items_in(View::Grid, g, 32.0, 20, (0.0, 0.0, 2.0, 5.0)).is_empty(),
+            items_in(View::Grid, g, 32.0, 20, None, (0.0, 0.0, 2.0, 5.0)).is_empty(),
             "margin"
         );
     }

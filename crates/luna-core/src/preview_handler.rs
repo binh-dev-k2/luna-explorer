@@ -148,6 +148,8 @@ impl IPreviewHandlerFrame_Impl for Frame_Impl {
 /// A live preview drawn by the handler into a child area of `parent`.
 pub struct Previewer {
     handler: IPreviewHandler,
+    /// Keeps the `IPreviewHandlerFrame` COM object alive while the out-of-proc handler holds it.
+    _site: Option<IUnknown>,
 }
 
 impl Previewer {
@@ -180,10 +182,13 @@ impl Previewer {
                     .map_err(|e| win(&e, path))?;
             }
             let site = handler.cast::<IObjectWithSite>().ok();
+            let mut held_site = None;
             if let Some(s) = &site {
                 let frame = windows_core::ComObject::new(Frame { hwnd: parent });
                 let unk: IUnknown = frame.to_interface();
-                let _ = s.SetSite(&unk);
+                if s.SetSite(&unk).is_ok() {
+                    held_site = Some(unk);
+                }
             }
             if let Err(e) = handler.SetWindow(parent, &raw const rect) {
                 if let Some(s) = &site {
@@ -198,7 +203,10 @@ impl Previewer {
                 }
                 return Err(win(&e, path));
             }
-            Ok(Self { handler })
+            Ok(Self {
+                handler,
+                _site: held_site,
+            })
         }
     }
 

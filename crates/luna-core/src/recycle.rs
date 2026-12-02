@@ -236,6 +236,14 @@ fn new_op(op_flags: FILEOPERATION_FLAGS, owner: Option<HWND>) -> Result<IFileOpe
     Ok(op)
 }
 
+fn cleanup_orphan_info(parsing_name: &str) {
+    if !Path::new(parsing_name).exists() {
+        if let Some(info) = info::bin_info_file(parsing_name) {
+            let _ = std::fs::remove_file(info);
+        }
+    }
+}
+
 /// Restores `items` to their original locations using one `IFileOperation` batch.
 pub fn restore(
     items: &[RecycleItem],
@@ -262,11 +270,7 @@ pub fn restore(
     }
     let outcome = execute(&op)?;
     for it in &valid {
-        if !Path::new(&it.parsing_name).exists() {
-            if let Some(info) = info::bin_info_file(&it.parsing_name) {
-                let _ = std::fs::remove_file(info);
-            }
-        }
+        cleanup_orphan_info(&it.parsing_name);
     }
     notify_recycle_changed();
     Ok(outcome)
@@ -297,7 +301,7 @@ pub fn delete_permanently(
         flags(OpKind::Delete, false)
     };
     let op = new_op(op_flags, owner)?;
-    let mut queued = 0usize;
+    let mut queued = Vec::new();
     let mut slot = [std::ptr::null_mut::<ITEMIDLIST>(); 1];
     let mut fetched = 0u32;
     // SAFETY: Enumerates Recycle Bin children to queue permanent DeleteItem on matching entries.
@@ -314,21 +318,25 @@ pub fn delete_permanently(
             .map_err(|e| win_err(&e, &p))?;
         // SAFETY: `item` is live and belongs to this thread's COM apartment.
         unsafe { op.DeleteItem(&item, None) }.map_err(|e| win_err(&e, &p))?;
-        queued += 1;
+        queued.push(p);
     }
-    if queued == 0 {
+    if queued.is_empty() {
         return Ok(OpOutcome::Done);
     }
     let outcome = execute(&op)?;
+    for p in &queued {
+        cleanup_orphan_info(p);
+    }
     notify_recycle_changed();
     Ok(outcome)
 }
 
-/// Empties the Recycle Bin with Windows' native confirmation dialog.
-pub fn empty(owner: Option<HWND>) -> Result<OpOutcome, CoreError> {
+/// Empties the Recycle Bin, showing the native shell confirmation only when `confirm` is true.
+pub fn empty(owner: Option<HWND>, confirm: bool) -> Result<OpOutcome, CoreError> {
     let _com = ComGuard::new();
-    // SAFETY: Shows the system Empty Recycle Bin confirmation and progress UI on `owner`.
-    match unsafe { SHEmptyRecycleBinW(owner, PCWSTR::null(), 0) } {
+    let flags = if confirm { 0 } else { 0x0000_0001 };
+    // SAFETY: Shows the system Empty Recycle Bin progress UI (and prompt if `confirm`) on `owner`.
+    match unsafe { SHEmptyRecycleBinW(owner, PCWSTR::null(), flags) } {
         Ok(()) => Ok(OpOutcome::Done),
         Err(e) if e.code() == ERROR_CANCELLED || e.code() == E_UNEXPECTED => Ok(OpOutcome::Aborted),
         Err(e) => Err(win_err(&e, "Recycle Bin")),

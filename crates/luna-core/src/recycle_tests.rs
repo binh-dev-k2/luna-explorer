@@ -15,6 +15,31 @@ impl Drop for TestCom {
     }
 }
 
+#[derive(Default)]
+struct BinCleanup(Vec<String>);
+
+impl BinCleanup {
+    fn track(&mut self, parsing_name: String) {
+        self.0.push(parsing_name);
+    }
+}
+
+impl Drop for BinCleanup {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let path = Path::new(p);
+            if path.is_dir() {
+                let _ = fs::remove_dir_all(path);
+            } else if path.exists() {
+                let _ = fs::remove_file(path);
+            }
+            if let Some(info) = super::info::bin_info_file(p) {
+                let _ = fs::remove_file(info);
+            }
+        }
+    }
+}
+
 fn temp_dir() -> tempfile::TempDir {
     let base = Path::new(r"D:\tmp");
     if base.is_dir() {
@@ -29,6 +54,7 @@ fn temp_dir() -> tempfile::TempDir {
 fn recycle_list_restore_and_permanent_delete() {
     // SAFETY: Copy-engine operations require COM STA on the calling thread.
     let _com = TestCom(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok());
+    let mut bin_cleanup = BinCleanup::default();
     let dir = temp_dir();
     let dir_str = dir.path().to_string_lossy().into_owned();
     let name = "a.txt";
@@ -55,6 +81,7 @@ fn recycle_list_restore_and_permanent_delete() {
         .into_iter()
         .find(|it| it.name == name && it.original_dir.eq_ignore_ascii_case(&dir_str))
         .expect("recycled file 'a.txt' should appear with extension preserved");
+    bin_cleanup.track(found.parsing_name.clone());
 
     assert_eq!(found.name, "a.txt");
     assert!(found.original_dir.eq_ignore_ascii_case(&dir_str));
@@ -89,9 +116,24 @@ fn recycle_list_restore_and_permanent_delete() {
         .into_iter()
         .find(|it| it.name == name && it.original_dir.eq_ignore_ascii_case(&dir_str))
         .expect("re-recycled file should appear");
+    bin_cleanup.track(again.parsing_name.clone());
+    let info_path = super::info::bin_info_file(&again.parsing_name)
+        .expect("Recycle Bin $R path should map to $I");
+    assert!(
+        Path::new(&info_path).exists(),
+        "$I metadata file should exist before permanent delete"
+    );
     assert_eq!(
         delete_permanently(std::slice::from_ref(&again), None, false).unwrap(),
         OpOutcome::Done
+    );
+    assert!(
+        !Path::new(&again.parsing_name).exists(),
+        "$R data file must be removed after permanent delete"
+    );
+    assert!(
+        !Path::new(&info_path).exists(),
+        "orphan $I metadata file must be removed after permanent delete"
     );
     assert!(
         !list()
