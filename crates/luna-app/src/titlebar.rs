@@ -3,15 +3,8 @@
 
 use super::*;
 use crate::tabstrip::{caption_hit, hit, layout, CaptionButton};
-use windows::Win32::Foundation::RECT;
-use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
-};
-use windows::Win32::UI::Shell::{
-    SHAppBarMessage, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, IsZoomed, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTCLOSE,
@@ -20,10 +13,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCMOUSEMOVE, WM_NCPAINT, WM_SYSCOMMAND,
 };
 
+#[path = "titlebar_monitor.rs"]
+mod monitor;
+
+use monitor::{clamp_maximized_rect, monitor_work_and_autohide};
+
 /// `WM_NCMOUSELEAVE` (winuser.h), not exported by the `windows` crate.
 const WM_NCMOUSELEAVE: u32 = 0x02A2;
-/// Small top-edge inset (px) so an auto-hide taskbar can still reveal when maximized.
-const AUTOHIDE_INSET_PX: i32 = 2;
 
 /// State owned by `App` for the custom title bar and window caption buttons.
 #[derive(Clone, Copy, Debug)]
@@ -48,23 +44,6 @@ impl Default for TitlebarState {
 pub(super) fn is_maximized(hwnd: HWND) -> bool {
     // SAFETY: Queries whether our own window handle is maximized.
     unsafe { IsZoomed(hwnd) }.as_bool()
-}
-
-/// Adjusts a maximized monitor work rect so it never covers or blocks an auto-hide taskbar.
-pub(crate) fn clamp_maximized_rect(mut work: RECT, monitor: RECT, auto_hide: [bool; 4]) -> RECT {
-    if auto_hide[0] && work.left == monitor.left {
-        work.left += AUTOHIDE_INSET_PX;
-    }
-    if auto_hide[1] && work.top == monitor.top {
-        work.top += AUTOHIDE_INSET_PX;
-    }
-    if auto_hide[2] && work.right == monitor.right {
-        work.right -= AUTOHIDE_INSET_PX;
-    }
-    if auto_hide[3] && work.bottom == monitor.bottom {
-        work.bottom -= AUTOHIDE_INSET_PX;
-    }
-    work
 }
 
 /// Pure hit-test logic within client coordinates `(x, y)` for the top bar and top resize edge.
@@ -110,40 +89,6 @@ pub(crate) fn hit_test_client(
         return Some(HTCLIENT as isize);
     }
     Some(HTCAPTION as isize)
-}
-
-fn has_auto_hide_taskbar(monitor: RECT, edge: u32) -> bool {
-    let mut abd = APPBARDATA {
-        cbSize: size_of::<APPBARDATA>() as u32,
-        hWnd: HWND::default(),
-        uCallbackMessage: 0,
-        uEdge: edge,
-        rc: monitor,
-        lParam: LPARAM(0),
-    };
-    // SAFETY: Query-only `SHAppBarMessage` call with initialized `APPBARDATA`.
-    unsafe { SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &raw mut abd) != 0 }
-}
-
-fn monitor_work_and_autohide(hwnd: HWND) -> Option<(RECT, RECT, [bool; 4])> {
-    // SAFETY: Queries the monitor nearest to our own window.
-    let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
-    let mut mi = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: `mi.cbSize` is initialized and points to our stack struct.
-    if !unsafe { GetMonitorInfoW(hmon, &raw mut mi) }.as_bool() {
-        return None;
-    }
-    let m = mi.rcMonitor;
-    let ah = [
-        has_auto_hide_taskbar(m, ABE_LEFT),
-        has_auto_hide_taskbar(m, ABE_TOP),
-        has_auto_hide_taskbar(m, ABE_RIGHT),
-        has_auto_hide_taskbar(m, ABE_BOTTOM),
-    ];
-    Some((mi.rcWork, m, ah))
 }
 
 /// Resize grip width along the window edges, in DIPs (inside the client area).
