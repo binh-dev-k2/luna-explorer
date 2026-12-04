@@ -46,14 +46,15 @@ pub fn px_rect(left: f32, top: f32, right: f32, bottom: f32) -> D2D_RECT_F {
 #[derive(Clone, Copy)]
 pub struct SavedTransform(Matrix3x2);
 
-/// Saves the current Direct2D transform and translates the horizontal origin by `dx` pixels.
-pub fn push_offset_x(dc: &ID2D1DeviceContext, dx: f32) -> SavedTransform {
+/// Saves current transform and translates by `(dx, dy)` pixels.
+pub fn push_xy(dc: &ID2D1DeviceContext, dx: f32, dy: f32) -> SavedTransform {
     let mut orig = Matrix3x2::default();
     // SAFETY: `dc` is a valid `ID2D1DeviceContext` reference and `&raw mut orig` points to aligned writable stack storage.
     unsafe {
         dc.GetTransform(&raw mut orig);
         let shifted = Matrix3x2 {
             M31: orig.M31 + dx,
+            M32: orig.M32 + dy,
             ..orig
         };
         dc.SetTransform(&shifted);
@@ -61,10 +62,41 @@ pub fn push_offset_x(dc: &ID2D1DeviceContext, dx: f32) -> SavedTransform {
     SavedTransform(orig)
 }
 
+/// Saves the current Direct2D transform and translates the horizontal origin by `dx` pixels.
+pub fn push_offset_x(dc: &ID2D1DeviceContext, dx: f32) -> SavedTransform {
+    push_xy(dc, dx, 0.0)
+}
+
 /// Restores a Direct2D transform previously saved by [`push_offset_x`].
 pub fn restore_transform(dc: &ID2D1DeviceContext, saved: SavedTransform) {
     // SAFETY: `dc` is a valid `ID2D1DeviceContext` reference and `saved.0` is a valid transform returned by `GetTransform`.
     unsafe { dc.SetTransform(&saved.0) };
+}
+
+/// Saves current transform and applies isotropic scale around `(cx, cy)` plus optional offset `(dx, dy)`.
+pub fn push_scale_center(
+    dc: &ID2D1DeviceContext,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    dx: f32,
+    dy: f32,
+) -> SavedTransform {
+    let mut orig = Matrix3x2::default();
+    // SAFETY: `dc` is live and `orig` points to writable stack storage.
+    unsafe {
+        dc.GetTransform(&raw mut orig);
+        let scaled = Matrix3x2 {
+            M11: scale,
+            M12: 0.0,
+            M21: 0.0,
+            M22: scale,
+            M31: orig.M31 + cx * (1.0 - scale) + dx,
+            M32: orig.M32 + cy * (1.0 - scale) + dy,
+        };
+        dc.SetTransform(&scaled);
+    }
+    SavedTransform(orig)
 }
 
 /// Updates `area` of a DirectComposition surface with Direct2D.

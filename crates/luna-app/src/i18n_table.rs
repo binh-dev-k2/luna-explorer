@@ -255,6 +255,23 @@ pub(super) fn exact(s: &str) -> Option<&'static str> {
         "Run this action as administrator?" => "Chạy thao tác này với quyền Quản trị viên?",
         "Windows UAC will ask for your approval." => "Windows UAC sẽ hỏi xác nhận của bạn.",
         "Continue" => "Tiếp tục",
+        "Appearance" => "Giao diện",
+        "Files & View" => "Tệp & Hiển thị",
+        "Search & System" => "Tìm kiếm & Hệ thống",
+        "About & Updates" => "Ứng dụng",
+        "Theme & Language" => "Chủ đề & Ngôn ngữ",
+        "Effects & Motion" => "Hiệu ứng & Chuyển động",
+        "Layout" => "Bố cục",
+        "Visibility" => "Hiển thị mục",
+        "Search & Launcher" => "Tìm kiếm & Mở nhanh",
+        "Windows Integration" => "Tích hợp Windows",
+        "Check GitHub releases for new versions" => "Kiểm tra bản phát hành mới trên GitHub",
+        "Visual effects" => "Hiệu ứng giao diện",
+        "Mica translucency, shadows, borders and row tinting" => {
+            "Nền Mica trong mờ, đổ bóng, viền sắc nét và tô xen kẽ"
+        }
+        "Animations" => "Hiệu ứng chuyển động",
+        "Smooth scrolling and transition motion" => "Cuộn mượt và chuyển động giao diện",
         "Elevated operation completed" => "Đã hoàn tất với quyền Quản trị viên",
         "Elevation cancelled" => "Đã huỷ cấp quyền Quản trị viên",
         _ => return None,

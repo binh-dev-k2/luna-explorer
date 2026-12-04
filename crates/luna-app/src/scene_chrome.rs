@@ -101,6 +101,7 @@ impl Scene {
         items: &[crate::sidebar::Item],
         current: &str,
         hover: Option<crate::sidebar::SideHit>,
+        ind_y: Option<f32>,
     ) -> Result<()> {
         if self.sidebar_w == 0 {
             return Ok(());
@@ -117,6 +118,7 @@ impl Scene {
                 current,
                 hover,
                 self.sidebar_collapsed,
+                ind_y,
             );
             Ok(())
         })?;

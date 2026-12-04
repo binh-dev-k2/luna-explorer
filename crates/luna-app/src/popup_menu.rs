@@ -117,13 +117,13 @@ pub fn paint(p: &mut Painter, items: &[CustomEntry], hot: Option<usize>, w: f32,
         a: 1.0,
         ..pal.overlay_bg
     };
-    p.fill_round(px_rect(0.0, 0.0, w, h), 8.0 * s, bg);
-    p.stroke_round(
-        px_rect(0.5 * s, 0.5 * s, w - 0.5 * s, h - 0.5 * s),
-        8.0 * s,
-        pal.divider,
-        1.0 * s,
-    );
+    let card = px_rect(0.0, 0.0, w, h);
+    let border = if luna_ui::palette::effects() {
+        pal.stroke
+    } else {
+        pal.divider
+    };
+    p.draw_card(card, 8.0 * s, bg, border);
     for (i, (&(top, bottom), entry)) in rows(items, s).iter().zip(items).enumerate() {
         let Some(item) = entry else {
             let mid = ((top + bottom) / 2.0).round();

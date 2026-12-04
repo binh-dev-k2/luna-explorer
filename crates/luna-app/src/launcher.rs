@@ -171,11 +171,17 @@ pub struct View<'a> {
 
 pub fn paint(p: &mut Painter, w: f32, h: f32, v: &View) {
     let (s, pal, fonts) = (p.scale, palette(), p.fonts);
-    p.fill(px_rect(0.0, 0.0, w, h), rgba(0, 0, 0, 0.35));
+    p.fill(px_rect(0.0, 0.0, w, h), rgba(0, 0, 0, 0.42));
     let rows = v.results.len();
     let (x0, y0, x1, y1) = card_rect(w, s, rows);
-    p.fill_round(px_rect(x0, y0, x1, y1), 12.0 * s, pal.overlay_bg);
-    p.stroke_round(px_rect(x0, y0, x1, y1), 12.0 * s, pal.divider, 1.0 * s);
+    let card = px_rect(x0, y0, x1, y1);
+    p.draw_shadow(card, 12.0 * s);
+    let border = if luna_ui::palette::effects() {
+        pal.stroke
+    } else {
+        pal.divider
+    };
+    p.draw_card(card, 12.0 * s, pal.overlay_bg, border);
     let (fx0, fy0, fx1, fy1) = field_rect(w, s, rows);
     crate::paint::field(p, px_rect(fx0, fy0, fx1, fy1), v.field);
     if rows == 0 {

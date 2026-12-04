@@ -66,7 +66,7 @@ pub fn status(p: &mut Painter, width: f32, height: f32, bar: &StatusBar) {
         );
     }
     let (ga, gb) = crate::layout::group_button_x(width, s);
-    let gr = px_rect(ga, 3.0 * s, gb, height - 3.0 * s);
+    let gr = px_rect(ga, 4.0 * s, gb, height - 4.0 * s);
     if bar.group_by != luna_core::group::GroupBy::None {
         p.fill_round(gr, 5.0 * s, pal.selected);
     } else if bar.group_hot {
@@ -89,9 +89,9 @@ pub fn status(p: &mut Painter, width: f32, height: f32, bar: &StatusBar) {
     );
     for (i, v) in crate::layout::VIEWS.iter().enumerate() {
         let (a, b) = crate::layout::view_button_x(i, width, s);
-        let r = px_rect(a, 3.0 * s, b, height - 3.0 * s);
+        let r = px_rect(a, 4.0 * s, b, height - 4.0 * s);
         if *v == view {
-            p.fill_round(r, 5.0 * s, pal.selected);
+            p.draw_card(r, 5.0 * s, pal.card_hover, pal.stroke);
         } else if hot == Some(*v) {
             p.fill_round(r, 5.0 * s, pal.hover);
         }
@@ -198,11 +198,8 @@ pub(super) fn search_box(p: &mut Painter, width: f32, top: f32, bottom: f32, sb:
     let fonts = p.fonts;
     let (x0, x1) = crate::layout::search_box_x(width, s);
     let r = px_rect(x0, top, x1, bottom);
-    p.fill_round(
-        r,
-        6.0 * s,
-        if sb.active { pal.card_hover } else { pal.card },
-    );
+    let bg = if sb.active { pal.card_hover } else { pal.card };
+    p.draw_card(r, 6.0 * s, bg, pal.stroke);
     if sb.active {
         // Accent underline marks keyboard focus (Fluent text box style).
         p.fill_round(
@@ -215,7 +212,11 @@ pub(super) fn search_box(p: &mut Painter, width: f32, top: f32, bottom: f32, sb:
         "\u{E721}",
         &fonts.icons,
         px_rect(x0 + 6.0 * s, top, x0 + 32.0 * s, bottom),
-        pal.text_muted,
+        if sb.active {
+            pal.accent
+        } else {
+            pal.text_muted
+        },
     );
     let tx = x0 + 36.0 * s;
     if sb.query.is_empty() {
@@ -223,7 +224,7 @@ pub(super) fn search_box(p: &mut Painter, width: f32, top: f32, bottom: f32, sb:
             "Search this folder",
             &fonts.body,
             px_rect(tx, top, x1 - 8.0 * s, bottom),
-            pal.text_disabled,
+            pal.text_muted,
         );
     } else {
         p.text_raw(

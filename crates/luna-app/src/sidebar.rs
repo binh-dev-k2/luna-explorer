@@ -286,6 +286,7 @@ pub fn is_current(item: &Item, current: &str) -> bool {
         .is_some_and(|p| norm(p) == norm(current))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn paint(
     p: &mut Painter,
     items: &[Item],
@@ -294,10 +295,13 @@ pub fn paint(
     current: &str,
     hover: Option<SideHit>,
     collapsed: bool,
+    ind_y: Option<f32>,
 ) {
     let s = p.scale;
     let fonts = p.fonts;
-    p.fill(px_rect(0.0, 0.0, w, h), palette().surface);
+    let pal = palette();
+    p.fill(px_rect(0.0, 0.0, w, h), pal.surface);
+    p.fill(px_rect(w - 1.0, 0.0, w, h), pal.divider);
     let list_h = list_height(h, s);
     let hot_item = match hover {
         Some(SideHit::Item(i)) => Some(i),
@@ -313,18 +317,15 @@ pub fn paint(
             continue;
         }
         let side_pad = if collapsed { 6.0 * s } else { 8.0 * s };
-        let band = px_rect(side_pad, it.top + 1.0, w - side_pad, it.bottom - 1.0);
-        if is_current(it, current) {
-            p.fill_round(band, 6.0 * s, palette().selected);
-            let mid = it.top + PLACE_DIP * s / 2.0;
-            p.fill_round(
-                px_rect(side_pad, mid - 8.0 * s, side_pad + 3.0 * s, mid + 8.0 * s),
-                1.5 * s,
-                palette().accent,
-            );
-        } else if hot_item == Some(i) {
-            p.fill_round(band, 6.0 * s, palette().hover);
-        }
+        tag_rows::paint_band(
+            p,
+            it,
+            is_current(it, current),
+            hot_item == Some(i),
+            w,
+            side_pad,
+            ind_y.is_some(),
+        );
         let line_h = PLACE_DIP * s;
         if let ItemKind::Tag(_, rgb) = it.kind {
             tag_rows::paint_item(p, it, rgb, collapsed, line_h, w);
@@ -384,6 +385,10 @@ pub fn paint(
                 palette().text_muted,
             );
         }
+    }
+    if let Some(cy) = ind_y {
+        let side_pad = if collapsed { 6.0 * s } else { 8.0 * s };
+        tag_rows::paint_bar(p, cy, side_pad);
     }
     p.pop_clip();
     tag_rows::paint_toggle(p, w, h, list_h, hover == Some(SideHit::Toggle), collapsed);

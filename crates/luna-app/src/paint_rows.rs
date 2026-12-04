@@ -250,14 +250,11 @@ fn paint_detail_row(
     }
 }
 
-/// Background of row/tile `i`: drop destination, selection or hover.
+/// Background of row/tile `i`: drop destination, selection, hover, zebra stripe or grid card.
 pub fn row_band(p: &Painter, band: RectF, i: usize, st: &RowStyle) {
-    let (pal, s) = (palette(), p.scale);
-    let radius = if st.view == crate::layout::View::Grid {
-        8.0
-    } else {
-        6.0
-    } * s;
+    let (pal, s, fx) = (palette(), p.scale, luna_ui::palette::effects());
+    let grid = st.view == crate::layout::View::Grid;
+    let radius = if grid { 8.0 } else { 5.0 } * s;
     if st.drop == Some(i) {
         p.fill_round(band, radius, pal.selected);
         let w = 1.5 * s;
@@ -272,6 +269,10 @@ pub fn row_band(p: &Painter, band: RectF, i: usize, st: &RowStyle) {
         p.fill_round(band, radius, pal.selected);
     } else if st.hover == Some(i) {
         p.fill_round(band, radius, pal.hover);
+    } else if fx && grid {
+        p.draw_card(band, radius, pal.card, pal.stroke);
+    } else if fx && i % 2 == 1 {
+        p.fill_round(band, radius, pal.row_alt);
     }
 }
 

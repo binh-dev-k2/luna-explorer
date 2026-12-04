@@ -42,6 +42,10 @@ mod menu_input;
 mod miller_ctl;
 #[path = "miller_input.rs"]
 mod miller_input;
+#[path = "motion_ctl.rs"]
+mod motion_ctl;
+#[path = "nav_hold.rs"]
+mod nav_hold;
 #[path = "pointer.rs"]
 mod pointer;
 #[path = "prefs_ctl.rs"]
@@ -178,6 +182,9 @@ pub struct App {
     update_tx: Sender<system_ctl::UpdateMsg>,
     update_rx: Receiver<system_ctl::UpdateMsg>,
     last_tick: Option<Instant>,
+    /// While a folder listing is on its way, the previous frame stays on screen (until data
+    /// arrives or a short timeout), so navigating swaps the data instead of blinking empty.
+    nav_hold: Option<Instant>,
     typed: String,
     typed_at: Instant,
     dirty_list: bool,
@@ -189,6 +196,7 @@ pub struct App {
     dirty_tabs: bool,
     shortcuts_open: bool,
     settings_open: bool,
+    settings_tab: crate::settings_panel::SettingsTab,
     settings_hot: Option<crate::settings_panel::Choice>,
     /// Background pane state in split view.
     split_other: Option<tabs::TabState>,
@@ -234,6 +242,7 @@ pub struct App {
     home_hover: Option<usize>,
     recycle: recycle_ctl::RecycleState,
     view2: view2::View2State,
+    motion: motion_ctl::MotionState,
     ops_tx: Sender<OpResult>,
     ops_rx: Receiver<OpResult>,
     restore: Option<Restore>,

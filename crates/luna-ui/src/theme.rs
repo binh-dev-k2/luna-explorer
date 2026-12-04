@@ -31,6 +31,8 @@ pub struct Fonts {
     pub display: IDWriteTextFormat,
     /// Centered, wrapping labels under grid tiles.
     pub caption: IDWriteTextFormat,
+    /// Leading-aligned subtitle / hint labels (settings descriptions, footers).
+    pub caption_left: IDWriteTextFormat,
 }
 
 impl Fonts {
@@ -86,6 +88,12 @@ impl Fonts {
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?,
             caption: make_caption(dwrite, size * 0.95)?,
+            caption_left: make(
+                dwrite,
+                size * 0.88,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?,
         })
     }
 }

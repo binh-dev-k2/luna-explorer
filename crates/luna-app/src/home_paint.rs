@@ -143,28 +143,22 @@ pub fn paint(
             pal.text,
         );
         if sec.boxed {
-            p.fill_round(px_rect(x0, y0, x1, y1), 10.0 * s, pal.card);
+            p.draw_card(px_rect(x0, y0, x1, y1), 8.0 * s, pal.card, pal.stroke);
         }
     }
     for (i, c) in cards.iter().enumerate() {
         let (x0, y0, x1, y1) = c.rect;
         let tile = matches!(c.kind, CardKind::Place(_));
         let r = px_rect(x0, y0, x1, y1);
+        let hot = hover == Some(i);
         if tile {
-            p.fill_round(
-                r,
-                10.0 * s,
-                if hover == Some(i) {
-                    pal.card_hover
-                } else {
-                    pal.card
-                },
-            );
-        } else if hover == Some(i) {
+            let bg = if hot { pal.card_hover } else { pal.card };
+            p.draw_card(r, 8.0 * s, bg, pal.stroke);
+        } else if hot {
             p.fill_round(
                 px_rect(x0 + 3.0 * s, y0 + 2.0 * s, x1 - 3.0 * s, y1 - 2.0 * s),
-                7.0 * s,
-                pal.card_hover,
+                6.0 * s,
+                pal.hover,
             );
         }
         paint_card(p, icons, c);

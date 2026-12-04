@@ -80,6 +80,137 @@ impl<'a> Painter<'a> {
         unsafe { self.dc.PopAxisAlignedClip() };
     }
 
+    /// Atmospheric three-step Fluent elevation shadow behind overlays/menus when effects are on.
+    pub fn draw_shadow(&self, rect: D2D_RECT_F, radius: f32) {
+        if !crate::palette::effects() {
+            return;
+        }
+        let s = self.scale;
+        let sh = palette().shadow;
+        if sh.a <= 0.0 {
+            return;
+        }
+        for (px, pt, pb, alpha) in [
+            (8.0 * s, 2.0 * s, 14.0 * s, 0.22),
+            (4.0 * s, 1.0 * s, 6.0 * s, 0.42),
+            (1.5 * s, 0.5 * s, 2.5 * s, 0.65),
+        ] {
+            let r = D2D_RECT_F {
+                left: rect.left - px,
+                top: rect.top - pt,
+                right: rect.right + px,
+                bottom: rect.bottom + pb,
+            };
+            self.fill_round(
+                r,
+                radius + px * 0.5,
+                Color {
+                    a: sh.a * alpha,
+                    ..sh
+                },
+            );
+        }
+    }
+
+    /// Fluent 2 rounded surface with hairline inner-inset stroke (`1px` subtle specular border).
+    pub fn draw_card(&self, rect: D2D_RECT_F, radius: f32, bg: Color, border: Color) {
+        self.fill_round(rect, radius, bg);
+        let w = 1.0 * self.scale;
+        let h = w * 0.5;
+        let inset = D2D_RECT_F {
+            left: rect.left + h,
+            top: rect.top + h,
+            right: rect.right - h,
+            bottom: rect.bottom - h,
+        };
+        self.stroke_round(inset, radius, border, w);
+    }
+
+    /// Fluent 2 toggle switch (`40x20 DIP` footprint) anchored by right-edge `rx` and vertical center `cy`.
+    pub fn draw_toggle(&self, rx: f32, cy: f32, on: bool, hot: bool) {
+        self.draw_toggle_t(rx, cy, if on { 1.0 } else { 0.0 }, hot);
+    }
+
+    /// Interpolated Fluent 2 toggle switch (`t` in `0.0..=1.0`, supports spring overshoot on thumb).
+    pub fn draw_toggle_t(&self, rx: f32, cy: f32, t: f32, hot: bool) {
+        let (s, pal) = (self.scale, palette());
+        let (w, h) = (40.0 * s, 20.0 * s);
+        let r = D2D_RECT_F {
+            left: rx - w,
+            top: cy - h * 0.5,
+            right: rx,
+            bottom: cy + h * 0.5,
+        };
+        let radius = h * 0.5;
+        let ct = t.clamp(0.0, 1.0);
+        if ct > 0.01 {
+            let off_fill = if hot { pal.card_hover } else { pal.card };
+            let on_fill = if hot {
+                Color {
+                    a: 0.88,
+                    ..pal.accent
+                }
+            } else {
+                pal.accent
+            };
+            let track = lerp_color(off_fill, on_fill, ct);
+            if ct < 0.99 {
+                let border = if hot {
+                    pal.text_muted
+                } else {
+                    pal.stroke_strong
+                };
+                self.draw_card(r, radius, track, lerp_color(border, pal.transparent, ct));
+            } else {
+                self.fill_round(r, radius, track);
+            }
+        } else {
+            let fill = if hot { pal.card_hover } else { pal.card };
+            let border = if hot {
+                pal.text_muted
+            } else {
+                pal.stroke_strong
+            };
+            self.draw_card(r, radius, fill, border);
+        }
+        let thumb_r = if hot { 6.5 * s } else { 5.5 * s };
+        let tx_off = r.left + 10.0 * s;
+        let tx_on = r.right - 10.0 * s;
+        let tx = tx_off + (tx_on - tx_off) * t.clamp(-0.08, 1.08);
+        let knob = D2D_RECT_F {
+            left: tx - thumb_r,
+            top: cy - thumb_r,
+            right: tx + thumb_r,
+            bottom: cy + thumb_r,
+        };
+        let off_knob = if hot { pal.text } else { pal.text_muted };
+        let on_knob = crate::palette::on_accent(pal.accent);
+        self.fill_round(knob, thumb_r, lerp_color(off_knob, on_knob, ct));
+    }
+
+    /// Clean soft specular pulse emitted at click origin without distracting rings.
+    pub fn draw_ripple(&self, cx: f32, cy: f32, radius: f32, alpha: f32) {
+        if radius <= 0.5 || alpha <= 0.005 {
+            return;
+        }
+        let accent = palette().accent;
+        let rx = radius * 0.75;
+        let rr = D2D_RECT_F {
+            left: cx - rx,
+            top: cy - rx,
+            right: cx + rx,
+            bottom: cy + rx,
+        };
+        self.fill_round(
+            rr,
+            rx,
+            Color {
+                a: (alpha * 0.20).min(0.28),
+                ..accent
+            },
+        );
+    }
+
     /// Outline of a rounded rectangle, `width` pixels wide.
     pub fn stroke_round(&self, rect: D2D_RECT_F, radius: f32, color: Color, width: f32) {
         let rr = D2D1_ROUNDED_RECT {
@@ -144,4 +275,14 @@ pub fn measure(
     // SAFETY: `metrics` is a local out-parameter.
     unsafe { layout.GetMetrics(&raw mut metrics) }?;
     Ok(metrics.widthIncludingTrailingWhitespace)
+}
+
+pub fn lerp_color(a: Color, b: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    Color {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
 }

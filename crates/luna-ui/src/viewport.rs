@@ -1,11 +1,25 @@
 //! Pure scrolling math for a fixed-row-height virtual list. All units are physical pixels.
 
+use std::cell::Cell;
 use std::ops::Range;
 
 /// Exponential smoothing rate (per second) used for animated scrolling.
 const SMOOTHING_PER_SEC: f32 = 20.0;
 /// Distance (px) under which an animation snaps to its target.
 const SNAP_PX: f32 = 0.5;
+
+thread_local! {
+    static SMOOTH_SCROLL: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Whether scrolling animates smoothly on vsync or jumps instantaneously.
+pub fn smooth_scroll() -> bool {
+    SMOOTH_SCROLL.get()
+}
+
+pub fn set_smooth_scroll(on: bool) {
+    SMOOTH_SCROLL.set(on);
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Viewport {
@@ -48,9 +62,12 @@ impl Viewport {
         self.target = self.clamp(self.target);
     }
 
-    /// Queues an animated scroll by `delta` pixels.
+    /// Queues an animated scroll by `delta` pixels (or jumps immediately when disabled).
     pub fn scroll_by(&mut self, delta: f32) {
         self.target = self.clamp(self.target + delta);
+        if !smooth_scroll() {
+            self.offset = self.target;
+        }
     }
 
     /// Jumps immediately (no animation), e.g. while dragging the scrollbar.
@@ -109,6 +126,9 @@ impl Viewport {
             self.target = self.clamp(top);
         } else if bottom > self.target + self.height {
             self.target = self.clamp(bottom - self.height);
+        }
+        if !smooth_scroll() {
+            self.offset = self.target;
         }
     }
 

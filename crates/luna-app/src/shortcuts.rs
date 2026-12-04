@@ -107,9 +107,16 @@ pub fn paint(p: &mut Painter, w: f32, h: f32) {
     let s = p.scale;
     let pal = palette();
     let fonts = p.fonts;
-    p.fill(px_rect(0.0, 0.0, w, h), rgba(0, 0, 0, 0.45));
+    p.fill(px_rect(0.0, 0.0, w, h), rgba(0, 0, 0, 0.50));
     let (x0, y0, x1, y1) = card_rect(w, h, s);
-    p.fill_round(px_rect(x0, y0, x1, y1), 12.0 * s, pal.overlay_bg);
+    let card = px_rect(x0, y0, x1, y1);
+    p.draw_shadow(card, 12.0 * s);
+    let border = if luna_ui::palette::effects() {
+        pal.stroke
+    } else {
+        pal.divider
+    };
+    p.draw_card(card, 12.0 * s, pal.overlay_bg, border);
     let pad = 28.0 * s;
     p.text(
         "Keyboard shortcuts",

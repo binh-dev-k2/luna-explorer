@@ -28,6 +28,41 @@ pub(super) fn default_tags() -> Vec<SidebarTag> {
         .collect()
 }
 
+pub(super) fn paint_band(
+    p: &Painter,
+    it: &Item,
+    current_item: bool,
+    hot: bool,
+    w: f32,
+    side_pad: f32,
+    skip_bar: bool,
+) {
+    let (s, pal) = (p.scale, palette());
+    let band = px_rect(
+        side_pad,
+        it.top + 1.5 * s,
+        w - side_pad,
+        it.bottom - 1.5 * s,
+    );
+    if current_item {
+        p.fill_round(band, 5.0 * s, pal.hover);
+        if !skip_bar {
+            paint_bar(p, it.top + PLACE_DIP * s * 0.5, side_pad);
+        }
+    } else if hot {
+        p.fill_round(band, 5.0 * s, pal.hover);
+    }
+}
+
+pub(super) fn paint_bar(p: &Painter, cy: f32, side_pad: f32) {
+    let s = p.scale;
+    p.fill_round(
+        px_rect(side_pad, cy - 8.0 * s, side_pad + 3.0 * s, cy + 8.0 * s),
+        1.5 * s,
+        palette().accent,
+    );
+}
+
 pub(super) fn glyph(kind: &ItemKind) -> &'static str {
     match kind {
         ItemKind::Section(..) => "",

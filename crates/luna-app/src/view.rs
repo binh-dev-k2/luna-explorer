@@ -44,9 +44,10 @@ pub(super) fn sel_len(sel: &Selection) -> usize {
 }
 
 impl App {
-    /// Re-applies colours after a theme change: title bar, every surface and all rows.
+    /// Re-applies colours after a theme or visual-effects change: title bar, backdrop, surfaces.
     pub(super) fn apply_theme(&mut self) {
         luna_ui::host::set_dark_titlebar(self.hwnd, palette::is_dark());
+        luna_ui::host::set_backdrop_enabled(self.hwnd, palette::effects());
         self.scene.force_thumb_repaint();
         self.dirty_list = true;
         self.dirty_chrome = true;

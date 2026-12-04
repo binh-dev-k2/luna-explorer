@@ -1,17 +1,60 @@
-//! Settings card (gear button / Ctrl+,): segmented choices laid out as pure geometry, so hit
-//! testing and painting share one layout.
+//! Fluent 2 two-pane categorized Settings model, layout geometry, and hit-testing.
 
 use crate::display::Display;
 use crate::i18n::Lang;
 use crate::layout::View;
-use luna_render::{px_rect, rgba};
 use luna_ui::palette::Mode;
-use luna_ui::theme::palette;
-use luna_ui::Painter;
+
+#[path = "settings_paint.rs"]
+mod settings_paint;
+#[path = "settings_specs.rs"]
+mod settings_specs;
+
+pub use settings_paint::{paint_animated, SettingsAnim};
+use settings_specs::specs;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    Appearance,
+    Files,
+    System,
+    App,
+}
+
+pub const TABS: [SettingsTab; 4] = [
+    SettingsTab::Appearance,
+    SettingsTab::Files,
+    SettingsTab::System,
+    SettingsTab::App,
+];
+
+impl SettingsTab {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Files => "Files & View",
+            Self::System => "Search & System",
+            Self::App => "About & Updates",
+        }
+    }
+
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Self::Appearance => "\u{E790}",
+            Self::Files => "\u{E8B7}",
+            Self::System => "\u{E713}",
+            Self::App => "\u{E946}",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
+    Tab(SettingsTab),
     Theme(Mode),
+    VisualEffects(bool),
+    SmoothAnimations(bool),
     View(View),
     Hidden(bool),
     Extensions(bool),
@@ -27,119 +70,63 @@ pub enum Choice {
     Close,
 }
 
-struct Row {
-    label: &'static str,
-    hint: &'static str,
-    options: &'static [(Choice, &'static str)],
+pub type Rect = (f32, f32, f32, f32);
+
+pub enum ControlKind {
+    Toggle { on: bool, choice: Choice },
+    Segmented(&'static [(Choice, &'static str)]),
+    Button { choice: Choice, label: &'static str },
 }
 
-const ROWS: [Row; 11] = [
-    Row {
-        label: "Language",
-        hint: "Menus, labels and messages",
-        options: &[
-            (Choice::Language(Lang::English), "English"),
-            (Choice::Language(Lang::Vietnamese), "Tiếng Việt"),
-        ],
-    },
-    Row {
-        label: "Theme",
-        hint: "System follows the Windows setting",
-        options: &[
-            (Choice::Theme(Mode::System), "System"),
-            (Choice::Theme(Mode::Light), "Light"),
-            (Choice::Theme(Mode::Dark), "Dark"),
-        ],
-    },
-    Row {
-        label: "Default view",
-        hint: "Used for new tabs and windows",
-        options: &[
-            (Choice::View(View::Details), "Details"),
-            (Choice::View(View::Grid), "Grid"),
-            (Choice::View(View::Columns), "Columns"),
-        ],
-    },
-    Row {
-        label: "Hidden files",
-        hint: "Also Ctrl+H",
-        options: &[
-            (Choice::Hidden(false), "Hide"),
-            (Choice::Hidden(true), "Show"),
-        ],
-    },
-    Row {
-        label: "File extensions",
-        hint: "Show .txt, .jpg… after names",
-        options: &[
-            (Choice::Extensions(true), "Show"),
-            (Choice::Extensions(false), "Hide"),
-        ],
-    },
-    Row {
-        label: "Thumbnails",
-        hint: "Photo and video previews in grid view",
-        options: &[
-            (Choice::Thumbnails(true), "On"),
-            (Choice::Thumbnails(false), "Off"),
-        ],
-    },
-    Row {
-        label: "Default file manager",
-        hint: "Open folders and Win+E in Luna",
-        options: &[
-            (Choice::DefaultFm(false), "Off"),
-            (Choice::DefaultFm(true), "On"),
-            (Choice::RestoreExplorer, "Restore"),
-        ],
-    },
-    Row {
-        label: "Search index",
-        hint: "NTFS index (hides folders you cannot open)",
-        options: &[
-            (Choice::SearchIndex(false), "Off"),
-            (Choice::SearchIndex(true), "On"),
-        ],
-    },
-    Row {
-        label: "Start with Windows",
-        hint: "Keep Win+Alt+E launcher hotkey active",
-        options: &[
-            (Choice::Autostart(false), "Off"),
-            (Choice::Autostart(true), "On"),
-        ],
-    },
-    Row {
-        label: "Installation",
-        hint: "Start menu, uninstall from Windows Settings",
-        options: &[(Choice::Install, "Install"), (Choice::Updates, "Updates")],
-    },
-    Row {
-        label: "Columns",
-        hint: "Right-click the column header to pick columns",
-        options: &[(Choice::ResetColumns, "Reset")],
-    },
-];
+pub struct RowView {
+    pub label: &'static str,
+    pub hint: &'static str,
+    pub rect: Rect,
+    pub control: ControlKind,
+}
 
-/// `(left, top, right, bottom)` in pixels.
-type Rect = (f32, f32, f32, f32);
+pub struct CardView {
+    pub title: &'static str,
+    pub title_rect: Rect,
+    pub rect: Rect,
+    pub rows: Vec<RowView>,
+}
 
-const CARD_W_DIP: f32 = 600.0;
-const CARD_H_DIP: f32 = 668.0;
-const ROW_H_DIP: f32 = 50.0;
-const CHIP_W_DIP: f32 = 78.0;
+pub struct HitTarget {
+    pub choice: Choice,
+    pub rect: Rect,
+}
 
-pub fn card_rect(w: f32, h: f32, s: f32) -> (f32, f32, f32, f32) {
-    let cw = (w - 48.0 * s).min(CARD_W_DIP * s);
-    let ch = (h - 48.0 * s).min(CARD_H_DIP * s);
-    let (x, y) = ((w - cw) / 2.0, (h - ch) / 2.0);
+pub struct PanelLayout {
+    pub card: Rect,
+    pub rail_x1: f32,
+    pub nav: Vec<(SettingsTab, Rect)>,
+    pub close: Rect,
+    pub header: Rect,
+    pub cards: Vec<CardView>,
+    pub hits: Vec<HitTarget>,
+}
+
+pub(super) const CARD_W_DIP: f32 = 800.0;
+pub(super) const CARD_H_DIP: f32 = 540.0;
+pub(super) const RAIL_W_DIP: f32 = 204.0;
+const NAV_H_DIP: f32 = 38.0;
+const ROW_H_DIP: f32 = 54.0;
+const SEG_W_DIP: f32 = 72.0;
+const BTN_W_DIP: f32 = 88.0;
+
+pub fn card_rect(w: f32, h: f32, s: f32) -> Rect {
+    let cw = (w - 40.0 * s).min(CARD_W_DIP * s);
+    let ch = (h - 32.0 * s).min(CARD_H_DIP * s);
+    let (x, y) = ((w - cw) * 0.5, (h - ch) * 0.5);
     (x, y, x + cw, y + ch)
 }
 
-/// Whether `c` is the current value.
-fn selected(c: Choice, d: &Display) -> bool {
+pub fn selected(c: Choice, d: &Display) -> bool {
     match c {
         Choice::Theme(m) => d.theme == m,
+        Choice::VisualEffects(b) => d.visual_effects == b,
+        Choice::SmoothAnimations(b) => d.smooth_animations == b,
         Choice::View(v) => d.view == v,
         Choice::Hidden(b) => d.hidden == b,
         Choice::Extensions(b) => d.extensions == b,
@@ -148,111 +135,122 @@ fn selected(c: Choice, d: &Display) -> bool {
         Choice::SearchIndex(b) => d.search_index == b,
         Choice::Autostart(b) => d.autostart == b,
         Choice::DefaultFm(b) => d.default_fm == b,
-        Choice::RestoreExplorer => false,
         Choice::Install => d.installed,
-        Choice::Updates => false,
-        Choice::ResetColumns | Choice::Close => false,
+        _ => false,
     }
 }
 
-/// Every clickable chip: `(choice, label, rect)`.
-fn chips(w: f32, h: f32, s: f32) -> Vec<(Choice, &'static str, Rect)> {
-    let (x0, y0, x1, _) = card_rect(w, h, s);
-    let pad = 28.0 * s;
-    let mut out = vec![(
-        Choice::Close,
-        "\u{E711}",
-        (x1 - 48.0 * s, y0 + 14.0 * s, x1 - 14.0 * s, y0 + 48.0 * s),
-    )];
-    for (r, row) in ROWS.iter().enumerate() {
-        let top = y0 + 72.0 * s + r as f32 * ROW_H_DIP * s;
-        let (cy0, cy1) = (top + 9.0 * s, top + 41.0 * s);
-        let n = row.options.len() as f32;
-        let mut x = x1 - pad - n * CHIP_W_DIP * s;
-        for &(choice, label) in row.options {
-            out.push((choice, label, (x, cy0, x + CHIP_W_DIP * s - 4.0 * s, cy1)));
-            x += CHIP_W_DIP * s;
+pub fn build_layout(w: f32, h: f32, s: f32, tab: SettingsTab, d: &Display) -> PanelLayout {
+    let card @ (x0, y0, x1, _) = card_rect(w, h, s);
+    let rail_x1 = x0 + RAIL_W_DIP * s;
+    let close = (x1 - 44.0 * s, y0 + 12.0 * s, x1 - 12.0 * s, y0 + 44.0 * s);
+    let mut hits = vec![HitTarget {
+        choice: Choice::Close,
+        rect: close,
+    }];
+
+    let mut nav = Vec::with_capacity(TABS.len());
+    for (i, &t) in TABS.iter().enumerate() {
+        let ny = y0 + 74.0 * s + i as f32 * (NAV_H_DIP + 4.0) * s;
+        let nr = (x0 + 10.0 * s, ny, rail_x1 - 10.0 * s, ny + NAV_H_DIP * s);
+        nav.push((t, nr));
+        hits.push(HitTarget {
+            choice: Choice::Tab(t),
+            rect: nr,
+        });
+    }
+
+    let cx0 = rail_x1 + 24.0 * s;
+    let cx1 = x1 - 24.0 * s;
+    let header = (cx0, y0 + 18.0 * s, close.0 - 8.0 * s, y0 + 52.0 * s);
+    let mut y = y0 + 62.0 * s;
+    let mut cards = Vec::new();
+    for spec in specs(tab, d) {
+        let title_rect = (cx0 + 2.0 * s, y, cx1, y + 24.0 * s);
+        y += 28.0 * s;
+        let box_top = y;
+        let mut rows = Vec::with_capacity(spec.rows.len());
+        for row in spec.rows {
+            let rr = (cx0, y, cx1, y + ROW_H_DIP * s);
+            let rx = cx1 - 16.0 * s;
+            match row.control {
+                ControlKind::Toggle { choice, .. } => {
+                    hits.push(HitTarget {
+                        choice,
+                        rect: (
+                            rx - 90.0 * s,
+                            y + 10.0 * s,
+                            rx,
+                            y + ROW_H_DIP * s - 10.0 * s,
+                        ),
+                    });
+                }
+                ControlKind::Segmented(opts) => {
+                    let sw = SEG_W_DIP * s;
+                    let mut sx = rx - opts.len() as f32 * sw;
+                    for &(choice, _) in opts {
+                        let sr = (sx, y + 9.0 * s, sx + sw, y + ROW_H_DIP * s - 9.0 * s);
+                        hits.push(HitTarget { choice, rect: sr });
+                        sx += sw;
+                    }
+                }
+                ControlKind::Button { choice, .. } => {
+                    let br = (
+                        rx - BTN_W_DIP * s,
+                        y + 12.0 * s,
+                        rx,
+                        y + ROW_H_DIP * s - 12.0 * s,
+                    );
+                    hits.push(HitTarget { choice, rect: br });
+                }
+            }
+            rows.push(RowView {
+                label: row.label,
+                hint: row.hint,
+                rect: rr,
+                control: row.control,
+            });
+            y += ROW_H_DIP * s;
         }
-        let _ = x0;
+        cards.push(CardView {
+            title: spec.title,
+            title_rect,
+            rect: (cx0, box_top, cx1, y),
+            rows,
+        });
+        y += 14.0 * s;
     }
-    out
+
+    PanelLayout {
+        card,
+        rail_x1,
+        nav,
+        close,
+        header,
+        cards,
+        hits,
+    }
 }
 
-/// Chip under the pointer; `Some(Close)` also for clicks outside the card.
-pub fn hit(w: f32, h: f32, s: f32, x: f32, y: f32) -> Option<Choice> {
-    let (x0, y0, x1, y1) = card_rect(w, h, s);
+pub fn hit(
+    w: f32,
+    h: f32,
+    s: f32,
+    tab: SettingsTab,
+    d: &Display,
+    x: f32,
+    y: f32,
+) -> Option<Choice> {
+    let layout = build_layout(w, h, s, tab, d);
+    let (x0, y0, x1, y1) = layout.card;
     if x < x0 || x >= x1 || y < y0 || y >= y1 {
         return Some(Choice::Close);
     }
-    chips(w, h, s)
+    layout
+        .hits
         .into_iter()
-        .find(|(_, _, (a, b, c, d))| x >= *a && x < *c && y >= *b && y < *d)
-        .map(|(choice, _, _)| choice)
-}
-
-pub fn paint(p: &mut Painter, w: f32, h: f32, d: &Display, hot: Option<Choice>) {
-    let (s, pal, fonts) = (p.scale, palette(), p.fonts);
-    p.fill(px_rect(0.0, 0.0, w, h), rgba(0, 0, 0, 0.45));
-    let (x0, y0, x1, y1) = card_rect(w, h, s);
-    p.fill_round(px_rect(x0, y0, x1, y1), 12.0 * s, pal.overlay_bg);
-    let pad = 28.0 * s;
-    p.text(
-        "Settings",
-        &fonts.display,
-        px_rect(x0 + pad, y0 + 18.0 * s, x1 - pad, y0 + 64.0 * s),
-        pal.text,
-    );
-    for (r, row) in ROWS.iter().enumerate() {
-        let top = y0 + 72.0 * s + r as f32 * ROW_H_DIP * s;
-        if r > 0 {
-            p.fill(px_rect(x0 + pad, top, x1 - pad, top + 1.0), pal.divider);
-        }
-        // Text stops before the widest row of chips.
-        let text_right = x1 - pad - 3.0 * CHIP_W_DIP * s - 8.0 * s;
-        p.text(
-            row.label,
-            &fonts.body,
-            px_rect(x0 + pad, top + 4.0 * s, text_right, top + 25.0 * s),
-            pal.text,
-        );
-        p.text(
-            row.hint,
-            &fonts.body,
-            px_rect(x0 + pad, top + 24.0 * s, text_right, top + 46.0 * s),
-            pal.text_muted,
-        );
-    }
-    for (choice, label, (a, b, c, e)) in chips(w, h, s) {
-        let r = px_rect(a, b, c, e);
-        let on = selected(choice, d);
-        if choice == Choice::Close {
-            if hot == Some(choice) {
-                p.fill_round(r, 6.0 * s, pal.hover);
-            }
-            p.text(label, &fonts.icons, r, pal.text_muted);
-            continue;
-        }
-        let bg = if on {
-            pal.accent
-        } else if hot == Some(choice) {
-            pal.card_hover
-        } else {
-            pal.hover
-        };
-        p.fill_round(r, 6.0 * s, bg);
-        let color = if on {
-            rgba(255, 255, 255, 1.0)
-        } else {
-            pal.text
-        };
-        p.text(label, &fonts.header_center, r, color);
-    }
-    p.text(
-        "Saved automatically",
-        &fonts.caption,
-        px_rect(x0 + pad, y1 - 34.0 * s, x1 - pad, y1 - 10.0 * s),
-        pal.text_muted,
-    );
+        .find(|t| x >= t.rect.0 && x < t.rect.2 && y >= t.rect.1 && y < t.rect.3)
+        .map(|t| t.choice)
 }
 
 #[cfg(test)]
@@ -260,26 +258,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chips_hit_and_outside_closes() {
-        let (w, h) = (1200.0, 800.0);
-        assert_eq!(hit(w, h, 1.0, 5.0, 5.0), Some(Choice::Close));
-        for (choice, _, (a, b, c, d)) in chips(w, h, 1.0) {
-            assert_eq!(hit(w, h, 1.0, (a + c) / 2.0, (b + d) / 2.0), Some(choice));
-        }
-        let (x0, y0, _, _) = card_rect(w, h, 1.0);
-        assert_eq!(hit(w, h, 1.0, x0 + 40.0, y0 + 100.0), None, "row label");
-        let last = chips(w, h, 1.0).last().unwrap().2;
-        assert!(
-            last.3 < card_rect(w, h, 1.0).3 - 30.0,
-            "fits above the footer"
+    fn tabs_and_controls_hit_without_overflow() {
+        let d = Display::default();
+        let (w, h) = (1280.0, 820.0);
+        assert_eq!(
+            hit(w, h, 1.0, SettingsTab::Appearance, &d, 5.0, 5.0),
+            Some(Choice::Close)
         );
+        for tab in TABS {
+            let l = build_layout(w, h, 1.0, tab, &d);
+            for t in &l.hits {
+                let mx = (t.rect.0 + t.rect.2) * 0.5;
+                let my = (t.rect.1 + t.rect.3) * 0.5;
+                assert_eq!(hit(w, h, 1.0, tab, &d, mx, my), Some(t.choice));
+                assert!(
+                    t.rect.3 <= l.card.3 - 10.0,
+                    "control fits inside card for {tab:?}"
+                );
+            }
+        }
     }
 
     #[test]
     fn selection_reflects_display() {
         let d = Display::default();
         assert!(selected(Choice::Theme(Mode::System), &d));
-        assert!(selected(Choice::Hidden(false), &d));
-        assert!(!selected(Choice::Extensions(false), &d));
+        assert!(selected(Choice::VisualEffects(true), &d));
+        assert!(selected(Choice::SmoothAnimations(true), &d));
     }
 }

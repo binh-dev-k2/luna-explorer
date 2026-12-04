@@ -14,6 +14,8 @@ pub struct Display {
     pub extensions: bool,
     pub thumbnails: bool,
     pub theme: Mode,
+    pub visual_effects: bool,
+    pub smooth_animations: bool,
     pub view: View,
     pub lang: Lang,
     pub sidebar_collapsed: bool,
@@ -33,6 +35,8 @@ impl Default for Display {
             extensions: true,
             thumbnails: true,
             theme: Mode::System,
+            visual_effects: true,
+            smooth_animations: true,
             view: View::Details,
             lang: Lang::English,
             sidebar_collapsed: false,
@@ -74,6 +78,8 @@ impl Display {
                 Some("dark") => Mode::Dark,
                 _ => Mode::System,
             },
+            visual_effects: flag(s, "visual_effects", d.visual_effects),
+            smooth_animations: flag(s, "smooth_animations", d.smooth_animations),
             view: match s.get("view") {
                 Some("grid") => View::Grid,
                 Some("columns") => View::Columns,
@@ -113,6 +119,8 @@ impl Display {
         );
         s.set("thumb_size", &self.thumb_size.to_string());
         s.set("search_index", bit(self.search_index));
+        s.set("visual_effects", bit(self.visual_effects));
+        s.set("smooth_animations", bit(self.smooth_animations));
         let theme = match self.theme {
             Mode::System => "system",
             Mode::Light => "light",
@@ -167,6 +175,8 @@ mod tests {
             extensions: false,
             thumbnails: false,
             theme: Mode::Dark,
+            visual_effects: false,
+            smooth_animations: false,
             view: View::Columns,
             lang: Lang::Vietnamese,
             sidebar_collapsed: true,

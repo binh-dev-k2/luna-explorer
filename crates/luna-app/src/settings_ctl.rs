@@ -14,9 +14,22 @@ impl App {
     }
 
     pub(super) fn toggle_settings(&mut self) {
-        self.settings_open = !self.settings_open;
+        let anim_on = luna_ui::motion::enabled();
+        if !self.settings_open {
+            self.settings_open = true;
+            self.motion.settings_closing = false;
+            self.motion.settings_t = if anim_on { 0.05 } else { 1.0 };
+            self.sync_settings_springs(true);
+        } else if anim_on && !self.motion.settings_closing {
+            self.motion.settings_closing = true;
+        } else {
+            self.settings_open = false;
+            self.motion.settings_closing = false;
+            self.motion.settings_t = 0.0;
+        }
         self.shortcuts_open = false;
         self.settings_hot = None;
+        self.last_tick = None;
         self.dirty_chrome = true;
     }
 
@@ -36,9 +49,34 @@ impl App {
 
     pub(super) fn settings_click(&mut self, x: f32, y: f32) -> Result<()> {
         let (w, h, s) = self.overlay_size();
-        match settings_panel::hit(w, h, s, x, y) {
+        let d = display::opts();
+        match settings_panel::hit(w, h, s, self.settings_tab, &d, x, y) {
             Some(Choice::Close) => self.toggle_settings(),
-            Some(choice) => self.apply_choice(choice)?,
+            Some(Choice::Tab(t)) => {
+                if t != self.settings_tab {
+                    let old_i = crate::settings_panel::TABS
+                        .iter()
+                        .position(|&x| x == self.settings_tab)
+                        .unwrap_or(0);
+                    let new_i = crate::settings_panel::TABS
+                        .iter()
+                        .position(|&x| x == t)
+                        .unwrap_or(0);
+                    let dir = if new_i > old_i { 1.0 } else { -1.0 };
+                    self.settings_tab = t;
+                    self.settings_hot = None;
+                    if luna_ui::motion::enabled() {
+                        self.motion.settings_tab_slide = dir * 24.0 * s;
+                        let cy = self.settings_tab_center_y(t);
+                        self.motion.settings_nav_y.set_target(cy);
+                        self.last_tick = None;
+                    }
+                    self.dirty_chrome = true;
+                }
+            }
+            Some(choice) => {
+                return self.apply_choice(choice);
+            }
             None => return Ok(()),
         }
         self.render()
@@ -48,7 +86,8 @@ impl App {
         let (w, h, s) = self.overlay_size();
         let (cx0, cy0, cx1, cy1) = settings_panel::card_rect(w, h, s);
         let inside = x >= cx0 && x < cx1 && y >= cy0 && y < cy1;
-        let hot = settings_panel::hit(w, h, s, x, y).filter(|_| inside);
+        let d = display::opts();
+        let hot = settings_panel::hit(w, h, s, self.settings_tab, &d, x, y).filter(|_| inside);
         if hot != self.settings_hot {
             self.settings_hot = hot;
             self.dirty_chrome = true;
@@ -71,6 +110,8 @@ impl App {
         let mut d = old;
         match choice {
             Choice::Theme(m) => d.theme = m,
+            Choice::VisualEffects(b) => d.visual_effects = b,
+            Choice::SmoothAnimations(b) => d.smooth_animations = b,
             Choice::View(v) => d.view = v,
             Choice::Hidden(b) => d.hidden = b,
             Choice::Extensions(b) => d.extensions = b,
@@ -101,7 +142,7 @@ impl App {
                 return self.render();
             }
             Choice::ResetColumns => return self.reset_columns(),
-            Choice::Close => return Ok(()),
+            Choice::Tab(_) | Choice::Close => return Ok(()),
         }
         if d == old {
             return Ok(());
@@ -110,10 +151,19 @@ impl App {
         if let Err(e) = self.prefs.update(|s| d.store(s)) {
             self.flash = Some(format!("Couldn't save settings: {}", e.message()));
         }
-        if d.theme != old.theme {
+        if d.theme != old.theme || d.visual_effects != old.visual_effects {
             palette::set_mode(d.theme);
+            palette::set_effects(d.visual_effects);
             self.apply_theme();
         }
+        if d.smooth_animations != old.smooth_animations {
+            luna_ui::viewport::set_smooth_scroll(d.smooth_animations);
+            luna_ui::motion::set_enabled(d.smooth_animations);
+            if !d.smooth_animations {
+                self.vp.jump_to(self.vp.target);
+            }
+        }
+        self.sync_settings_springs(false);
         if d.lang != old.lang {
             crate::i18n::set_lang(d.lang);
             self.rebuild_sidebar();
@@ -159,9 +209,10 @@ impl App {
             return Ok(());
         }
         if self.settings_open {
-            let (d, hot) = (display::opts(), self.settings_hot);
-            let paint = move |p: &mut luna_ui::Painter, w: f32, h: f32| {
-                settings_panel::paint(p, w, h, &d, hot);
+            let (d, tab, hot) = (display::opts(), self.settings_tab, self.settings_hot);
+            let anim = self.settings_anim_snapshot();
+            let paint = |p: &mut luna_ui::Painter, w: f32, h: f32| {
+                settings_panel::paint_animated(p, w, h, tab, &d, hot, &anim);
             };
             return self
                 .scene
@@ -181,5 +232,8 @@ impl App {
 pub(super) fn apply_loaded(d: Display) {
     display::set(d);
     palette::set_mode(d.theme);
+    palette::set_effects(d.visual_effects);
+    luna_ui::viewport::set_smooth_scroll(d.smooth_animations);
+    luna_ui::motion::set_enabled(d.smooth_animations);
     crate::i18n::set_lang(d.lang);
 }

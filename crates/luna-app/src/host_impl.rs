@@ -2,18 +2,26 @@
 
 use super::*;
 
+/// Longer gaps between frames mean the animation was idle, not that a frame took that long.
+const MAX_FRAME_GAP_S: f32 = 0.1;
+
 impl HostApp for App {
     fn wants_frames(&self) -> bool {
-        self.vp.is_animating()
+        self.vp.is_animating() || self.motion_active()
     }
 
     fn tick(&mut self) -> Result<()> {
         let now = Instant::now();
+        // The first frame after idle has no real previous frame: a stale `last_tick` would make
+        // one huge step and fling springs past their target.
         let dt = self
             .last_tick
-            .map_or(1.0 / 120.0, |t| (now - t).as_secs_f32());
+            .map(|t| (now - t).as_secs_f32())
+            .filter(|&d| d <= MAX_FRAME_GAP_S)
+            .unwrap_or(1.0 / 120.0);
         self.last_tick = Some(now);
         self.vp.step(dt);
+        self.step_motion(dt)?;
         self.render()
     }
 
@@ -176,8 +184,9 @@ impl HostApp for App {
             }
             thumb_ctl::WM_THUMBS => self.on_thumbs()?,
             WM_MOUSELEAVE => self.on_mouse_move(-1.0, -1.0)?,
-            WM_LBUTTONDOWN => self.on_left_down(x, y, false, wparam.0)?,
-            WM_LBUTTONDBLCLK => self.on_left_down(x, y, true, wparam.0)?,
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                self.on_left_down(x, y, msg == WM_LBUTTONDBLCLK, wparam.0)?;
+            }
             WM_PREVIEW => {
                 self.on_preview_loaded();
                 self.render()?;
@@ -195,6 +204,7 @@ impl HostApp for App {
             dnd_ctl::WM_DROPPED => self.on_dropped(true)?,
             dnd_ctl::WM_PINDROP => self.on_pin_drop()?,
             WM_TIMER if wparam.0 == dnd_ctl::DROP_REFRESH_TIMER => self.on_dropped(false)?,
+            WM_TIMER if wparam.0 == nav_hold::NAV_HOLD_TIMER => self.on_nav_hold_timer()?,
             WM_TIMER if wparam.0 == rubber::RUBBER_SCROLL_TIMER => self.on_rubber_timer()?,
             WM_TIMER if wparam.0 == quicklook_ctl::QUICKLOOK_TIMER => self.on_quicklook_timer(),
             WM_CAPTURECHANGED | WM_CANCELMODE => {

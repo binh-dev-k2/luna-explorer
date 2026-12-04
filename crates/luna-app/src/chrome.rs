@@ -5,6 +5,9 @@ use super::*;
 
 impl App {
     pub(super) fn render(&mut self) -> Result<()> {
+        if self.holding_frame() {
+            return Ok(());
+        }
         self.sync_watchers();
         if self.dirty_list {
             self.vp.row_h = self.row_height();

@@ -48,6 +48,7 @@ impl App {
             update_tx,
             update_rx,
             last_tick: None,
+            nav_hold: None,
             typed: String::new(),
             typed_at: Instant::now(),
             dirty_list: true,
@@ -59,6 +60,7 @@ impl App {
             dirty_tabs: false,
             shortcuts_open: false,
             settings_open: false,
+            settings_tab: crate::settings_panel::SettingsTab::default(),
             settings_hot: None,
             split_other: None,
             header_focus: true,
@@ -95,6 +97,7 @@ impl App {
             home_hover: None,
             recycle: recycle_ctl::RecycleState::new(),
             view2: view2::View2State::new(),
+            motion: motion_ctl::MotionState::default(),
             ops_tx,
             ops_rx,
             restore: None,
@@ -147,6 +150,7 @@ impl App {
             self.view2.miller.clear();
             self.open_tag_view(&tag_id);
         } else {
+            self.hold_frame_for_listing();
             self.model.open(target, move || {
                 // SAFETY: Posting to our window from a worker; a destroyed window just drops it.
                 let _ = unsafe {

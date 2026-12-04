@@ -3,6 +3,7 @@
 
 pub mod host;
 pub mod metrics;
+pub mod motion;
 pub mod painter;
 pub mod palette;
 pub mod theme;

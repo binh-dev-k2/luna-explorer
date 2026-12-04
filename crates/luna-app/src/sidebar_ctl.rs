@@ -5,12 +5,19 @@ use super::*;
 impl App {
     pub(super) fn paint_sidebar(&mut self) -> Result<()> {
         let cur = self.model.path.clone();
+        self.sync_sidebar_spring();
+        let ind_y = self
+            .motion
+            .sidebar_y
+            .initialized
+            .then_some(self.motion.sidebar_y.value);
         self.scene.paint_sidebar(
             &self.gpu,
             &self.fonts,
             &self.side_items,
             &cur,
             self.side_hover,
+            ind_y,
         )
     }
 

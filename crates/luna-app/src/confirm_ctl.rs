@@ -135,9 +135,14 @@ fn hit_btn(l: &ConfirmLayout, x: f32, y: f32) -> Option<ConfirmBtn> {
 
 fn draw_dialog(p: &mut Painter, dlg: &ConfirmDialog, l: &ConfirmLayout, w: f32, h: f32, s: f32) {
     let pal = palette();
-    p.fill(px_rect(0.0, 0.0, w, h), rgba(0, 0, 0, 0.45));
-    p.fill_round(l.card, 12.0 * s, pal.overlay_bg);
-    p.stroke_round(l.card, 12.0 * s, pal.divider, 1.0 * s);
+    p.fill(px_rect(0.0, 0.0, w, h), rgba(0, 0, 0, 0.50));
+    p.draw_shadow(l.card, 12.0 * s);
+    let border = if luna_ui::palette::effects() {
+        pal.stroke
+    } else {
+        pal.divider
+    };
+    p.draw_card(l.card, 12.0 * s, pal.overlay_bg, border);
 
     let is_elevate = matches!(dlg.action, ConfirmAction::Elevate(_));
     let tint = if is_elevate { pal.accent } else { pal.danger };
@@ -170,11 +175,16 @@ fn draw_dialog(p: &mut Painter, dlg: &ConfirmDialog, l: &ConfirmLayout, w: f32, 
     if dlg.focus == ConfirmBtn::Confirm {
         p.stroke_round(l.confirm_btn, 6.0 * s, pal.text, 1.5 * s);
     }
+    let confirm_fg = if is_elevate {
+        luna_ui::palette::on_accent(pal.accent)
+    } else {
+        rgba(255, 255, 255, 0.98)
+    };
     p.text(
         dlg.confirm_label,
         &p.fonts.header_center,
         l.confirm_btn,
-        rgba(255, 255, 255, 0.98),
+        confirm_fg,
     );
 
     let cancel_bg = if dlg.hot == Some(ConfirmBtn::Cancel) {
@@ -363,30 +373,5 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn confirm_card_layout_and_hits() {
-        let l = layout(1000.0, 700.0, 1.0);
-        assert!(in_rect(l.card, 500.0, 350.0));
-        assert!(l.confirm_btn.right < l.cancel_btn.left);
-        assert_eq!(
-            hit_btn(
-                &l,
-                (l.confirm_btn.left + l.confirm_btn.right) * 0.5,
-                (l.confirm_btn.top + l.confirm_btn.bottom) * 0.5
-            ),
-            Some(ConfirmBtn::Confirm)
-        );
-        assert_eq!(
-            hit_btn(
-                &l,
-                (l.cancel_btn.left + l.cancel_btn.right) * 0.5,
-                (l.cancel_btn.top + l.cancel_btn.bottom) * 0.5
-            ),
-            Some(ConfirmBtn::Cancel)
-        );
-        assert_eq!(hit_btn(&l, l.card.left + 10.0, l.card.top + 10.0), None);
-    }
-}
+#[path = "confirm_tests.rs"]
+mod tests;

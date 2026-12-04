@@ -22,12 +22,12 @@ pub struct Hot {
 }
 
 fn hot_fill(p: &Painter, r: luna_render::RectF, pressed: bool) {
-    let color = if pressed {
-        palette().selected
-    } else {
-        palette().hover
-    };
-    p.fill_round(r, 6.0 * p.scale, color);
+    let pal = palette();
+    p.fill_round(
+        r,
+        6.0 * p.scale,
+        if pressed { pal.card_hover } else { pal.hover },
+    );
 }
 
 pub struct ToolbarState<'a> {
@@ -51,7 +51,7 @@ pub struct SearchBox<'a> {
 
 pub fn toolbar(p: &mut Painter, width: f32, height: f32, st: &ToolbarState) {
     let s = p.scale;
-    p.fill(px_rect(0.0, 0.0, width, height), palette().surface);
+    p.fill(px_rect(0.0, 0.0, width, height), palette().base);
     p.fill(px_rect(0.0, height - 1.0, width, height), palette().divider);
     let fonts = p.fonts;
     let (top, bottom) = (7.0 * s, height - 7.0 * s);
@@ -99,11 +99,8 @@ pub fn toolbar(p: &mut Painter, width: f32, height: f32, st: &ToolbarState) {
         return;
     }
     if bar_right > bar_left {
-        p.fill_round(
-            px_rect(bar_left, top, bar_right, bottom),
-            6.0 * s,
-            palette().card,
-        );
+        let r = px_rect(bar_left, top, bar_right, bottom);
+        p.draw_card(r, 6.0 * s, palette().card, palette().stroke);
     }
     if st.truncated {
         if let Some(c) = st.crumbs.first() {
