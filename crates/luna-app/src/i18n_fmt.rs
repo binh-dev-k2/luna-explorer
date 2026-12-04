@@ -183,6 +183,19 @@ pub fn confirm_delete_permanent(names: &[String]) -> String {
     }
 }
 
+pub fn confirm_recycle(names: &[String]) -> String {
+    match names {
+        [one] => pick(
+            format!("Move \u{201C}{one}\u{201D} to the Recycle Bin?"),
+            format!("Chuyển \u{201C}{one}\u{201D} vào Thùng rác?"),
+        ),
+        many => pick(
+            format!("Move {} items to the Recycle Bin?", many.len()),
+            format!("Chuyển {} mục vào Thùng rác?", many.len()),
+        ),
+    }
+}
+
 /// "1.2 MB • 3 files • 1 folder".
 pub fn stats(size: &str, files: usize, folders: usize) -> String {
     let dot = " \u{2022} ";

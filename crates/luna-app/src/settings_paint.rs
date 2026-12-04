@@ -14,7 +14,7 @@ pub struct SettingsAnim<'a> {
     pub open_t: f32,
     pub nav_y: Option<f32>,
     pub tab_slide_dy: f32,
-    pub toggle_t: [f32; 7],
+    pub toggle_t: [f32; 8],
     pub seg_theme: Option<f32>,
     pub seg_lang: Option<f32>,
     pub seg_density: Option<f32>,
@@ -28,7 +28,7 @@ impl Default for SettingsAnim<'static> {
             open_t: 1.0,
             nav_y: None,
             tab_slide_dy: 0.0,
-            toggle_t: [0.0; 7],
+            toggle_t: [0.0; 8],
             seg_theme: None,
             seg_lang: None,
             seg_density: None,
@@ -47,6 +47,7 @@ fn toggle_idx(c: Choice) -> Option<usize> {
         Choice::Thumbnails(_) => Some(4),
         Choice::SearchIndex(_) => Some(5),
         Choice::Autostart(_) => Some(6),
+        Choice::ConfirmRecycle(_) => Some(7),
         _ => None,
     }
 }

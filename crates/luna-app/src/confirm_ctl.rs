@@ -3,24 +3,19 @@
 use std::path::Path;
 
 use super::*;
-use crate::i18n::confirm_delete_permanent;
+use crate::i18n::{confirm_delete_permanent, confirm_recycle};
 use luna_core::recycle::RecycleItem;
-use luna_render::{px_rect, rgba, Color};
-use luna_ui::theme::palette;
-use luna_ui::Painter;
-use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB,
 };
 
-const CARD_W: f32 = 440.0;
-const CARD_H: f32 = 186.0;
-const BTN_W: f32 = 112.0;
-const BTN_H: f32 = 32.0;
-const PAD: f32 = 22.0;
+#[path = "confirm_paint.rs"]
+mod paint;
+use paint::{draw_dialog, hit_btn, in_rect, layout, ConfirmLayout};
 
 #[derive(Clone, Debug)]
 pub(super) enum ConfirmAction {
+    RecycleFiles(Vec<String>),
     DeleteFiles(Vec<String>),
     DeleteRecycle(Vec<RecycleItem>),
     EmptyRecycleBin,
@@ -49,158 +44,6 @@ pub(super) struct ConfirmDialog {
     pub hot: Option<ConfirmBtn>,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct ConfirmLayout {
-    card: D2D_RECT_F,
-    icon: D2D_RECT_F,
-    title: D2D_RECT_F,
-    msg: D2D_RECT_F,
-    hint: D2D_RECT_F,
-    confirm_btn: D2D_RECT_F,
-    cancel_btn: D2D_RECT_F,
-}
-
-fn layout(w: f32, h: f32, s: f32) -> ConfirmLayout {
-    let pad = PAD * s;
-    let cw = (CARD_W * s).min((w - 32.0 * s).max(280.0 * s));
-    let ch = CARD_H * s;
-    let left = ((w - cw) * 0.5).max(0.0);
-    let top = ((h - ch) * 0.5).max(0.0);
-    let right = left + cw;
-    let bottom = top + ch;
-
-    let icon_sz = 28.0 * s;
-    let icon = px_rect(
-        left + pad,
-        top + pad,
-        left + pad + icon_sz,
-        top + pad + icon_sz,
-    );
-    let title = px_rect(
-        icon.right + 10.0 * s,
-        top + pad,
-        right - pad,
-        top + pad + icon_sz,
-    );
-    let msg = px_rect(
-        left + pad,
-        top + pad + 40.0 * s,
-        right - pad,
-        top + pad + 66.0 * s,
-    );
-    let hint = px_rect(
-        left + pad,
-        top + pad + 68.0 * s,
-        right - pad,
-        top + pad + 90.0 * s,
-    );
-
-    let bw = BTN_W * s;
-    let bh = BTN_H * s;
-    let gap = 10.0 * s;
-    let btn_b = bottom - pad;
-    let btn_t = btn_b - bh;
-    let cancel_btn = px_rect(right - pad - bw, btn_t, right - pad, btn_b);
-    let confirm_btn = px_rect(
-        cancel_btn.left - gap - bw,
-        btn_t,
-        cancel_btn.left - gap,
-        btn_b,
-    );
-
-    ConfirmLayout {
-        card: px_rect(left, top, right, bottom),
-        icon,
-        title,
-        msg,
-        hint,
-        confirm_btn,
-        cancel_btn,
-    }
-}
-
-fn in_rect(r: D2D_RECT_F, x: f32, y: f32) -> bool {
-    x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
-}
-
-fn hit_btn(l: &ConfirmLayout, x: f32, y: f32) -> Option<ConfirmBtn> {
-    if in_rect(l.confirm_btn, x, y) {
-        Some(ConfirmBtn::Confirm)
-    } else if in_rect(l.cancel_btn, x, y) {
-        Some(ConfirmBtn::Cancel)
-    } else {
-        None
-    }
-}
-
-fn draw_dialog(p: &mut Painter, dlg: &ConfirmDialog, l: &ConfirmLayout, w: f32, h: f32, s: f32) {
-    let pal = palette();
-    p.fill(px_rect(0.0, 0.0, w, h), rgba(0, 0, 0, 0.50));
-    p.draw_shadow(l.card, 12.0 * s);
-    let border = if luna_ui::palette::effects() {
-        pal.stroke
-    } else {
-        pal.divider
-    };
-    p.draw_card(l.card, 12.0 * s, pal.overlay_bg, border);
-
-    let is_elevate = matches!(dlg.action, ConfirmAction::Elevate(_));
-    let tint = if is_elevate { pal.accent } else { pal.danger };
-    let icon_bg = Color { a: 0.16, ..tint };
-    p.fill_round(l.icon, 6.0 * s, icon_bg);
-    let glyph = if is_elevate { "\u{EA18}" } else { "\u{E7BA}" };
-    p.text_raw(glyph, &p.fonts.icons, l.icon, tint);
-    p.text(dlg.title, &p.fonts.title, l.title, pal.text);
-    match &dlg.message {
-        ConfirmMsg::Raw(text) => p.text_raw(text, &p.fonts.body, l.msg, pal.text),
-        ConfirmMsg::Key(key) => p.text(key, &p.fonts.body, l.msg, pal.text),
-    }
-    p.text(dlg.hint, &p.fonts.body, l.hint, pal.text_muted);
-
-    let confirm_bg = if is_elevate {
-        if dlg.hot == Some(ConfirmBtn::Confirm) {
-            Color {
-                a: 0.85,
-                ..pal.accent
-            }
-        } else {
-            pal.accent
-        }
-    } else if dlg.hot == Some(ConfirmBtn::Confirm) {
-        rgba(216, 56, 41, 1.0)
-    } else {
-        rgba(196, 43, 28, 1.0)
-    };
-    p.fill_round(l.confirm_btn, 6.0 * s, confirm_bg);
-    if dlg.focus == ConfirmBtn::Confirm {
-        p.stroke_round(l.confirm_btn, 6.0 * s, pal.text, 1.5 * s);
-    }
-    let confirm_fg = if is_elevate {
-        luna_ui::palette::on_accent(pal.accent)
-    } else {
-        rgba(255, 255, 255, 0.98)
-    };
-    p.text(
-        dlg.confirm_label,
-        &p.fonts.header_center,
-        l.confirm_btn,
-        confirm_fg,
-    );
-
-    let cancel_bg = if dlg.hot == Some(ConfirmBtn::Cancel) {
-        pal.card_hover
-    } else {
-        pal.card
-    };
-    p.fill_round(l.cancel_btn, 6.0 * s, cancel_bg);
-    if dlg.focus == ConfirmBtn::Cancel {
-        p.stroke_round(l.cancel_btn, 6.0 * s, pal.accent, 1.5 * s);
-    } else {
-        p.stroke_round(l.cancel_btn, 6.0 * s, pal.divider, 1.0 * s);
-    }
-    p.text("Cancel", &p.fonts.header_center, l.cancel_btn, pal.text);
-}
-
 impl App {
     pub(super) fn confirm_open(&self) -> bool {
         self.view2.confirm.is_some()
@@ -211,35 +54,52 @@ impl App {
         self.render()
     }
 
-    fn open_confirm(&mut self, dlg: ConfirmDialog) {
+    fn open_confirm(
+        &mut self,
+        title: &'static str,
+        message: ConfirmMsg,
+        hint: &'static str,
+        confirm_label: &'static str,
+        action: ConfirmAction,
+        focus: ConfirmBtn,
+    ) {
         let _ = self.dismiss_menu();
-        self.view2.confirm = Some(dlg);
+        self.view2.confirm = Some(ConfirmDialog {
+            title,
+            message,
+            hint,
+            confirm_label,
+            action,
+            focus,
+            hot: None,
+        });
         let _ = self.render_confirm();
     }
 
-    pub(super) fn open_confirm_delete_files(&mut self, paths: Vec<String>) {
+    pub(super) fn open_confirm_files(&mut self, paths: Vec<String>, permanent: bool) {
         if paths.is_empty() {
             return;
         }
-        let names: Vec<String> = paths
-            .iter()
-            .map(|p| {
-                Path::new(p)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| p.clone())
-            })
-            .collect();
-        self.open_confirm(ConfirmDialog {
-            title: "Delete permanently",
-            message: ConfirmMsg::Raw(confirm_delete_permanent(&names)),
-            hint: "This action cannot be undone.",
-            confirm_label: "Delete",
-            action: ConfirmAction::DeleteFiles(paths),
-            focus: ConfirmBtn::Cancel,
-            hot: None,
-        });
+        let names = path_names(&paths);
+        if permanent {
+            self.open_confirm(
+                "Delete permanently",
+                ConfirmMsg::Raw(confirm_delete_permanent(&names)),
+                "This action cannot be undone.",
+                "Delete",
+                ConfirmAction::DeleteFiles(paths),
+                ConfirmBtn::Cancel,
+            );
+        } else {
+            self.open_confirm(
+                "Move to Recycle Bin",
+                ConfirmMsg::Raw(confirm_recycle(&names)),
+                "You can restore items from the Recycle Bin.",
+                "Move",
+                ConfirmAction::RecycleFiles(paths),
+                ConfirmBtn::Cancel,
+            );
+        }
     }
 
     pub(super) fn open_confirm_delete_recycle(&mut self, items: Vec<RecycleItem>) {
@@ -247,39 +107,36 @@ impl App {
             return;
         }
         let names: Vec<String> = items.iter().map(|it| it.name.clone()).collect();
-        self.open_confirm(ConfirmDialog {
-            title: "Delete permanently",
-            message: ConfirmMsg::Raw(confirm_delete_permanent(&names)),
-            hint: "This action cannot be undone.",
-            confirm_label: "Delete",
-            action: ConfirmAction::DeleteRecycle(items),
-            focus: ConfirmBtn::Cancel,
-            hot: None,
-        });
+        self.open_confirm(
+            "Delete permanently",
+            ConfirmMsg::Raw(confirm_delete_permanent(&names)),
+            "This action cannot be undone.",
+            "Delete",
+            ConfirmAction::DeleteRecycle(items),
+            ConfirmBtn::Cancel,
+        );
     }
 
     pub(super) fn open_confirm_empty_recycle(&mut self) {
-        self.open_confirm(ConfirmDialog {
-            title: "Empty Recycle Bin",
-            message: ConfirmMsg::Key("Permanently delete all items in the Recycle Bin?"),
-            hint: "This action cannot be undone.",
-            confirm_label: "Empty",
-            action: ConfirmAction::EmptyRecycleBin,
-            focus: ConfirmBtn::Cancel,
-            hot: None,
-        });
+        self.open_confirm(
+            "Empty Recycle Bin",
+            ConfirmMsg::Key("Permanently delete all items in the Recycle Bin?"),
+            "This action cannot be undone.",
+            "Empty",
+            ConfirmAction::EmptyRecycleBin,
+            ConfirmBtn::Cancel,
+        );
     }
 
     pub(super) fn open_confirm_elevate(&mut self, job: luna_core::elevate::AdminJob) {
-        self.open_confirm(ConfirmDialog {
-            title: "Administrator permission required",
-            message: ConfirmMsg::Key("Run this action as administrator?"),
-            hint: "Windows UAC will ask for your approval.",
-            confirm_label: "Continue",
-            action: ConfirmAction::Elevate(job),
-            focus: ConfirmBtn::Confirm,
-            hot: None,
-        });
+        self.open_confirm(
+            "Administrator permission required",
+            ConfirmMsg::Key("Run this action as administrator?"),
+            "Windows UAC will ask for your approval.",
+            "Continue",
+            ConfirmAction::Elevate(job),
+            ConfirmBtn::Confirm,
+        );
     }
 
     fn close_confirm(&mut self) -> Result<()> {
@@ -293,6 +150,7 @@ impl App {
         };
         self.render_confirm()?;
         match dlg.action {
+            ConfirmAction::RecycleFiles(paths) => self.exec_recycle_files(paths),
             ConfirmAction::DeleteFiles(paths) => self.exec_delete_files(paths),
             ConfirmAction::DeleteRecycle(items) => self.exec_delete_recycle(items),
             ConfirmAction::EmptyRecycleBin => self.exec_empty_recycle(),
@@ -316,13 +174,13 @@ impl App {
         Ok(true)
     }
 
+    fn confirm_layout(&self) -> ConfirmLayout {
+        let (w, h, s) = self.overlay_size();
+        layout(w, h, s)
+    }
+
     pub(super) fn confirm_hover(&mut self, x: f32, y: f32) -> Result<()> {
-        let l = layout(
-            self.scene.width as f32,
-            self.scene.height as f32,
-            self.scene.scale,
-        );
-        let hot = hit_btn(&l, x, y);
+        let hot = hit_btn(&self.confirm_layout(), x, y);
         let Some(dlg) = self.view2.confirm.as_mut() else {
             return Ok(());
         };
@@ -337,11 +195,7 @@ impl App {
         if self.view2.confirm.is_none() {
             return Ok(());
         }
-        let l = layout(
-            self.scene.width as f32,
-            self.scene.height as f32,
-            self.scene.scale,
-        );
+        let l = self.confirm_layout();
         match hit_btn(&l, x, y) {
             Some(ConfirmBtn::Confirm) => self.exec_confirm(),
             Some(ConfirmBtn::Cancel) => self.close_confirm(),
@@ -375,3 +229,16 @@ impl App {
 #[cfg(test)]
 #[path = "confirm_tests.rs"]
 mod tests;
+
+fn path_names(paths: &[String]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|p| {
+            Path::new(p)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| p.clone())
+        })
+        .collect()
+}

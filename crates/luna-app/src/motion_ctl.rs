@@ -12,7 +12,7 @@ pub(super) struct MotionState {
     pub settings_closing: bool,
     pub settings_nav_y: Spring,
     pub settings_tab_slide: f32,
-    pub toggle_s: [Spring; 7],
+    pub toggle_s: [Spring; 8],
     pub seg_theme: Spring,
     pub seg_lang: Spring,
     pub seg_density: Spring,
@@ -60,6 +60,7 @@ impl App {
             d.thumbnails,
             d.search_index,
             d.autostart,
+            d.confirm_recycle,
         ];
         for (sp, on) in self.motion.toggle_s.iter_mut().zip(vals) {
             let target = if on { 1.0 } else { 0.0 };

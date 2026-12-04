@@ -188,10 +188,22 @@ mod tests {
             confirm_delete_permanent(&["a".into(), "b".into()]),
             "Xoá vĩnh viễn 2 mục?"
         );
+        assert_eq!(
+            confirm_recycle(&["a.txt".into()]),
+            "Chuyển \u{201C}a.txt\u{201D} vào Thùng rác?"
+        );
+        assert_eq!(
+            confirm_recycle(&["a".into(), "b".into()]),
+            "Chuyển 2 mục vào Thùng rác?"
+        );
         set_lang(Lang::English);
         assert_eq!(
             confirm_delete_permanent(&["a.txt".into()]),
             "Permanently delete \u{201C}a.txt\u{201D}?"
+        );
+        assert_eq!(
+            confirm_recycle(&["a".into(), "b".into()]),
+            "Move 2 items to the Recycle Bin?"
         );
     }
 }

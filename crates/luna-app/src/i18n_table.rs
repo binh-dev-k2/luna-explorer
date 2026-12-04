@@ -278,6 +278,13 @@ pub(super) fn exact(s: &str) -> Option<&'static str> {
         }
         "Normal" => "Thường",
         "Compact" => "Gọn",
+        "Deletion" => "Xoá tệp",
+        "Confirm before moving to Recycle Bin" => "Hỏi trước khi xoá vào Thùng rác",
+        "Ask on Delete; Shift+Delete always asks" => {
+            "Hỏi xác nhận khi bấm Delete; Shift+Delete luôn hỏi"
+        }
+        "You can restore items from the Recycle Bin." => "Bạn có thể khôi phục mục từ Thùng rác.",
+        "Move" => "Chuyển",
         "Elevated operation completed" => "Đã hoàn tất với quyền Quản trị viên",
         "Elevation cancelled" => "Đã huỷ cấp quyền Quản trị viên",
         _ => return None,

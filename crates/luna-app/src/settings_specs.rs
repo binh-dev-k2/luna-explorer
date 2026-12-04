@@ -124,6 +124,17 @@ pub(super) fn specs(tab: SettingsTab, d: &Display) -> Vec<CardSpec> {
                     },
                 ],
             },
+            CardSpec {
+                title: "Deletion",
+                rows: vec![RowSpec {
+                    label: "Confirm before moving to Recycle Bin",
+                    hint: "Ask on Delete; Shift+Delete always asks",
+                    control: ControlKind::Toggle {
+                        on: d.confirm_recycle,
+                        choice: Choice::ConfirmRecycle(!d.confirm_recycle),
+                    },
+                }],
+            },
         ],
         SettingsTab::System => vec![
             CardSpec {

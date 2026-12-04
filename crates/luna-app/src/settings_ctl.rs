@@ -96,7 +96,7 @@ impl App {
         Ok(())
     }
 
-    fn overlay_size(&self) -> (f32, f32, f32) {
+    pub(super) fn overlay_size(&self) -> (f32, f32, f32) {
         (
             self.scene.width as f32,
             self.scene.height as f32,
@@ -117,6 +117,7 @@ impl App {
             Choice::Hidden(b) => d.hidden = b,
             Choice::Extensions(b) => d.extensions = b,
             Choice::Thumbnails(b) => d.thumbnails = b,
+            Choice::ConfirmRecycle(b) => d.confirm_recycle = b,
             Choice::Language(l) => d.lang = l,
             Choice::SearchIndex(on) => {
                 self.set_search_index(on);

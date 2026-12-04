@@ -60,6 +60,7 @@ pub enum Choice {
     Hidden(bool),
     Extensions(bool),
     Thumbnails(bool),
+    ConfirmRecycle(bool),
     Language(Lang),
     SearchIndex(bool),
     Autostart(bool),
@@ -133,6 +134,7 @@ pub fn selected(c: Choice, d: &Display) -> bool {
         Choice::Hidden(b) => d.hidden == b,
         Choice::Extensions(b) => d.extensions == b,
         Choice::Thumbnails(b) => d.thumbnails == b,
+        Choice::ConfirmRecycle(b) => d.confirm_recycle == b,
         Choice::Language(l) => d.lang == l,
         Choice::SearchIndex(b) => d.search_index == b,
         Choice::Autostart(b) => d.autostart == b,
@@ -286,6 +288,7 @@ mod tests {
         let d = Display::default();
         assert!(selected(Choice::Theme(Mode::System), &d));
         assert!(selected(Choice::Density(Density::Normal), &d));
+        assert!(selected(Choice::ConfirmRecycle(false), &d));
         assert!(selected(Choice::VisualEffects(true), &d));
         assert!(selected(Choice::SmoothAnimations(true), &d));
     }

@@ -21,6 +21,7 @@ pub struct Display {
     pub hidden: bool,
     pub extensions: bool,
     pub thumbnails: bool,
+    pub confirm_recycle: bool,
     pub theme: Mode,
     pub density: Density,
     pub visual_effects: bool,
@@ -43,6 +44,7 @@ impl Default for Display {
             hidden: false,
             extensions: true,
             thumbnails: true,
+            confirm_recycle: false,
             theme: Mode::System,
             density: Density::Normal,
             visual_effects: true,
@@ -83,6 +85,7 @@ impl Display {
             hidden: flag(s, "hidden", d.hidden),
             extensions: flag(s, "extensions", d.extensions),
             thumbnails: flag(s, "thumbnails", d.thumbnails),
+            confirm_recycle: flag(s, "confirm_recycle", d.confirm_recycle),
             theme: match s.get("theme") {
                 Some("light") => Mode::Light,
                 Some("dark") => Mode::Dark,
@@ -126,6 +129,7 @@ impl Display {
         s.set("hidden", bit(self.hidden));
         s.set("extensions", bit(self.extensions));
         s.set("thumbnails", bit(self.thumbnails));
+        s.set("confirm_recycle", bit(self.confirm_recycle));
         s.set("sidebar_collapsed", bit(self.sidebar_collapsed));
         s.set(
             "sidebar_sections_collapsed",
@@ -172,6 +176,25 @@ pub fn set(d: Display) {
     CURRENT.with(|c| c.set(d));
 }
 
+/// Confirmation prompt required before deleting the current selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeleteConfirm {
+    None,
+    Recycle,
+    Permanent,
+}
+
+/// Decides whether deleting regular files asks first based on `confirm_recycle` and `Shift`.
+pub const fn delete_confirm_kind(confirm_recycle: bool, shift: bool) -> DeleteConfirm {
+    if shift {
+        DeleteConfirm::Permanent
+    } else if confirm_recycle {
+        DeleteConfirm::Recycle
+    } else {
+        DeleteConfirm::None
+    }
+}
+
 /// Name as shown in the list: without the extension when extensions are hidden.
 pub fn shown_name(name: &str, is_dir: bool) -> &str {
     if is_dir || opts().extensions {
@@ -193,6 +216,7 @@ mod tests {
             hidden: true,
             extensions: false,
             thumbnails: false,
+            confirm_recycle: true,
             theme: Mode::Dark,
             density: Density::Compact,
             visual_effects: false,
@@ -236,5 +260,13 @@ mod tests {
         assert_eq!(shown_name("my.folder", true), "my.folder");
         set(Display::default());
         assert_eq!(shown_name("a.txt", false), "a.txt");
+    }
+
+    #[test]
+    fn delete_confirm_respects_flag_and_shift() {
+        assert_eq!(delete_confirm_kind(false, false), DeleteConfirm::None);
+        assert_eq!(delete_confirm_kind(true, false), DeleteConfirm::Recycle);
+        assert_eq!(delete_confirm_kind(false, true), DeleteConfirm::Permanent);
+        assert_eq!(delete_confirm_kind(true, true), DeleteConfirm::Permanent);
     }
 }

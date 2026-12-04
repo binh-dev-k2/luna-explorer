@@ -199,10 +199,15 @@ impl App {
         if sources.is_empty() {
             return;
         }
-        if permanent {
-            self.open_confirm_delete_files(sources);
-            return;
+        match crate::display::delete_confirm_kind(crate::display::opts().confirm_recycle, permanent)
+        {
+            crate::display::DeleteConfirm::Permanent => self.open_confirm_files(sources, true),
+            crate::display::DeleteConfirm::Recycle => self.open_confirm_files(sources, false),
+            crate::display::DeleteConfirm::None => self.exec_recycle_files(sources),
         }
+    }
+
+    pub(super) fn exec_recycle_files(&mut self, sources: Vec<String>) {
         self.run_op(OpRequest {
             kind: OpKind::Recycle,
             sources,
