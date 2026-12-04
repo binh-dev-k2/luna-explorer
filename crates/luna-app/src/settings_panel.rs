@@ -1,6 +1,6 @@
 //! Fluent 2 two-pane categorized Settings model, layout geometry, and hit-testing.
 
-use crate::display::Display;
+use crate::display::{Density, Display};
 use crate::i18n::Lang;
 use crate::layout::View;
 use luna_ui::palette::Mode;
@@ -53,6 +53,7 @@ impl SettingsTab {
 pub enum Choice {
     Tab(SettingsTab),
     Theme(Mode),
+    Density(Density),
     VisualEffects(bool),
     SmoothAnimations(bool),
     View(View),
@@ -125,6 +126,7 @@ pub fn card_rect(w: f32, h: f32, s: f32) -> Rect {
 pub fn selected(c: Choice, d: &Display) -> bool {
     match c {
         Choice::Theme(m) => d.theme == m,
+        Choice::Density(den) => d.density == den,
         Choice::VisualEffects(b) => d.visual_effects == b,
         Choice::SmoothAnimations(b) => d.smooth_animations == b,
         Choice::View(v) => d.view == v,
@@ -283,6 +285,7 @@ mod tests {
     fn selection_reflects_display() {
         let d = Display::default();
         assert!(selected(Choice::Theme(Mode::System), &d));
+        assert!(selected(Choice::Density(Density::Normal), &d));
         assert!(selected(Choice::VisualEffects(true), &d));
         assert!(selected(Choice::SmoothAnimations(true), &d));
     }

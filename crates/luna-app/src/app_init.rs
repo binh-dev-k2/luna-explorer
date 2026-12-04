@@ -26,7 +26,7 @@ impl App {
             scene,
             fonts,
             icons: IconCache::new()?,
-            vp: Viewport::new((ROW_DIP * scale).round(), 0, 1.0),
+            vp: Viewport::new(row_height_px(crate::display::opts().density, scale), 0, 1.0),
             model: DirModel::new(),
             history: History::default(),
             sel: Selection::default(),

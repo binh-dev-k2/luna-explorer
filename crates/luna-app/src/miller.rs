@@ -2,7 +2,7 @@
 //! horizontal folder columns plus an inline preview column on the right.
 
 use crate::icons::IconCache;
-use crate::layout::ROW_DIP;
+use crate::layout::row_height_px;
 use crate::paint_rows::draw;
 use crate::preview_pane::PaneInfo;
 use luna_core::FileEntry;
@@ -86,7 +86,7 @@ pub fn paint(
 ) {
     let (s, pal, fonts) = (p.scale, palette(), p.fonts);
     let col_w = (COL_W_DIP * s).round();
-    let row_h = (ROW_DIP * s).round();
+    let row_h = row_height_px(crate::display::opts().density, s);
     let pw = preview_width(cols.len(), col_w, width, s);
     p.fill(px_rect(0.0, 0.0, width, height), pal.base);
     for (ci, col) in cols.iter().enumerate() {

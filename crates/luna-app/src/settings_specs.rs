@@ -1,7 +1,7 @@
 //! Grouped Settings card definitions for each category tab.
 
 use super::{Choice, ControlKind, SettingsTab};
-use crate::display::Display;
+use crate::display::{Density, Display};
 use crate::i18n::Lang;
 use crate::layout::View;
 use luna_ui::palette::Mode;
@@ -38,6 +38,14 @@ pub(super) fn specs(tab: SettingsTab, d: &Display) -> Vec<CardSpec> {
                         control: ControlKind::Segmented(&[
                             (Choice::Language(Lang::English), "English"),
                             (Choice::Language(Lang::Vietnamese), "Tiếng Việt"),
+                        ]),
+                    },
+                    RowSpec {
+                        label: "Density",
+                        hint: "Row height, sidebar and toolbar spacing",
+                        control: ControlKind::Segmented(&[
+                            (Choice::Density(Density::Normal), "Normal"),
+                            (Choice::Density(Density::Compact), "Compact"),
                         ]),
                     },
                 ],

@@ -96,7 +96,7 @@ mod zip_ctl;
 use crate::grid::GridGeom;
 use crate::home::{self, HOME};
 use crate::icons::IconCache;
-use crate::layout::{hit_test, Button, Hit, ROW_DIP};
+use crate::layout::{hit_test, row_height_px, Button, Hit};
 use crate::model::{DirModel, LoadState};
 use crate::nav::History;
 use crate::paint::{self, RowStyle};

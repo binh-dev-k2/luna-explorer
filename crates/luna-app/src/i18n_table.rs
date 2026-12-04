@@ -272,6 +272,12 @@ pub(super) fn exact(s: &str) -> Option<&'static str> {
         }
         "Animations" => "Hiệu ứng chuyển động",
         "Smooth scrolling and transition motion" => "Cuộn mượt và chuyển động giao diện",
+        "Density" => "Mật độ hiển thị",
+        "Row height, sidebar and toolbar spacing" => {
+            "Chiều cao dòng, thanh bên và khoảng đệm thanh công cụ"
+        }
+        "Normal" => "Thường",
+        "Compact" => "Gọn",
         "Elevated operation completed" => "Đã hoàn tất với quyền Quản trị viên",
         "Elevation cancelled" => "Đã huỷ cấp quyền Quản trị viên",
         _ => return None,

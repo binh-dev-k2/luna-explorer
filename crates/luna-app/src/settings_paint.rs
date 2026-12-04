@@ -17,6 +17,7 @@ pub struct SettingsAnim<'a> {
     pub toggle_t: [f32; 7],
     pub seg_theme: Option<f32>,
     pub seg_lang: Option<f32>,
+    pub seg_density: Option<f32>,
     pub seg_view: Option<f32>,
     pub ripples: &'a [Ripple],
 }
@@ -30,6 +31,7 @@ impl Default for SettingsAnim<'static> {
             toggle_t: [0.0; 7],
             seg_theme: None,
             seg_lang: None,
+            seg_density: None,
             seg_view: None,
             ripples: &[],
         }
@@ -59,6 +61,11 @@ fn seg_pos(opts: &[(Choice, &str)], d: &Display, anim: Option<&SettingsAnim>) ->
             }
             Some(Choice::Language(_)) => {
                 if let Some(v) = a.seg_lang {
+                    return v;
+                }
+            }
+            Some(Choice::Density(_)) => {
+                if let Some(v) = a.seg_density {
                     return v;
                 }
             }

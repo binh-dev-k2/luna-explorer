@@ -16,9 +16,6 @@ pub const SIDEBAR_COLLAPSED_DIP: f32 = 52.0;
 pub const SIDEBAR_MIN_WINDOW_DIP: f32 = 640.0;
 pub const TOGGLE_DIP: f32 = crate::layout::STATUS_DIP;
 const PAD_DIP: f32 = 10.0;
-const SECTION_DIP: f32 = 30.0;
-const PLACE_DIP: f32 = 32.0;
-const DRIVE_DIP: f32 = 52.0;
 
 /// Collapsible groups in the expanded sidebar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +110,8 @@ pub fn build_with_tags(
     collapsed: bool,
     sections_collapsed: u8,
 ) -> Vec<Item> {
+    let (place_dip, section_dip, drive_dip) =
+        crate::layout::sidebar_dips(crate::display::opts().density);
     let mut items = Vec::new();
     let mut y = PAD_DIP * s;
     let hide = |sec: Section| !collapsed && (sections_collapsed & sec.bit()) != 0;
@@ -135,7 +134,7 @@ pub fn build_with_tags(
             Some(crate::home::HOME.to_owned()),
             String::new(),
             None,
-            PLACE_DIP,
+            place_dip,
         );
         if !collapsed {
             push(
@@ -144,7 +143,7 @@ pub fn build_with_tags(
                 None,
                 String::new(),
                 None,
-                SECTION_DIP,
+                section_dip,
             );
         }
         if !hide(Section::QuickAccess) {
@@ -155,7 +154,7 @@ pub fn build_with_tags(
                     Some(p.path.clone()),
                     String::new(),
                     None,
-                    PLACE_DIP,
+                    place_dip,
                 );
             }
             for pin in pins {
@@ -168,7 +167,7 @@ pub fn build_with_tags(
                     Some(pin.clone()),
                     String::new(),
                     None,
-                    PLACE_DIP,
+                    place_dip,
                 );
             }
         }
@@ -179,7 +178,7 @@ pub fn build_with_tags(
                 None,
                 String::new(),
                 None,
-                SECTION_DIP,
+                section_dip,
             );
         }
         if !hide(Section::ThisPc) {
@@ -194,9 +193,9 @@ pub fn build_with_tags(
                     String::new()
                 };
                 let h = if !collapsed && d.total > 0 {
-                    DRIVE_DIP
+                    drive_dip
                 } else {
-                    PLACE_DIP
+                    place_dip
                 };
                 push(
                     ItemKind::Drive(d.kind),
@@ -213,7 +212,7 @@ pub fn build_with_tags(
                 Some(crate::recycle::RECYCLE_BIN.to_owned()),
                 String::new(),
                 None,
-                PLACE_DIP,
+                place_dip,
             );
             push(
                 ItemKind::Network,
@@ -221,7 +220,7 @@ pub fn build_with_tags(
                 Some(crate::recycle::NETWORK_SHELL.to_owned()),
                 String::new(),
                 None,
-                PLACE_DIP,
+                place_dip,
             );
         }
     }
@@ -326,7 +325,7 @@ pub fn paint(
             side_pad,
             ind_y.is_some(),
         );
-        let line_h = PLACE_DIP * s;
+        let line_h = crate::layout::sidebar_dips(crate::display::opts().density).0 * s;
         if let ItemKind::Tag(_, rgb) = it.kind {
             tag_rows::paint_item(p, it, rgb, collapsed, line_h, w);
             continue;

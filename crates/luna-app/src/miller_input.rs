@@ -1,7 +1,7 @@
 //! Mouse and wheel input handling for Miller columns (`View::Columns`).
 
 use super::*;
-use crate::layout::ROW_DIP;
+use crate::layout::row_height_px;
 use crate::miller::{hit_at, COL_W_DIP};
 
 impl App {
@@ -13,7 +13,7 @@ impl App {
         let lx = x - self.scene.list_x() as f32;
         let ly = y - self.scene.list_top() as f32;
         let col_w = (COL_W_DIP * s).round();
-        let row_h = (ROW_DIP * s).round();
+        let row_h = row_height_px(crate::display::opts().density, s);
         let cols: Vec<(f32, usize)> = self
             .view2
             .miller
@@ -64,7 +64,7 @@ impl App {
         let lx = x - self.scene.list_x() as f32;
         let ly = y - self.scene.list_top() as f32;
         let col_w = (COL_W_DIP * s).round();
-        let row_h = (ROW_DIP * s).round();
+        let row_h = row_height_px(crate::display::opts().density, s);
         let cols: Vec<(f32, usize)> = self
             .view2
             .miller
@@ -88,7 +88,7 @@ impl App {
         }
         let s = self.scene.scale;
         let col_w = (COL_W_DIP * s).round();
-        let row_h = (ROW_DIP * s).round();
+        let row_h = row_height_px(crate::display::opts().density, s);
         let ci = ((lx + self.view2.miller.h_scroll) / col_w.max(1.0)) as usize;
         let list_h = self.scene.list_height();
         if let Some(col) = self.view2.miller.cols.get_mut(ci) {

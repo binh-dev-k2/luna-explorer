@@ -122,7 +122,7 @@ impl App {
 
     pub(super) fn row_height(&self) -> f32 {
         if self.is_recycle() || self.view != crate::layout::View::Grid {
-            (ROW_DIP * self.scene.scale).round()
+            row_height_px(crate::display::opts().density, self.scene.scale)
         } else {
             self.grid().tile_h
         }

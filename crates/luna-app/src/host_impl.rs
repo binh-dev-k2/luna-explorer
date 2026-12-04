@@ -26,13 +26,16 @@ impl HostApp for App {
     }
 
     fn resize(&mut self, width: u32, height: u32, scale: f32) -> Result<()> {
-        if (scale - self.scene.scale).abs() > f32::EPSILON {
-            let first = self.vp.offset / self.vp.row_h.max(1.0);
+        let dpi_changed = (scale - self.scene.scale).abs() > f32::EPSILON;
+        let first = self.vp.offset / self.vp.row_h.max(1.0);
+        if dpi_changed {
             self.fonts = Fonts::new(&self.gpu.dwrite, scale)?;
-            self.vp.row_h = (ROW_DIP * scale).round();
-            self.vp.jump_to(first * self.vp.row_h);
         }
         self.scene.layout(width, height, scale)?;
+        if dpi_changed {
+            self.vp.row_h = self.row_height();
+            self.vp.jump_to(first * self.vp.row_h);
+        }
         self.rebuild_sidebar();
         self.rebuild_groups();
         self.vp.height = self.scene.list_height();

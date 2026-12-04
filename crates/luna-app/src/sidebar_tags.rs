@@ -1,6 +1,7 @@
 //! Sidebar color-tag section and row drawing, split out to keep `sidebar.rs` compact.
 
-use super::{Item, ItemKind, PAD_DIP, PLACE_DIP, SECTION_DIP};
+use super::{Item, ItemKind, PAD_DIP};
+use crate::layout::sidebar_dips;
 use luna_core::places::{DriveKind, PlaceKind};
 use luna_core::tags::TAG_PREFIX;
 use luna_render::{px_rect, rgba};
@@ -47,7 +48,8 @@ pub(super) fn paint_band(
     if current_item {
         p.fill_round(band, 5.0 * s, pal.hover);
         if !skip_bar {
-            paint_bar(p, it.top + PLACE_DIP * s * 0.5, side_pad);
+            let place_dip = sidebar_dips(crate::display::opts().density).0;
+            paint_bar(p, it.top + place_dip * s * 0.5, side_pad);
         }
     } else if hot {
         p.fill_round(band, 5.0 * s, pal.hover);
@@ -105,12 +107,13 @@ pub(super) fn append(
         });
         *y += h * s;
     };
+    let (place_dip, section_dip, _) = sidebar_dips(crate::display::opts().density);
     if !collapsed {
         push(
             ItemKind::Section(super::Section::Tags, section_collapsed),
             "Tags".into(),
             None,
-            SECTION_DIP,
+            section_dip,
         );
     }
     if section_collapsed {
@@ -127,11 +130,11 @@ pub(super) fn append(
             ItemKind::Tag(t.id.clone(), t.rgb),
             label,
             Some(format!("{TAG_PREFIX}{}", t.id)),
-            PLACE_DIP,
+            place_dip,
         );
     }
     if !collapsed {
-        push(ItemKind::NewTag, "New tag".into(), None, PLACE_DIP);
+        push(ItemKind::NewTag, "New tag".into(), None, place_dip);
     }
 }
 

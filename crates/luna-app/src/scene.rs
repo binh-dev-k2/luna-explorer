@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use crate::icons::IconCache;
-use crate::layout::{crumbs_x, HEADER_DIP, TOOLBAR_DIP};
+use crate::layout::{crumbs_x, toolbar_dip, HEADER_DIP};
 use crate::paint::{self, Crumb, RowStyle, ToolbarState};
 use luna_core::path;
 use luna_core::sort::SortKey;
@@ -172,7 +172,7 @@ impl Scene {
 
     /// Height of the toolbar row (navigation, address, search).
     pub fn toolbar_row_h(&self) -> u32 {
-        (TOOLBAR_DIP * self.scale).round() as u32
+        (toolbar_dip(crate::display::opts().density) * self.scale).round() as u32
     }
 
     /// Top of the content area: tab strip + toolbar row.

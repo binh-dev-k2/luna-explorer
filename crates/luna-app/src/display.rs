@@ -8,12 +8,21 @@ use crate::layout::View;
 use luna_core::settings::Settings;
 use luna_ui::palette::Mode;
 
+/// UI spacing density for lists, sidebar, and toolbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Density {
+    #[default]
+    Normal,
+    Compact,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Display {
     pub hidden: bool,
     pub extensions: bool,
     pub thumbnails: bool,
     pub theme: Mode,
+    pub density: Density,
     pub visual_effects: bool,
     pub smooth_animations: bool,
     pub view: View,
@@ -35,6 +44,7 @@ impl Default for Display {
             extensions: true,
             thumbnails: true,
             theme: Mode::System,
+            density: Density::Normal,
             visual_effects: true,
             smooth_animations: true,
             view: View::Details,
@@ -77,6 +87,10 @@ impl Display {
                 Some("light") => Mode::Light,
                 Some("dark") => Mode::Dark,
                 _ => Mode::System,
+            },
+            density: match s.get("density") {
+                Some("compact") => Density::Compact,
+                _ => Density::Normal,
             },
             visual_effects: flag(s, "visual_effects", d.visual_effects),
             smooth_animations: flag(s, "smooth_animations", d.smooth_animations),
@@ -127,6 +141,11 @@ impl Display {
             Mode::Dark => "dark",
         };
         s.set("theme", theme);
+        let density = match self.density {
+            Density::Normal => "normal",
+            Density::Compact => "compact",
+        };
+        s.set("density", density);
         let view = match self.view {
             View::Details => "details",
             View::Grid => "grid",
@@ -175,6 +194,7 @@ mod tests {
             extensions: false,
             thumbnails: false,
             theme: Mode::Dark,
+            density: Density::Compact,
             visual_effects: false,
             smooth_animations: false,
             view: View::Columns,

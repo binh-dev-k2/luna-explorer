@@ -1,7 +1,9 @@
 use super::{
     build, build_with_tags, hit, hit_at, is_current, list_height, scrolled, width_for, ItemKind,
-    Section, SideHit, SidebarTag, PAD_DIP, PLACE_DIP, TOGGLE_DIP,
+    Section, SideHit, SidebarTag, PAD_DIP, TOGGLE_DIP,
 };
+use crate::display::{self, Density, Display};
+use crate::layout::sidebar_dips;
 use luna_core::places::{Drive, DriveKind, Place, PlaceKind};
 
 fn sample() -> (Vec<Place>, Vec<Drive>) {
@@ -107,9 +109,10 @@ fn collapsed_layout_omits_sections_and_toggle_hit_wins() {
     assert!(items
         .iter()
         .all(|it| !matches!(it.kind, ItemKind::Section(..))));
+    let place_dip = sidebar_dips(Density::Normal).0;
     assert!(items
         .iter()
-        .all(|it| (it.bottom - it.top - PLACE_DIP).abs() < 0.01));
+        .all(|it| (it.bottom - it.top - place_dip).abs() < 0.01));
     assert_eq!(items.len(), 12);
     assert_eq!(items[4].kind, ItemKind::RecycleBin);
     assert_eq!(items[5].kind, ItemKind::Network);
@@ -212,4 +215,21 @@ fn collapsing_sections_hides_only_that_section_and_hits_section_header() {
         ItemKind::Tag("t2".into(), (227, 0, 140))
     );
     assert_eq!(with_custom[11].kind, ItemKind::NewTag);
+}
+
+#[test]
+fn compact_density_shrinks_sidebar_rows() {
+    let (p, d) = sample();
+    display::set(Display {
+        density: Density::Compact,
+        ..Display::default()
+    });
+    let compact = build(&p, &[], &d, 1.0, false);
+    display::set(Display::default());
+    let normal = build(&p, &[], &d, 1.0, false);
+    let (cp, cs, cd) = sidebar_dips(Density::Compact);
+    assert!((compact[0].bottom - compact[0].top - cp).abs() < 0.01);
+    assert!((compact[1].bottom - compact[1].top - cs).abs() < 0.01);
+    assert!((compact[4].bottom - compact[4].top - cd).abs() < 0.01);
+    assert!(compact.last().unwrap().bottom < normal.last().unwrap().bottom);
 }

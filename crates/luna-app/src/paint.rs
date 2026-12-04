@@ -54,7 +54,8 @@ pub fn toolbar(p: &mut Painter, width: f32, height: f32, st: &ToolbarState) {
     p.fill(px_rect(0.0, 0.0, width, height), palette().base);
     p.fill(px_rect(0.0, height - 1.0, width, height), palette().divider);
     let fonts = p.fonts;
-    let (top, bottom) = (7.0 * s, height - 7.0 * s);
+    let pad = crate::layout::toolbar_pad_dip(crate::display::opts().density) * s;
+    let (top, bottom) = (pad, height - pad);
     for (i, button) in BUTTONS.iter().enumerate() {
         let (a, b) = button_x(i, s);
         if st.hot.button == Some(*button) && st.enabled[i] {

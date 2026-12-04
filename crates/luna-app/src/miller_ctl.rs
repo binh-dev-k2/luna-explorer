@@ -2,7 +2,7 @@
 //! keyboard Left/Right/Up/Down navigation, mouse click/wheel, and inline preview syncing.
 
 use super::*;
-use crate::layout::ROW_DIP;
+use crate::layout::row_height_px;
 use crate::miller::{ensure_col_visible, preview_width, ColView, COL_W_DIP};
 use crate::model::{DirModel, LoadState};
 use crate::preview_pane::PaneInfo;
@@ -213,7 +213,7 @@ impl App {
 
     fn select_in_active_col(&mut self, next: usize) {
         let list_h = self.scene.list_height();
-        let row_h = (ROW_DIP * self.scene.scale).round();
+        let row_h = row_height_px(crate::display::opts().density, self.scene.scale);
         let Some(col) = self.view2.miller.cols.get_mut(self.view2.miller.active) else {
             return;
         };

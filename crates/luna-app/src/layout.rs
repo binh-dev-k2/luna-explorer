@@ -1,5 +1,6 @@
 //! Pure geometry: toolbar buttons, column header and hit testing (physical pixels).
 
+use crate::display::Density;
 use luna_core::sort::SortKey;
 
 pub const TOOLBAR_DIP: f32 = 48.0;
@@ -13,6 +14,64 @@ const EDGE_DIP: f32 = 10.0;
 pub const SCROLLBAR_HIT_DIP: f32 = 16.0;
 /// Status bar under the content area.
 pub const STATUS_DIP: f32 = 30.0;
+
+/// Single source of truth for Details / Columns row height (DIPs) by display density.
+pub const fn row_dip(density: Density) -> f32 {
+    match density {
+        Density::Normal => ROW_DIP,
+        Density::Compact => 26.0,
+    }
+}
+
+/// Details / Columns row height in physical pixels for `density` and DPI `scale`.
+pub fn row_height_px(density: Density, scale: f32) -> f32 {
+    (row_dip(density) * scale).round()
+}
+
+/// Toolbar height (DIPs) by display density.
+pub const fn toolbar_dip(density: Density) -> f32 {
+    match density {
+        Density::Normal => TOOLBAR_DIP,
+        Density::Compact => 40.0,
+    }
+}
+
+/// Vertical padding (DIPs) inside the toolbar by display density.
+pub const fn toolbar_pad_dip(density: Density) -> f32 {
+    match density {
+        Density::Normal => 7.0,
+        Density::Compact => 4.0,
+    }
+}
+
+/// Sidebar row heights `(place, section, drive)` in DIPs by display density.
+pub const fn sidebar_dips(density: Density) -> (f32, f32, f32) {
+    match density {
+        Density::Normal => (32.0, 30.0, 52.0),
+        Density::Compact => (26.0, 24.0, 46.0),
+    }
+}
+
+/// New scroll offset after a row-height change, anchoring the focused row on screen when visible
+/// and falling back to the first visible row otherwise.
+pub fn preserved_scroll_offset(
+    old_offset: f32,
+    old_row_h: f32,
+    new_row_h: f32,
+    old_view_h: f32,
+    focus_vrow: Option<usize>,
+) -> f32 {
+    if old_row_h <= 0.0 || new_row_h <= 0.0 {
+        return 0.0;
+    }
+    if let Some(row) = focus_vrow {
+        let rel_y = row as f32 * old_row_h - old_offset;
+        if rel_y + old_row_h > 0.0 && rel_y < old_view_h {
+            return (row as f32 * new_row_h - rel_y).max(0.0);
+        }
+    }
+    ((old_offset / old_row_h) * new_row_h).max(0.0)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum View {
@@ -191,7 +250,7 @@ pub enum Hit {
 
 /// Classifies a click. `crumbs` are the breadcrumb x-ranges painted last.
 pub fn hit_test(x: f32, y: f32, width: f32, s: f32, crumbs: &[(f32, f32)]) -> Hit {
-    let toolbar = (TOOLBAR_DIP * s).round();
+    let toolbar = (toolbar_dip(crate::display::opts().density) * s).round();
     let actionbar = toolbar + (ACTIONBAR_DIP * s).round();
     let header = actionbar + (HEADER_DIP * s).round();
     if y < toolbar {
@@ -236,71 +295,5 @@ pub fn hit_test(x: f32, y: f32, width: f32, s: f32, crumbs: &[(f32, f32)]) -> Hi
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{button_x, columns, header_column, hit_test, Button, Hit};
-    use crate::columns::Col;
-    use luna_core::sort::SortKey;
-
-    #[test]
-    fn sort_chips_are_ordered_and_hit() {
-        let chips = super::sort_chips(1.0);
-        assert!(chips.windows(2).all(|w| w[0].3 < w[1].2));
-        assert_eq!(
-            super::sort_chip_at(chips[2].2 + 1.0, 1.0),
-            Some(SortKey::Type)
-        );
-        assert_eq!(super::sort_chip_at(10.0, 1.0), None);
-    }
-
-    #[test]
-    fn buttons_and_crumbs_hit() {
-        let (a, b) = button_x(1, 1.0);
-        assert_eq!(
-            hit_test((a + b) / 2.0, 20.0, 1200.0, 1.0, &[]),
-            Hit::Button(Button::Forward)
-        );
-        assert_eq!(
-            hit_test(300.0, 20.0, 1200.0, 1.0, &[(250.0, 320.0)]),
-            Hit::Crumb(0)
-        );
-        assert_eq!(
-            hit_test(600.0, 20.0, 1200.0, 1.0, &[(250.0, 320.0)]),
-            Hit::Address,
-            "empty bar space types a path"
-        );
-        let (sa, sb) = super::search_box_x(1200.0, 1.0);
-        assert_eq!(
-            hit_test((sa + sb) / 2.0, 20.0, 1200.0, 1.0, &[]),
-            Hit::Search
-        );
-        assert!(sb < super::help_button_x(1200.0, 1.0).0);
-        assert!(super::help_button_x(1200.0, 1.0).1 <= super::theme_button_x(1200.0, 1.0).0);
-    }
-
-    #[test]
-    fn header_list_and_scrollbar_regions() {
-        let c = columns(1200.0, 1.0);
-        assert_eq!(
-            header_column(c.get(Col::Size).unwrap().0 + 5.0, 1200.0, 1.0),
-            Some(SortKey::Size)
-        );
-        assert_eq!(header_column(60.0, 1200.0, 1.0), Some(SortKey::Name));
-        assert_eq!(
-            hit_test(24.0, 65.0, 1200.0, 1.0, &[]),
-            Hit::ActionBar(crate::actionbar::Action::Cut)
-        );
-        assert_eq!(
-            hit_test(
-                c.get(Col::Modified).unwrap().0 + 1.0,
-                95.0,
-                1200.0,
-                1.0,
-                &[]
-            ),
-            Hit::Header(SortKey::Modified)
-        );
-        assert_eq!(hit_test(500.0, 300.0, 1200.0, 1.0, &[]), Hit::List);
-        assert_eq!(hit_test(700.0, 65.0, 1200.0, 1.0, &[]), Hit::Nothing);
-        assert_eq!(hit_test(1195.0, 300.0, 1200.0, 1.0, &[]), Hit::Scrollbar);
-    }
-}
+#[path = "layout_tests.rs"]
+mod tests;

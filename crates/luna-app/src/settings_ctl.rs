@@ -110,6 +110,7 @@ impl App {
         let mut d = old;
         match choice {
             Choice::Theme(m) => d.theme = m,
+            Choice::Density(den) => d.density = den,
             Choice::VisualEffects(b) => d.visual_effects = b,
             Choice::SmoothAnimations(b) => d.smooth_animations = b,
             Choice::View(v) => d.view = v,
@@ -147,9 +148,13 @@ impl App {
         if d == old {
             return Ok(());
         }
+        let snap = self.capture_density_snapshot();
         display::set(d);
         if let Err(e) = self.prefs.update(|s| d.store(s)) {
             self.flash = Some(format!("Couldn't save settings: {}", e.message()));
+        }
+        if d.density != old.density {
+            self.apply_density_change(old.density, d.density, snap)?;
         }
         if d.theme != old.theme || d.visual_effects != old.visual_effects {
             palette::set_mode(d.theme);
@@ -192,6 +197,69 @@ impl App {
         self.refresh_other_pane()
     }
 
+    fn capture_density_snapshot(&self) -> DensitySnapshot {
+        let offset = self.vp.offset;
+        let row_h = self.vp.row_h;
+        let view_h = self.vp.height;
+        let focus_vrow = self.sel.focus.and_then(|i| self.row_of(i));
+        let focus_was_visible = focus_vrow.is_some_and(|r| {
+            let rel_y = r as f32 * row_h - offset;
+            rel_y + row_h > 0.0 && rel_y < view_h
+        });
+        DensitySnapshot {
+            offset,
+            row_h,
+            view_h,
+            focus_vrow,
+            focus_was_visible,
+        }
+    }
+
+    fn apply_density_change(
+        &mut self,
+        old_density: display::Density,
+        new_density: display::Density,
+        snap: DensitySnapshot,
+    ) -> Result<()> {
+        let old_m_row_h = crate::layout::row_height_px(old_density, self.scene.scale);
+        let new_m_row_h = crate::layout::row_height_px(new_density, self.scene.scale);
+        self.relayout()?;
+        let new_row_h = self.row_height();
+        self.vp.row_h = new_row_h;
+        self.vp.count = self.virtual_rows();
+        let next = crate::layout::preserved_scroll_offset(
+            snap.offset,
+            snap.row_h,
+            new_row_h,
+            snap.view_h,
+            snap.focus_vrow,
+        );
+        self.vp.jump_to(next);
+        if snap.focus_was_visible {
+            if let Some(r) = snap.focus_vrow {
+                self.vp.ensure_visible(r);
+                self.vp.jump_to(self.vp.target);
+            }
+        }
+        let list_h = self.scene.list_height();
+        for col in &mut self.view2.miller.cols {
+            let target = crate::layout::preserved_scroll_offset(
+                col.scroll,
+                old_m_row_h,
+                new_m_row_h,
+                snap.view_h,
+                col.selected,
+            );
+            let max_s = (col.model.entries.len() as f32 * new_m_row_h - list_h).max(0.0);
+            col.scroll = target.clamp(0.0, max_s);
+        }
+        self.sync_sidebar_spring();
+        if self.motion.sidebar_y.initialized {
+            self.motion.sidebar_y.snap(self.motion.sidebar_y.target);
+        }
+        Ok(())
+    }
+
     /// Draws whichever overlay is open (or hides it).
     pub(super) fn paint_overlay(&mut self) -> Result<()> {
         if self.settings_open {
@@ -226,6 +294,14 @@ impl App {
         }
         self.scene.paint_overlay(&self.gpu, &self.fonts, None)
     }
+}
+
+struct DensitySnapshot {
+    offset: f32,
+    row_h: f32,
+    view_h: f32,
+    focus_vrow: Option<usize>,
+    focus_was_visible: bool,
 }
 
 /// Startup: display preferences and theme from the settings file.

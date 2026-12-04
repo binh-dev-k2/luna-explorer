@@ -15,6 +15,7 @@ pub(super) struct MotionState {
     pub toggle_s: [Spring; 7],
     pub seg_theme: Spring,
     pub seg_lang: Spring,
+    pub seg_density: Spring,
     pub seg_view: Spring,
     pub sidebar_y: Spring,
 }
@@ -28,6 +29,7 @@ impl App {
             || m.toggle_s.iter().any(Spring::is_active)
             || m.seg_theme.is_active()
             || m.seg_lang.is_active()
+            || m.seg_density.is_active()
             || m.seg_view.is_active()
             || m.sidebar_y.is_active()
     }
@@ -39,7 +41,8 @@ impl App {
             .iter()
             .find(|it| crate::sidebar::is_current(it, cur))
         {
-            let mid = it.top + 32.0 * self.scene.scale * 0.5;
+            let place_dip = crate::layout::sidebar_dips(crate::display::opts().density).0;
+            let mid = it.top + place_dip * self.scene.scale * 0.5;
             self.motion.sidebar_y.set_target(mid);
         } else {
             self.motion.sidebar_y.initialized = false;
@@ -75,6 +78,10 @@ impl App {
             crate::i18n::Lang::English => 0.0,
             crate::i18n::Lang::Vietnamese => 1.0,
         };
+        let dn = match d.density {
+            crate::display::Density::Normal => 0.0,
+            crate::display::Density::Compact => 1.0,
+        };
         let vw = match d.view {
             crate::layout::View::Details => 0.0,
             crate::layout::View::Grid => 1.0,
@@ -83,12 +90,14 @@ impl App {
         if snap {
             self.motion.seg_theme.snap(th);
             self.motion.seg_lang.snap(ln);
+            self.motion.seg_density.snap(dn);
             self.motion.seg_view.snap(vw);
             let cy = self.settings_tab_center_y(self.settings_tab);
             self.motion.settings_nav_y.snap(cy);
         } else {
             self.motion.seg_theme.set_target(th);
             self.motion.seg_lang.set_target(ln);
+            self.motion.seg_density.set_target(dn);
             self.motion.seg_view.set_target(vw);
             let cy = self.settings_tab_center_y(self.settings_tab);
             self.motion.settings_nav_y.set_target(cy);
@@ -129,6 +138,11 @@ impl App {
                 .seg_lang
                 .initialized
                 .then_some(self.motion.seg_lang.value),
+            seg_density: self
+                .motion
+                .seg_density
+                .initialized
+                .then_some(self.motion.seg_density.value),
             seg_view: self
                 .motion
                 .seg_view
@@ -184,6 +198,7 @@ impl App {
                 for sp in [
                     &mut self.motion.seg_theme,
                     &mut self.motion.seg_lang,
+                    &mut self.motion.seg_density,
                     &mut self.motion.seg_view,
                 ] {
                     if sp.step(dt, 24.0, 0.85) {
