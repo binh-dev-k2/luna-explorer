@@ -6,8 +6,9 @@ use std::cell::{Cell, RefCell};
 use windows::core::{Result, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmExtendFrameIntoClientArea, DwmFlush, DwmSetWindowAttribute, DWMSBT_MAINWINDOW,
-    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DwmExtendFrameIntoClientArea, DwmFlush, DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMSBT_NONE,
+    DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWMWINDOWATTRIBUTE,
 };
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -19,9 +20,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TR
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW, LoadCursorW,
     PeekMessageW, PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage,
-    CS_DBLCLKS, CW_USEDEFAULT, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
-    SW_SHOW, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_MOUSEMOVE, WM_PAINT, WM_QUIT, WM_SIZE,
-    WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW,
+    CS_DBLCLKS, CW_USEDEFAULT, IDC_ARROW, MSG, PM_REMOVE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOZORDER, SW_SHOW, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_MOUSEMOVE,
+    WM_PAINT, WM_QUIT, WM_SIZE, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP,
+    WS_OVERLAPPEDWINDOW,
 };
 
 /// `WM_MOUSELEAVE` (winuser.h), not exported by the `windows` crate.
@@ -35,6 +37,17 @@ pub trait HostApp {
     fn tick(&mut self) -> Result<()>;
     /// Client size in physical pixels and the DPI scale (1.0 = 96 DPI).
     fn resize(&mut self, width: u32, height: u32, scale: f32) -> Result<()>;
+    /// Low-level hook for messages requiring a specific `LRESULT` (e.g. `WM_NCCALCSIZE`,
+    /// `WM_NCHITTEST`). Return `Some(result)` to bypass `DefWindowProcW`.
+    fn raw_message(
+        &mut self,
+        _hwnd: HWND,
+        _msg: u32,
+        _wparam: WPARAM,
+        _lparam: LPARAM,
+    ) -> Option<LRESULT> {
+        None
+    }
     /// Any other message. Return `Ok(true)` when handled.
     fn message(&mut self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Result<bool>;
 }
@@ -111,7 +124,7 @@ where
             0,
             (size_dip.0 * scale) as i32,
             (size_dip.1 * scale) as i32,
-            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
         )?;
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
@@ -152,46 +165,46 @@ fn create_window(class: PCWSTR, title: PCWSTR) -> Result<HWND> {
     }
 }
 
+fn dwm_set<T>(hwnd: HWND, attr: DWMWINDOWATTRIBUTE, val: &T) {
+    // SAFETY: Pointer references local stack storage of the declared size; failures (Win10) are harmless.
+    let _ = unsafe {
+        DwmSetWindowAttribute(hwnd, attr, (val as *const T).cast(), size_of::<T>() as u32)
+    };
+}
+
 /// Dark or light caption buttons/title bar to match the app theme.
 pub fn set_dark_titlebar(hwnd: HWND, dark: bool) {
-    let value = BOOL(i32::from(dark));
-    // SAFETY: Pointer references a local BOOL of the declared size.
-    let _ = unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            (&raw const value).cast(),
-            size_of::<BOOL>() as u32,
-        )
+    dwm_set(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &BOOL(i32::from(dark)));
+}
+
+/// Enables (`DWMSBT_MAINWINDOW` Mica) or disables (`DWMSBT_NONE`) DWM backdrop translucency,
+/// suppressing the outermost 1px Windows 11 DWM border (`DWMWA_COLOR_NONE`).
+pub fn set_backdrop_enabled(hwnd: HWND, enabled: bool) {
+    let backdrop = if enabled {
+        DWMSBT_MAINWINDOW
+    } else {
+        DWMSBT_NONE
     };
+    let m = if enabled { -1 } else { 0 };
+    let margins = MARGINS {
+        cxLeftWidth: m,
+        cxRightWidth: m,
+        cyTopHeight: m,
+        cyBottomHeight: if enabled { -1 } else { 1 },
+    };
+    dwm_set(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop);
+    dwm_set(hwnd, DWMWA_BORDER_COLOR, &DWMWA_COLOR_NONE);
+    // Windows 11 rounded window corners (ignored on Windows 10); the custom frame would
+    // otherwise get square ones.
+    dwm_set(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND);
+    // SAFETY: `margins` is a live local struct for our window.
+    let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd, &raw const margins) };
 }
 
 fn apply_backdrop(hwnd: HWND) {
     crate::palette::refresh();
-    let dark = BOOL(i32::from(crate::palette::is_dark()));
-    let backdrop = DWMSBT_MAINWINDOW;
-    let margins = MARGINS {
-        cxLeftWidth: -1,
-        cxRightWidth: -1,
-        cyTopHeight: -1,
-        cyBottomHeight: -1,
-    };
-    // SAFETY: Pointers reference locals of the declared sizes. Failures (Windows 10) are harmless.
-    unsafe {
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            (&raw const dark).cast(),
-            size_of::<BOOL>() as u32,
-        );
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            (&raw const backdrop).cast(),
-            size_of_val(&backdrop) as u32,
-        );
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &raw const margins);
-    }
+    set_dark_titlebar(hwnd, crate::palette::is_dark());
+    set_backdrop_enabled(hwnd, crate::palette::effects());
 }
 
 fn message_loop() -> Result<()> {
@@ -314,7 +327,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     r.top,
                     r.right - r.left,
                     r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                 )
             };
             resize_from_client(hwnd);
@@ -329,6 +342,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         _ => {}
     }
     trace_msg(msg);
+    if let Some(res) = with_app(|a| Ok(a.raw_message(hwnd, msg, wparam, lparam))).flatten() {
+        run_deferred();
+        return res;
+    }
     let handled = with_app(|a| a.message(hwnd, msg, wparam, lparam)).unwrap_or(false);
     run_deferred();
     if handled {
@@ -345,23 +362,8 @@ pub fn mouse_point(lparam: LPARAM) -> (f32, f32) {
     (f32::from(x), f32::from(y))
 }
 
-/// Reports an app error: always to stderr, and to `luna-trace.log` when `LUNA_TRACE` is set.
-fn trace_error(e: &windows::core::Error) {
-    use std::io::Write;
-    eprintln!("luna: {e}");
-    if std::env::var_os("LUNA_TRACE").is_some() {
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open("luna-trace.log")
-        {
-            let _ = writeln!(f, "ERROR {e} ({:?})", e.code());
-        }
-    }
-}
-
-/// Debug aid: when `LUNA_TRACE` is set, appends every dispatched message id to `luna-trace.log`.
-fn trace_msg(msg: u32) {
+/// Writes a trace line to `luna-trace.log` when `LUNA_TRACE` is set.
+fn trace_line(line: &str) {
     use std::io::Write;
     thread_local! { static ON: bool = std::env::var_os("LUNA_TRACE").is_some(); }
     if !ON.with(|on| *on) {
@@ -372,18 +374,19 @@ fn trace_msg(msg: u32) {
         .append(true)
         .open("luna-trace.log")
     {
-        let _ = writeln!(f, "{:?} 0x{msg:04X}", std::time::SystemTime::now());
+        let _ = writeln!(f, "{line}");
     }
+}
+
+fn trace_error(e: &windows::core::Error) {
+    eprintln!("luna: {e}");
+    trace_line(&format!("ERROR {e} ({:?})", e.code()));
+}
+
+fn trace_msg(msg: u32) {
+    trace_line(&format!("{:?} 0x{msg:04X}", std::time::SystemTime::now()));
 }
 
 #[cfg(test)]
-mod tests {
-    use super::mouse_point;
-    use windows::Win32::Foundation::LPARAM;
-
-    #[test]
-    fn decodes_signed_mouse_coordinates() {
-        assert_eq!(mouse_point(LPARAM(0x0020_0010)), (16.0, 32.0));
-        assert_eq!(mouse_point(LPARAM(0xFFFF_FFFE)), (-2.0, -1.0));
-    }
-}
+#[path = "host_tests.rs"]
+mod tests;

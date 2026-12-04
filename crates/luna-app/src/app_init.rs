@@ -66,6 +66,7 @@ impl App {
             active_tab: 0,
             closed: Vec::new(),
             tab_hot: None,
+            titlebar: titlebar::TitlebarState::default(),
             preview_open: false,
             preview_hot: false,
             split_hot: false,

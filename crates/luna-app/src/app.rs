@@ -76,6 +76,8 @@ mod tag_editor;
 mod tag_ui;
 #[path = "thumb_ctl.rs"]
 mod thumb_ctl;
+#[path = "titlebar.rs"]
+mod titlebar;
 #[path = "undo_ctl.rs"]
 mod undo_ctl;
 #[path = "view.rs"]
@@ -109,7 +111,7 @@ use luna_ui::viewport::{thumb_geometry, Viewport};
 pub use tab_drag::parse_at;
 use view::{row_style, sel_len};
 use windows::core::{w, Result, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
@@ -197,6 +199,7 @@ pub struct App {
     active_tab: usize,
     closed: Vec<String>,
     tab_hot: Option<crate::tabstrip::TabHit>,
+    titlebar: titlebar::TitlebarState,
     preview_open: bool,
     preview_hot: bool,
     split_hot: bool,

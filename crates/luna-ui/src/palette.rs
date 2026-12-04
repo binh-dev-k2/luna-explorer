@@ -27,10 +27,15 @@ pub struct Palette {
     pub text_disabled: Color,
     pub header_bg: Color,
     pub divider: Color,
+    pub stroke: Color,
+    pub stroke_strong: Color,
+    pub accent_border: Color,
+    pub shadow: Color,
     pub track: Color,
     pub thumb: Color,
     pub danger: Color,
     pub overlay_bg: Color,
+    pub overlay_rail: Color,
     pub transparent: Color,
 }
 
@@ -77,60 +82,128 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
     }
 }
 
-/// Builds the token set for a mode and accent.
-pub fn build(dark: bool, accent: Color) -> Palette {
+/// High-contrast foreground text/icon colour over a solid accent button background.
+pub fn on_accent(bg: Color) -> Color {
+    let lum = 0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b;
+    if lum > 0.36 {
+        rgba(16, 16, 20, 1.0)
+    } else {
+        rgba(255, 255, 255, 1.0)
+    }
+}
+
+/// Builds the token set for a mode, accent, and visual-effects state using Fluent 2 hierarchy.
+pub fn build_with(dark: bool, accent: Color, fx: bool) -> Palette {
     let white = rgba(255, 255, 255, 1.0);
     let black = rgba(0, 0, 0, 1.0);
     if dark {
-        let accent_text = mix(accent, white, 0.35);
+        let accent_text = mix(accent, white, 0.36);
         Palette {
-            base: rgba(44, 44, 47, 0.78),
-            surface: rgba(28, 28, 30, 0.28),
+            base: if fx {
+                rgba(30, 30, 35, 0.96)
+            } else {
+                rgba(30, 30, 35, 1.0)
+            },
+            surface: if fx {
+                rgba(22, 22, 26, 0.86)
+            } else {
+                rgba(22, 22, 26, 1.0)
+            },
             card: rgba(255, 255, 255, 0.055),
-            card_hover: rgba(255, 255, 255, 0.09),
-            row_alt: rgba(255, 255, 255, 0.02),
-            hover: rgba(255, 255, 255, 0.065),
-            selected: with_alpha(accent, 0.26),
+            card_hover: rgba(255, 255, 255, 0.088),
+            row_alt: if fx {
+                rgba(255, 255, 255, 0.018)
+            } else {
+                rgba(0, 0, 0, 0.0)
+            },
+            hover: rgba(255, 255, 255, 0.062),
+            selected: with_alpha(accent, 0.22),
             accent: accent_text,
-            text: rgba(255, 255, 255, 0.95),
-            text_muted: rgba(255, 255, 255, 0.62),
-            text_disabled: rgba(255, 255, 255, 0.34),
+            text: rgba(255, 255, 255, 0.96),
+            text_muted: rgba(255, 255, 255, 0.72),
+            text_disabled: rgba(255, 255, 255, 0.38),
             header_bg: rgba(255, 255, 255, 0.0),
-            divider: rgba(255, 255, 255, 0.08),
-            track: rgba(255, 255, 255, 0.10),
-            thumb: rgba(255, 255, 255, 0.35),
-            danger: rgba(255, 107, 107, 1.0),
-            overlay_bg: rgba(24, 24, 26, 0.94),
+            divider: rgba(255, 255, 255, 0.065),
+            stroke: rgba(255, 255, 255, 0.08),
+            stroke_strong: rgba(255, 255, 255, 0.16),
+            accent_border: with_alpha(accent_text, 0.42),
+            shadow: if fx {
+                rgba(0, 0, 0, 0.34)
+            } else {
+                rgba(0, 0, 0, 0.0)
+            },
+            track: rgba(255, 255, 255, 0.14),
+            thumb: rgba(255, 255, 255, 0.42),
+            danger: rgba(255, 114, 114, 1.0),
+            overlay_bg: rgba(34, 34, 39, 1.0),
+            overlay_rail: rgba(25, 25, 29, 1.0),
             transparent: rgba(0, 0, 0, 0.0),
         }
     } else {
-        let accent_text = mix(accent, black, 0.15);
+        let accent_text = mix(accent, black, 0.18);
         Palette {
-            base: rgba(253, 253, 254, 0.90),
-            surface: rgba(240, 240, 243, 0.40),
-            card: rgba(0, 0, 0, 0.035),
-            card_hover: rgba(0, 0, 0, 0.06),
-            row_alt: rgba(0, 0, 0, 0.018),
-            hover: rgba(0, 0, 0, 0.045),
-            selected: with_alpha(accent, 0.18),
+            base: if fx {
+                rgba(255, 255, 255, 0.98)
+            } else {
+                rgba(255, 255, 255, 1.0)
+            },
+            surface: if fx {
+                rgba(241, 244, 249, 0.88)
+            } else {
+                rgba(241, 244, 249, 1.0)
+            },
+            card: rgba(0, 0, 0, 0.036),
+            card_hover: rgba(0, 0, 0, 0.062),
+            row_alt: if fx {
+                rgba(0, 0, 0, 0.016)
+            } else {
+                rgba(0, 0, 0, 0.0)
+            },
+            hover: rgba(0, 0, 0, 0.042),
+            selected: with_alpha(accent, 0.15),
             accent: accent_text,
-            text: rgba(26, 26, 28, 1.0),
-            text_muted: rgba(0, 0, 0, 0.60),
-            text_disabled: rgba(0, 0, 0, 0.32),
+            text: rgba(20, 20, 24, 0.96),
+            text_muted: rgba(20, 20, 24, 0.66),
+            text_disabled: rgba(20, 20, 24, 0.38),
             header_bg: rgba(0, 0, 0, 0.0),
-            divider: rgba(0, 0, 0, 0.08),
-            track: rgba(0, 0, 0, 0.08),
-            thumb: rgba(0, 0, 0, 0.30),
+            divider: rgba(0, 0, 0, 0.065),
+            stroke: rgba(0, 0, 0, 0.075),
+            stroke_strong: rgba(0, 0, 0, 0.16),
+            accent_border: with_alpha(accent_text, 0.38),
+            shadow: if fx {
+                rgba(0, 0, 0, 0.14)
+            } else {
+                rgba(0, 0, 0, 0.0)
+            },
+            track: rgba(0, 0, 0, 0.12),
+            thumb: rgba(0, 0, 0, 0.34),
             danger: rgba(196, 43, 28, 1.0),
-            overlay_bg: rgba(255, 255, 255, 0.96),
+            overlay_bg: rgba(250, 251, 253, 1.0),
+            overlay_rail: rgba(241, 243, 248, 1.0),
             transparent: rgba(0, 0, 0, 0.0),
         }
     }
 }
 
+/// Builds the token set for a mode and accent using the current effects setting.
+pub fn build(dark: bool, accent: Color) -> Palette {
+    build_with(dark, accent, effects())
+}
+
 thread_local! {
     static MODE: Cell<Mode> = const { Cell::new(Mode::System) };
-    static CURRENT: Cell<Palette> = Cell::new(build(true, LUNA_ACCENT));
+    static EFFECTS: Cell<bool> = const { Cell::new(true) };
+    static CURRENT: Cell<Palette> = Cell::new(build_with(true, LUNA_ACCENT, true));
+}
+
+/// Whether visual effects (Mica translucency, shadows, crisp borders, zebra tinting) are on.
+pub fn effects() -> bool {
+    EFFECTS.get()
+}
+
+pub fn set_effects(on: bool) {
+    EFFECTS.set(on);
+    refresh();
 }
 
 /// Current colours (cheap copy).
@@ -159,7 +232,11 @@ pub fn set_mode(mode: Mode) {
 
 /// Re-reads system theme and accent.
 pub fn refresh() {
-    CURRENT.set(build(is_dark(), system_accent().unwrap_or(LUNA_ACCENT)));
+    CURRENT.set(build_with(
+        is_dark(),
+        system_accent().unwrap_or(LUNA_ACCENT),
+        effects(),
+    ));
 }
 
 fn read_dword(subkey: windows::core::PCWSTR, value: windows::core::PCWSTR) -> Option<u32> {
@@ -203,20 +280,35 @@ fn accent_from_abgr(abgr: u32) -> Color {
 
 #[cfg(test)]
 mod tests {
-    use super::{accent_from_abgr, build, is_dark, mode, palette, set_mode, Mode, LUNA_ACCENT};
+    use super::{
+        accent_from_abgr, build_with, effects, is_dark, mode, palette, set_effects, set_mode, Mode,
+        LUNA_ACCENT,
+    };
 
     #[test]
     fn light_and_dark_have_readable_contrast() {
         for dark in [true, false] {
-            let p = build(dark, LUNA_ACCENT);
+            let p = build_with(dark, LUNA_ACCENT, true);
             let lum = |c: luna_render::Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
             let (text, base) = (lum(p.text), lum(p.base));
             assert!(
                 (text - base).abs() > 0.6,
                 "text/base contrast too low (dark={dark})"
             );
-            assert!(p.selected.a < 0.5);
+            assert!(p.selected.a < 0.5 && p.stroke.a >= 0.07 && p.shadow.a > 0.1);
+            let flat = build_with(dark, LUNA_ACCENT, false);
+            assert!((flat.base.a - 1.0).abs() < 0.001 && flat.shadow.a == 0.0);
         }
+    }
+
+    #[test]
+    fn effects_toggle_updates_palette() {
+        set_effects(false);
+        assert!(!effects());
+        assert!((palette().base.a - 1.0).abs() < 0.001);
+        set_effects(true);
+        assert!(effects());
+        assert!(palette().shadow.a > 0.0);
     }
 
     #[test]

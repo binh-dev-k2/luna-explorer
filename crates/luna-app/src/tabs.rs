@@ -266,7 +266,7 @@ impl App {
     }
 
     /// Titles and Home flags for the strip.
-    fn tab_titles(&self) -> (Vec<String>, Vec<bool>) {
+    pub(super) fn tab_titles(&self) -> (Vec<String>, Vec<bool>) {
         let mut titles = Vec::with_capacity(self.tabs.len());
         let mut homes = Vec::with_capacity(self.tabs.len());
         for (i, slot) in self.tabs.iter().enumerate() {
@@ -297,6 +297,10 @@ impl App {
             home: &home,
             active: self.active_tab,
             hot: self.tab_hot,
+            caption_hot: self.titlebar.hot,
+            caption_pressed: self.titlebar.pressed,
+            maximized: crate::app::titlebar::is_maximized(self.hwnd),
+            window_active: self.titlebar.active,
         };
         self.scene.paint_tabs(&self.gpu, &self.fonts, &view)
     }

@@ -34,6 +34,16 @@ impl HostApp for App {
         self.refresh_other_pane()
     }
 
+    fn raw_message(
+        &mut self,
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<LRESULT> {
+        self.titlebar_raw_message(hwnd, msg, wparam, lparam)
+    }
+
     fn message(&mut self, _hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
         let (x, y) = mouse_point(lparam);
         match msg {
@@ -144,6 +154,9 @@ impl HostApp for App {
             miller_ctl::WM_MILLER => self.on_miller_listing()?,
             crate::quicklook::WM_QL_NAV => self.on_quicklook_nav(wparam.0)?,
             WM_MOUSEMOVE => {
+                if self.on_caption_move(x, y) {
+                    return Ok(true);
+                }
                 if self.view2.slider_drag {
                     let lx = x - self.scene.sidebar_w as f32;
                     let px = self.slider_size_at(lx);
@@ -185,10 +198,18 @@ impl HostApp for App {
             WM_TIMER if wparam.0 == rubber::RUBBER_SCROLL_TIMER => self.on_rubber_timer()?,
             WM_TIMER if wparam.0 == quicklook_ctl::QUICKLOOK_TIMER => self.on_quicklook_timer(),
             WM_CAPTURECHANGED | WM_CANCELMODE => {
+                if self.titlebar.pressed.take().is_some() {
+                    self.titlebar.hot = None;
+                    self.dirty_tabs = true;
+                    let _ = self.render();
+                }
                 self.cancel_rubber()?;
                 return Ok(false);
             }
             WM_LBUTTONUP => {
+                if self.end_caption_press(x, y) {
+                    return Ok(true);
+                }
                 self.side_drag = None;
                 if self.view2.slider_drag {
                     self.view2.slider_drag = false;

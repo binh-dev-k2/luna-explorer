@@ -132,8 +132,8 @@ impl App {
 /// Moves a new window so the pointer at screen point `at` sits on its tab strip.
 pub(super) fn place_window(hwnd: HWND, at: Option<(i32, i32)>, scale: f32) {
     let Some((x, y)) = at else { return };
-    // Title bar plus half the tab strip, so the pointer lands on the new window's tab.
-    let (dx, dy) = ((120.0 * scale) as i32, (52.0 * scale) as i32);
+    // Half the tab strip height (custom borderless frame), so the pointer lands on the tab.
+    let (dx, dy) = ((120.0 * scale) as i32, (19.0 * scale) as i32);
     // SAFETY: Repositioning our own top-level window; size and z-order are kept.
     let _ = unsafe {
         SetWindowPos(
