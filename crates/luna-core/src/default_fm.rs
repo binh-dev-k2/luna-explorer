@@ -105,5 +105,6 @@ mod tests {
             None
         );
         winreg::delete_tree(r"Software\LunaTest\fm").unwrap();
+        winreg::prune_empty_test_root();
     }
 }

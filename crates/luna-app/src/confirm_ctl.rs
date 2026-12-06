@@ -20,6 +20,7 @@ pub(super) enum ConfirmAction {
     DeleteRecycle(Vec<RecycleItem>),
     EmptyRecycleBin,
     Elevate(luna_core::elevate::AdminJob),
+    RepairHelpers,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +140,17 @@ impl App {
         );
     }
 
+    pub(super) fn open_confirm_repair(&mut self, missing: &[&str]) {
+        self.open_confirm(
+            "Missing helper files",
+            ConfirmMsg::Raw(crate::i18n::missing_helpers_msg(&missing.join(", "))),
+            "Download the matching release package to add them?",
+            "Download",
+            ConfirmAction::RepairHelpers,
+            ConfirmBtn::Confirm,
+        );
+    }
+
     fn close_confirm(&mut self) -> Result<()> {
         self.view2.confirm = None;
         self.render_confirm()
@@ -155,6 +167,7 @@ impl App {
             ConfirmAction::DeleteRecycle(items) => self.exec_delete_recycle(items),
             ConfirmAction::EmptyRecycleBin => self.exec_empty_recycle(),
             ConfirmAction::Elevate(job) => self.exec_elevate(job),
+            ConfirmAction::RepairHelpers => self.repair_helpers_clicked(),
         }
         Ok(())
     }

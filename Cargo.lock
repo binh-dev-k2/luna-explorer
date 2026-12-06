@@ -55,7 +55,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "luna-admin"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "luna-core",
  "windows",
@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "luna-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "luna-core",
  "luna-render",
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "luna-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tempfile",
  "windows",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "luna-launcher"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "windows",
  "windows-core",
@@ -92,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "luna-render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "windows",
  "windows-core",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "luna-spike"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "luna-render",
  "luna-ui",
@@ -112,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "luna-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "luna-render",
  "windows",

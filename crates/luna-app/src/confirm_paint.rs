@@ -114,7 +114,7 @@ pub(super) fn draw_dialog(
 
     let use_accent = matches!(
         dlg.action,
-        ConfirmAction::Elevate(_) | ConfirmAction::RecycleFiles(_)
+        ConfirmAction::Elevate(_) | ConfirmAction::RecycleFiles(_) | ConfirmAction::RepairHelpers
     );
     let tint = if use_accent { pal.accent } else { pal.danger };
     let icon_bg = Color { a: 0.16, ..tint };
@@ -122,6 +122,7 @@ pub(super) fn draw_dialog(
     let glyph = match dlg.action {
         ConfirmAction::Elevate(_) => "\u{EA18}",
         ConfirmAction::RecycleFiles(_) => "\u{E74D}",
+        ConfirmAction::RepairHelpers => "\u{E896}",
         _ => "\u{E7BA}",
     };
     p.text_raw(glyph, &p.fonts.icons, l.icon, tint);

@@ -34,7 +34,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # Builds dist\luna.exe (signed when LUNA_SIGN_* secrets exist) and dist\latest.json,
+      # Builds dist\luna.exe, dist\luna-<version>.zip (all 3 signed binaries), and dist\latest.json,
       # which installed copies read to update themselves.
       - name: Build release files
         shell: pwsh
@@ -54,4 +54,5 @@ jobs:
           prerelease: false
           files: |
             dist/luna.exe
+            dist/luna-*.zip
             dist/latest.json

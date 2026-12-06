@@ -291,6 +291,11 @@ pub(super) fn exact(s: &str) -> Option<&'static str> {
         "Search" => "Tìm kiếm",
         "Elevated operation completed" => "Đã hoàn tất với quyền Quản trị viên",
         "Elevation cancelled" => "Đã huỷ cấp quyền Quản trị viên",
+        "Missing helper files" => "Thiếu tệp hỗ trợ",
+        "Download the matching release package to add them?" => {
+            "Tải gói phát hành cùng phiên bản để bổ sung?"
+        }
+        "Download" => "Tải về",
         _ => return None,
     })
 }

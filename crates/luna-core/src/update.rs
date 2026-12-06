@@ -1,6 +1,7 @@
-//! Updates: a small JSON manifest (`{"version": "...", "url": "...", "sha256": "..."}`) is
-//! fetched from the release page; a newer exe is downloaded, its SHA-256 checked, and swapped
-//! in place (the running exe is renamed to `luna.old`, removed on the next start).
+//! Updates: fetches a JSON manifest (`{"version", "url", "sha256", "package_url", "package_sha256"}`),
+//! prefers the `.zip` package containing all 3 binaries (falling back to standalone `url` for legacy
+//! manifests), stops any resident `luna-launcher.exe` in the target folder, swaps binaries via
+//! [`swap_batch`] with `.old` backup and rollback on error, and supports helper self-repair.
 
 use std::path::{Path, PathBuf};
 
@@ -14,15 +15,39 @@ use windows::Win32::Security::Cryptography::{
 };
 use windows::Win32::System::Com::Urlmon::URLDownloadToFileW;
 
+/// Base release download URL for versioned manifests and assets.
+const RELEASES_BASE: &str = "https://github.com/binh-dev-k2/luna-explorer/releases";
+
 /// Where releases publish the manifest.
 pub const MANIFEST_URL: &str =
     "https://github.com/binh-dev-k2/luna-explorer/releases/latest/download/latest.json";
+
+/// Binaries packaged together in `luna-<version>.zip` and swapped as a single update.
+pub const BINS: [&str; 3] = ["luna.exe", "luna-admin.exe", "luna-launcher.exe"];
+pub const HELPERS: [&str; 2] = ["luna-admin.exe", "luna-launcher.exe"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
     pub version: String,
     pub url: String,
     pub sha256: String,
+    pub package_url: Option<String>,
+    pub package_sha256: Option<String>,
+}
+
+impl Manifest {
+    /// Prefers the full multi-binary `package_*` asset when present, else falls back to `url`/`sha256`.
+    pub fn target(&self) -> (&str, &str) {
+        match (self.package_url.as_deref(), self.package_sha256.as_deref()) {
+            (Some(u), Some(h)) => (u, h),
+            _ => (&self.url, &self.sha256),
+        }
+    }
+}
+
+pub fn version_manifest_url(version: &str) -> String {
+    let v = version.trim().trim_start_matches('v');
+    format!("{RELEASES_BASE}/download/v{v}/latest.json")
 }
 
 /// String value of `"key": "value"` in a flat JSON object (enough for the manifest).
@@ -38,15 +63,35 @@ fn field(json: &str, key: &str) -> Option<String> {
     Some(rest[..end].to_owned())
 }
 
+fn valid_url(u: &str) -> bool {
+    u.starts_with("https://") || u.starts_with("file:///")
+}
+
+fn valid_hex(h: &str) -> bool {
+    h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 pub fn parse_manifest(json: &str) -> Option<Manifest> {
-    let m = Manifest {
-        version: field(json, "version")?,
-        url: field(json, "url")?,
-        sha256: field(json, "sha256")?.to_ascii_lowercase(),
-    };
-    let hex = m.sha256.len() == 64 && m.sha256.bytes().all(|b| b.is_ascii_hexdigit());
-    let https = m.url.starts_with("https://") || m.url.starts_with("file:///");
-    (hex && https && !m.version.is_empty()).then_some(m)
+    let version = field(json, "version")?;
+    let url = field(json, "url")?;
+    let sha256 = field(json, "sha256")?.to_ascii_lowercase();
+    if version.is_empty() || !valid_url(&url) || !valid_hex(&sha256) {
+        return None;
+    }
+    let (package_url, package_sha256) =
+        match (field(json, "package_url"), field(json, "package_sha256")) {
+            (Some(pu), Some(ph)) if valid_url(&pu) && valid_hex(&ph) => {
+                (Some(pu), Some(ph.to_ascii_lowercase()))
+            }
+            _ => (None, None),
+        };
+    Some(Manifest {
+        version,
+        url,
+        sha256,
+        package_url,
+        package_sha256,
+    })
 }
 
 /// `true` when `candidate` is a higher dotted version than `current` ("0.10.0" > "0.9.1").
@@ -110,99 +155,199 @@ pub fn sha256_file(path: &Path) -> Option<String> {
     Some(out.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Fetches the manifest; `Some` when it offers a version newer than `current`.
-pub fn check(manifest_url: &str, current: &str) -> Result<Option<Manifest>, CoreError> {
+fn fetch_manifest(manifest_url: &str) -> Result<Manifest, CoreError> {
     let tmp = std::env::temp_dir().join(format!("luna-manifest-{}.json", std::process::id()));
     download(manifest_url, &tmp)?;
     let text = std::fs::read_to_string(&tmp).unwrap_or_default();
     let _ = std::fs::remove_file(&tmp);
-    let m = parse_manifest(&text).ok_or_else(|| CoreError::InvalidPath(manifest_url.to_owned()))?;
+    parse_manifest(&text).ok_or_else(|| CoreError::InvalidPath(manifest_url.to_owned()))
+}
+
+/// Fetches the manifest; `Some` when it offers a version newer than `current`.
+pub fn check(manifest_url: &str, current: &str) -> Result<Option<Manifest>, CoreError> {
+    let m = fetch_manifest(manifest_url)?;
     Ok(is_newer(&m.version, current).then_some(m))
 }
 
-fn old_path(exe: &Path) -> PathBuf {
-    exe.with_extension("old")
+fn old_path(bin: &Path) -> PathBuf {
+    bin.with_extension("old")
 }
 
-/// Downloads `m`, verifies it and swaps it in for `exe` (takes effect on the next start).
-pub fn apply(m: &Manifest, exe: &Path) -> Result<(), CoreError> {
-    let new = exe.with_extension("new");
-    download(&m.url, &new)?;
-    if sha256_file(&new).as_deref() != Some(m.sha256.as_str()) {
-        let _ = std::fs::remove_file(&new);
-        return Err(CoreError::InvalidPath(format!(
-            "{} (checksum mismatch)",
-            m.url
-        )));
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+fn is_zip_url(url: &str) -> bool {
+    url.split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .to_ascii_lowercase()
+        .ends_with(".zip")
+}
+
+fn rollback_backups(backups: &[(PathBuf, PathBuf)]) {
+    for (dst, old) in backups.iter().rev() {
+        let _ = std::fs::rename(old, dst);
+    }
+}
+
+pub(crate) fn swap_batch(dir: &Path, staged: &Path, names: &[&str]) -> Result<(), CoreError> {
     let shown = |p: &Path| p.to_string_lossy().into_owned();
-    let old = old_path(exe);
-    let _ = std::fs::remove_file(&old);
-    // A running exe can be renamed but not overwritten.
-    std::fs::rename(exe, &old).map_err(|_| CoreError::AccessDenied(shown(exe)))?;
-    if std::fs::rename(&new, exe).is_err() {
-        // Put the original back so the app keeps working.
-        let _ = std::fs::rename(&old, exe);
-        return Err(CoreError::AccessDenied(shown(exe)));
+    let mut backups: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(names.len());
+    for name in names {
+        let dst = dir.join(name);
+        let old = old_path(&dst);
+        let _ = std::fs::remove_file(&old);
+        if dst.exists() {
+            if std::fs::rename(&dst, &old).is_err() {
+                rollback_backups(&backups);
+                return Err(CoreError::AccessDenied(shown(&dst)));
+            }
+            backups.push((dst, old));
+        }
+    }
+    let mut placed: Vec<PathBuf> = Vec::with_capacity(names.len());
+    for name in names {
+        let src = staged.join(name);
+        let dst = dir.join(name);
+        if std::fs::rename(&src, &dst).is_err() {
+            for p in &placed {
+                let _ = std::fs::remove_file(p);
+            }
+            rollback_backups(&backups);
+            return Err(CoreError::AccessDenied(shown(&dst)));
+        }
+        placed.push(dst);
     }
     Ok(())
 }
 
-/// Deletes the previous version left by [`apply`] (call at startup).
+/// Helper binaries missing alongside `exe` (can happen right after upgrading from v0.1.0).
+pub fn missing_helpers(exe: &Path) -> Vec<&'static str> {
+    let Some(dir) = exe.parent() else {
+        return Vec::new();
+    };
+    HELPERS
+        .iter()
+        .copied()
+        .filter(|name| !dir.join(name).is_file())
+        .collect()
+}
+
+fn prepare_stage(dir: &Path) -> Result<(PathBuf, TempDirGuard), CoreError> {
+    // Keep staging inside `dir` so final `rename` calls stay on the same filesystem/volume.
+    let stage = dir.join(format!(".luna-update-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&stage);
+    std::fs::create_dir_all(&stage)
+        .map_err(|_| CoreError::AccessDenied(stage.to_string_lossy().into_owned()))?;
+    Ok((stage.clone(), TempDirGuard(stage)))
+}
+
+fn download_verified(url: &str, expected_sha256: &str, dest: &Path) -> Result<(), CoreError> {
+    download(url, dest)?;
+    if sha256_file(dest).as_deref() != Some(expected_sha256) {
+        return Err(CoreError::InvalidPath(format!("{url} (checksum mismatch)")));
+    }
+    Ok(())
+}
+
+fn stage_zip_bins(url: &str, sha: &str, stage: &Path, bins: &Path) -> Result<(), CoreError> {
+    let payload = stage.join("payload");
+    download_verified(url, sha, &payload)?;
+    crate::archive::extract_into(&payload, bins)?;
+    for name in BINS {
+        let p = bins.join(name);
+        if !p.is_file() || std::fs::metadata(&p).is_ok_and(|md| md.len() == 0) {
+            return Err(CoreError::InvalidPath(format!("{url} (missing {name})")));
+        }
+    }
+    Ok(())
+}
+
+/// Downloads `m`, verifies SHA-256, extracts ZIP releases (or stages single `.exe` payloads), stops
+/// a running `luna-launcher.exe` in the target folder, swaps all binaries with rollback, and restarts
+/// the launcher if it was running.
+pub fn apply(m: &Manifest, exe: &Path) -> Result<(), CoreError> {
+    let dir = exe
+        .parent()
+        .ok_or_else(|| CoreError::InvalidPath(exe.to_string_lossy().into_owned()))?;
+    let (stage, _guard) = prepare_stage(dir)?;
+    let bins = stage.join("bins");
+    let (url, sha) = m.target();
+    let targets: &[&str] = if is_zip_url(url) {
+        stage_zip_bins(url, sha, &stage, &bins)?;
+        &BINS
+    } else {
+        std::fs::create_dir_all(&bins)
+            .map_err(|_| CoreError::AccessDenied(bins.to_string_lossy().into_owned()))?;
+        let one = bins.join("luna.exe");
+        download_verified(url, sha, &one)?;
+        &BINS[..1]
+    };
+
+    let restart_launcher =
+        targets.contains(&"luna-launcher.exe") && crate::autostart::stop_resident(Some(dir));
+    let res = swap_batch(dir, &bins, targets);
+    if restart_launcher {
+        crate::autostart::start_resident(&dir.join("luna-launcher.exe"));
+    }
+    res
+}
+
+/// Downloads the release package matching `current` and installs any missing helper binaries beside
+/// `exe` using [`swap_batch`] without disturbing the running `luna.exe`.
+pub fn repair_helpers(
+    manifest_url: &str,
+    current: &str,
+    exe: &Path,
+) -> Result<Vec<&'static str>, CoreError> {
+    let missing = missing_helpers(exe);
+    if missing.is_empty() {
+        return Ok(missing);
+    }
+    let dir = exe
+        .parent()
+        .ok_or_else(|| CoreError::InvalidPath(exe.to_string_lossy().into_owned()))?;
+    let m = fetch_manifest(manifest_url)?;
+    if m.version.trim().trim_start_matches('v') != current.trim().trim_start_matches('v') {
+        return Err(CoreError::InvalidPath(format!(
+            "{manifest_url} (expected v{current}, got v{})",
+            m.version
+        )));
+    }
+    let (Some(pkg_url), Some(pkg_sha)) = (m.package_url.as_deref(), m.package_sha256.as_deref())
+    else {
+        return Err(CoreError::InvalidPath(format!(
+            "{manifest_url} (missing package_url)"
+        )));
+    };
+    if !is_zip_url(pkg_url) {
+        return Err(CoreError::InvalidPath(format!(
+            "{pkg_url} (expected zip package)"
+        )));
+    }
+    let (stage, _guard) = prepare_stage(dir)?;
+    let bins = stage.join("bins");
+    stage_zip_bins(pkg_url, pkg_sha, &stage, &bins)?;
+    swap_batch(dir, &bins, &missing)?;
+    Ok(missing)
+}
+
+/// Deletes the previous version files left by [`apply`] (call at startup).
 pub fn cleanup(exe: &Path) {
-    let _ = std::fs::remove_file(old_path(exe));
+    let Some(dir) = exe.parent() else {
+        let _ = std::fs::remove_file(old_path(exe));
+        return;
+    };
+    for name in BINS {
+        let _ = std::fs::remove_file(old_path(&dir.join(name)));
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_manifests_and_compares_versions() {
-        let json = r#"{ "version": "0.2.0", "url": "https://x/luna.exe",
-            "sha256": "ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789" }"#;
-        let m = parse_manifest(json).unwrap();
-        assert_eq!(m.version, "0.2.0");
-        assert!(m.sha256.starts_with("abcdef"));
-        assert!(parse_manifest(r#"{"version":"1","url":"http://x","sha256":"00"}"#).is_none());
-        assert!(is_newer("0.10.0", "0.9.1"));
-        assert!(is_newer("v1.0", "0.9"));
-        assert!(!is_newer("0.1.0", "0.1.0"));
-        assert!(!is_newer("0.1", "0.1.1"));
-    }
-
-    #[test]
-    fn checks_and_applies_from_local_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        let payload = tmp.path().join("luna-new.exe");
-        std::fs::write(&payload, b"new version").unwrap();
-        let hash = sha256_file(&payload).unwrap();
-        assert_eq!(hash.len(), 64);
-        let url = |p: &Path| format!("file:///{}", p.to_string_lossy().replace('\\', "/"));
-        let manifest = tmp.path().join("latest.json");
-        let body = format!(
-            r#"{{"version":"9.0.0","url":"{}","sha256":"{hash}"}}"#,
-            url(&payload)
-        );
-        std::fs::write(&manifest, body).unwrap();
-        let m = check(&url(&manifest), "0.1.0").unwrap().expect("newer");
-        assert_eq!(check(&url(&manifest), "9.0.0").unwrap(), None);
-        let exe = tmp.path().join("luna.exe");
-        std::fs::write(&exe, b"old version").unwrap();
-        apply(&m, &exe).unwrap();
-        assert_eq!(std::fs::read(&exe).unwrap(), b"new version");
-        assert_eq!(std::fs::read(old_path(&exe)).unwrap(), b"old version");
-        cleanup(&exe);
-        assert!(!old_path(&exe).exists());
-        let bad = Manifest {
-            sha256: "0".repeat(64),
-            ..m
-        };
-        assert!(apply(&bad, &exe).is_err(), "checksum mismatch is refused");
-        assert_eq!(
-            std::fs::read(&exe).unwrap(),
-            b"new version",
-            "exe untouched"
-        );
-    }
-}
+#[path = "update_tests.rs"]
+mod tests;

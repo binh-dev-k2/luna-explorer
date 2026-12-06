@@ -163,6 +163,20 @@ pub fn update_failed(e: &str) -> String {
     )
 }
 
+pub fn missing_helpers_msg(names: &str) -> String {
+    pick(
+        format!("Missing in install folder: {names}"),
+        format!("Thiếu trong thư mục cài đặt: {names}"),
+    )
+}
+
+pub fn helpers_repaired(names: &str) -> String {
+    pick(
+        format!("Installed helper files: {names}"),
+        format!("Đã bổ sung tệp hỗ trợ: {names}"),
+    )
+}
+
 pub fn pinned_n(n: usize) -> String {
     pick(
         format!("Pinned {n} folders to the sidebar"),

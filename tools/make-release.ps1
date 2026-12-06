@@ -1,8 +1,9 @@
-# Builds a release of Luna and writes the files a GitHub release needs for auto-update:
-#   dist\luna.exe      the app (also its own installer: luna.exe --install)
-#   dist\latest.json   {"version", "url", "sha256"} read by Settings > Updates
+# Builds a release of Luna (all 3 binaries) and writes the GitHub release assets:
+#   dist\luna.exe             signed standalone app (backward-compatible asset for v0.1.0 updater)
+#   dist\luna-<version>.zip   contains signed luna.exe, luna-admin.exe, luna-launcher.exe
+#   dist\latest.json          {"version", "url", "sha256", "package_url", "package_sha256"}
 #
-# Upload both files as assets of a GitHub release; the app reads
+# Upload all three files as assets of a GitHub release; the app reads
 # https://github.com/<owner>/<repo>/releases/latest/download/latest.json
 #
 # Usage (from the repo root): powershell -File tools\make-release.ps1 [-Repo owner/name]
@@ -13,23 +14,53 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
-    cargo build --release -p luna-app
+    cargo build --release -p luna-app -p luna-admin -p luna-launcher
+    if ($LASTEXITCODE -ne 0) { throw "cargo release build failed" }
+
     $version = (Select-String -Path "Cargo.toml" -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
     $dist = Join-Path $root "dist"
     New-Item -ItemType Directory -Force $dist | Out-Null
-    $exe = Join-Path $dist "luna.exe"
-    Copy-Item "target\release\luna.exe" $exe -Force
-    # Sign before hashing (no-op unless LUNA_SIGN_* is configured; see tools\sign.ps1).
-    & (Join-Path $PSScriptRoot "sign.ps1") $exe
-    if ($LASTEXITCODE -ne 0) { throw "signing failed" }
-    $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+    Get-ChildItem $dist -Filter "luna*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force
+    Get-ChildItem $dist -Filter "luna-*.zip" -ErrorAction SilentlyContinue | Remove-Item -Force
+
+    $stage = Join-Path $dist ".stage-$PID"
+    if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+    New-Item -ItemType Directory -Force $stage | Out-Null
+    try {
+        $bins = @("luna.exe", "luna-admin.exe", "luna-launcher.exe")
+        $sign = Join-Path $PSScriptRoot "sign.ps1"
+        foreach ($name in $bins) {
+            $src = Join-Path "target\release" $name
+            if (-not (Test-Path $src)) { throw "missing release binary: $src" }
+            $dst = Join-Path $stage $name
+            Copy-Item $src $dst -Force
+            # Sign before hashing/archiving (no-op unless LUNA_SIGN_* is configured; see tools\sign.ps1).
+            & $sign $dst
+            if ($LASTEXITCODE -ne 0) { throw "signing failed for $name" }
+        }
+
+        $standaloneExe = Join-Path $dist "luna.exe"
+        Copy-Item (Join-Path $stage "luna.exe") $standaloneExe -Force
+
+        $zipName = "luna-$version.zip"
+        $zipPath = Join-Path $dist $zipName
+        Compress-Archive -Path (Join-Path $stage "*.exe") -DestinationPath $zipPath -Force
+    }
+    finally {
+        if (Test-Path $stage) { Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    $exeHash = (Get-FileHash $standaloneExe -Algorithm SHA256).Hash.ToLower()
+    $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
     $manifest = [ordered]@{
-        version = $version
-        url     = "https://github.com/$Repo/releases/download/v$version/luna.exe"
-        sha256  = $hash
+        version        = $version
+        url            = "https://github.com/$Repo/releases/download/v$version/luna.exe"
+        sha256         = $exeHash
+        package_url    = "https://github.com/$Repo/releases/download/v$version/$zipName"
+        package_sha256 = $zipHash
     }
     $manifest | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $dist "latest.json")
-    Write-Host "Luna $version -> $dist (tag the release v$version)"
+    Write-Host "Luna $version -> $dist\$zipName + luna.exe (tag the release v$version)"
 }
 finally {
     Pop-Location

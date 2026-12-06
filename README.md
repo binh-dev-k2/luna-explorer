@@ -25,7 +25,8 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-Run `target\release\luna.exe [folder]`. Set `LUNA_TRACE=1` to write `luna-trace.log`.
+Run `target\release\luna.exe [folder]`. Set `LUNA_TRACE=1` to write `luna-trace.log`, or
+`LUNA_BENCH=<path>` to log startup/first-frame and folder-listing timings for benchmarking.
 
 ## Layout
 | Path | What |
@@ -39,5 +40,5 @@ Run `target\release\luna.exe [folder]`. Set `LUNA_TRACE=1` to write `luna-trace.
 
 ## Release
 Push a `v<version>` tag: the workflow tests the code, runs `tools/make-release.ps1` and
-attaches `luna.exe` and `latest.json` to a draft GitHub release. Publishing that release
-makes installed copies update.
+attaches `luna.exe`, `luna-<version>.zip` and `latest.json` to a draft GitHub release.
+Publishing that release makes installed copies update.

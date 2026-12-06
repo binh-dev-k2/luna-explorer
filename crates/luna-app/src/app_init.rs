@@ -123,6 +123,8 @@ impl App {
         app.load_recent();
         if open_launcher {
             let _ = app.open_launcher();
+        } else {
+            app.check_missing_helpers(false);
         }
         Ok(app)
     }

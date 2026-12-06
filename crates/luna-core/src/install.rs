@@ -58,6 +58,10 @@ impl Layout {
     }
 }
 
+pub fn data_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Luna"))
+}
+
 fn io(e: std::io::Error, what: &Path) -> CoreError {
     CoreError::from_win32(
         e.raw_os_error().unwrap_or(0) as u32,
@@ -65,19 +69,24 @@ fn io(e: std::io::Error, what: &Path) -> CoreError {
     )
 }
 
-/// Copies `src` into the layout, creates the shortcut and the Apps entry. Returns the
-/// installed exe. Requires COM on the calling thread.
+/// Copies `src` and sibling helper binaries (`luna-admin.exe`, `luna-launcher.exe`) into the
+/// layout, creates the shortcut and the Apps entry. Requires COM on the calling thread.
 pub fn install(src: &Path, layout: &Layout, version: &str) -> Result<PathBuf, CoreError> {
     std::fs::create_dir_all(&layout.dir).map_err(|e| io(e, &layout.dir))?;
+    let _ = crate::autostart::stop_resident(Some(&layout.dir));
     let exe = layout.exe();
     if !layout.is_installed_exe(src) {
         std::fs::copy(src, &exe).map_err(|e| io(e, &exe))?;
     }
-    for helper in ["luna-launcher.exe", "luna-admin.exe"] {
+    for helper in ["luna-admin.exe", "luna-launcher.exe"] {
         let sib = src.with_file_name(helper);
         let dst = layout.dir.join(helper);
-        if sib.is_file() && sib != dst {
-            let _ = std::fs::copy(&sib, &dst);
+        if sib.is_file() {
+            if sib != dst {
+                std::fs::copy(&sib, &dst).map_err(|e| io(e, &dst))?;
+            }
+        } else if !dst.is_file() {
+            return Err(CoreError::NotFound(sib.to_string_lossy().into_owned()));
         }
     }
     if let Some(dir) = layout.shortcut.parent() {
@@ -98,21 +107,46 @@ pub fn install(src: &Path, layout: &Layout, version: &str) -> Result<PathBuf, Co
     )?;
     winreg::set_dword(key, "NoModify", 1)?;
     winreg::set_dword(key, "NoRepair", 1)?;
-    let kb = std::fs::metadata(&exe).map_or(0, |m| m.len() / 1024);
+    let bytes: u64 = crate::update::BINS
+        .iter()
+        .filter_map(|name| std::fs::metadata(layout.dir.join(name)).ok())
+        .map(|m| m.len())
+        .sum();
+    let kb = bytes / 1024;
     winreg::set_dword(key, "EstimatedSize", u32::try_from(kb).unwrap_or(u32::MAX))?;
     Ok(exe)
 }
 
-/// Removes the shortcut, the Apps entry and the default-file-manager registration, then
-/// deletes the install folder once this process has exited.
-pub fn uninstall(layout: &Layout, classes: &str) -> Result<(), CoreError> {
+/// Removes the shortcut, Apps entry, HKCU autostart (`run_key`), default-file-manager HKCU
+/// registration (`classes`), optional `purge_data_dir`, and install folder (once exited).
+pub fn uninstall_with(
+    layout: &Layout,
+    classes: &str,
+    run_key: &str,
+    purge_data_dir: Option<&Path>,
+) -> Result<(), CoreError> {
+    let _ = crate::autostart::stop_resident(Some(&layout.dir));
+    crate::autostart::set_enabled(run_key, &layout.dir.join("luna-launcher.exe"), false)?;
     crate::default_fm::disable(classes)?;
     if layout.shortcut.exists() {
         std::fs::remove_file(&layout.shortcut).map_err(|e| io(e, &layout.shortcut))?;
     }
     winreg::delete_tree(&layout.uninstall_key)?;
-    remove_dir_later(&layout.dir);
+    if let Some(data) = purge_data_dir.filter(|p| p.exists()) {
+        std::fs::remove_dir_all(data).map_err(|e| io(e, data))?;
+    }
+    let running_here = std::env::current_exe()
+        .ok()
+        .is_some_and(|cur| layout.is_installed_exe(&cur));
+    if running_here || std::fs::remove_dir_all(&layout.dir).is_err() {
+        remove_dir_later(&layout.dir);
+    }
     Ok(())
+}
+
+/// Standard per-user uninstall (keeps `%LOCALAPPDATA%\Luna` settings).
+pub fn uninstall(layout: &Layout, classes: &str) -> Result<(), CoreError> {
+    uninstall_with(layout, classes, crate::autostart::RUN_KEY, None)
 }
 
 /// The running exe can't delete its own folder; a hidden `cmd` does it a moment later.
@@ -158,33 +192,94 @@ fn create_shortcut(target: &Path, lnk: &Path) -> Result<(), CoreError> {
 mod tests {
     use super::*;
 
+    fn write_fake_bundle(dir: &Path, suffix: &[u8]) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let exe = dir.join("luna.exe");
+        std::fs::write(&exe, [b"MZ fake exe ", suffix].concat()).unwrap();
+        std::fs::write(
+            dir.join("luna-admin.exe"),
+            [b"MZ fake admin ", suffix].concat(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("luna-launcher.exe"),
+            [b"MZ fake launcher ", suffix].concat(),
+        )
+        .unwrap();
+        exe
+    }
+
     #[test]
     fn installs_and_uninstalls_into_a_test_layout() {
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
         // SAFETY: Test thread initializes its own STA.
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let tmp = tempfile::tempdir().unwrap();
-        let src = tmp.path().join("build").join("luna.exe");
-        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
-        std::fs::write(&src, b"MZ fake exe").unwrap();
+        let src = write_fake_bundle(&tmp.path().join("build"), b"v1");
         let layout = Layout {
             dir: tmp.path().join("Programs").join("Luna"),
             shortcut: tmp.path().join("Start").join("Luna Explorer.lnk"),
             uninstall_key: r"Software\LunaTest\install\Uninstall".to_owned(),
         };
+        let run_key = r"Software\LunaTest\install\Run";
+        let classes_key = r"Software\LunaTest\install\Classes";
+        let data_dir = tmp.path().join("LocalData").join("Luna");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(data_dir.join("settings.ini"), "density=compact\n").unwrap();
+
         winreg::delete_tree(r"Software\LunaTest\install").unwrap();
         assert!(!layout.is_installed());
         let exe = install(&src, &layout, "1.2.3").unwrap();
-        assert_eq!(std::fs::read(&exe).unwrap(), b"MZ fake exe");
+        assert_eq!(std::fs::read(&exe).unwrap(), b"MZ fake exe v1");
+        assert!(layout.dir.join("luna-admin.exe").is_file());
+        assert!(layout.dir.join("luna-launcher.exe").is_file());
         assert!(layout.shortcut.exists());
         assert!(layout.is_installed());
         assert!(layout.is_installed_exe(&exe) && !layout.is_installed_exe(&src));
         let un = winreg::get_str(&layout.uninstall_key, Some("UninstallString")).unwrap();
         assert!(un.ends_with("--uninstall") && un.contains("luna.exe"));
+        // Simulate autostart enabled under test Run key before uninstalling.
+        crate::autostart::set_enabled(run_key, &layout.dir.join("luna-launcher.exe"), true)
+            .unwrap();
+        assert!(crate::autostart::is_enabled(
+            run_key,
+            &layout.dir.join("luna-launcher.exe")
+        ));
         // Reinstalling from the installed copy must not try to copy onto itself.
         install(&exe, &layout, "1.2.4").unwrap();
-        uninstall(&layout, r"Software\LunaTest\install\Classes").unwrap();
+        // Default uninstall keeps user settings in `data_dir` when purge is `None`.
+        uninstall_with(&layout, classes_key, run_key, None).unwrap();
         assert!(!layout.shortcut.exists() && !layout.is_installed());
+        assert!(!crate::autostart::is_enabled(
+            run_key,
+            &layout.dir.join("luna-launcher.exe")
+        ));
+        assert!(data_dir.join("settings.ini").is_file());
+        assert!(!layout.dir.exists());
+
+        // Optional purge deletes user settings dir when explicitly requested.
+        let exe2 = install(&src, &layout, "1.2.5").unwrap();
+        assert!(exe2.is_file());
+        uninstall_with(&layout, classes_key, run_key, Some(&data_dir)).unwrap();
+        assert!(!data_dir.exists());
         winreg::delete_tree(r"Software\LunaTest\install").unwrap();
+        winreg::prune_empty_test_root();
+    }
+
+    #[test]
+    fn install_errors_when_helper_binary_is_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("lone").join("luna.exe");
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+        std::fs::write(&src, b"MZ lone").unwrap();
+        let layout = Layout {
+            dir: tmp.path().join("Programs").join("Luna"),
+            shortcut: tmp.path().join("Start").join("Luna Explorer.lnk"),
+            uninstall_key: r"Software\LunaTest\install_missing\Uninstall".to_owned(),
+        };
+        assert!(matches!(
+            install(&src, &layout, "1.2.3"),
+            Err(CoreError::NotFound(_))
+        ));
     }
 }

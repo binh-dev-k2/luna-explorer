@@ -3,17 +3,28 @@
 use super::*;
 use luna_core::install::Layout;
 use luna_core::{autostart, default_fm, update};
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, WM_CLOSE};
 
 /// Posted when a background update check or download finished.
 pub(super) const WM_UPDATE: u32 = WM_APP + 10;
 pub(super) const CLASSES: &str = r"Software\Classes";
 pub(super) const VERSION: &str = env!("CARGO_PKG_VERSION");
+const REPAIR_PROMPT_KEY: &str = "repair_prompt_day";
+
+/// Decides whether to show the missing-helper repair dialog (`force` bypasses the 1/day limit).
+pub(super) fn should_prompt_repair(
+    has_missing: bool,
+    last_prompt_day: Option<&str>,
+    today: &str,
+    force: bool,
+) -> bool {
+    has_missing && (force || last_prompt_day != Some(today))
+}
 
 pub(super) enum UpdateMsg {
     UpToDate,
     Available(update::Manifest),
     Applied(String),
+    Repaired(Vec<&'static str>),
     /// The release page or its manifest couldn't be read.
     CheckFailed,
     Failed(String),
@@ -44,16 +55,11 @@ pub(super) fn autostart_on() -> bool {
 
 /// Ensures the lightweight resident hotkey helper is active when the user opted into Start with Windows.
 pub(super) fn ensure_resident_running() {
-    if !autostart_on() {
+    if !autostart_on() || autostart::is_resident_running() {
         return;
     }
-    // SAFETY: Checks whether the single-instance message window is already active.
-    let alive = unsafe { FindWindowW(w!("LunaLauncherResident"), PCWSTR::null()) }
-        .is_ok_and(|h| !h.is_invalid());
-    if !alive {
-        if let Some(exe) = autostart::default_launcher_exe().filter(|p| p.is_file()) {
-            let _ = std::process::Command::new(exe).spawn();
-        }
+    if let Some(exe) = autostart::default_launcher_exe() {
+        autostart::start_resident(&exe);
     }
 }
 
@@ -123,13 +129,7 @@ impl App {
             ensure_resident_running();
             self.say(crate::i18n::ts("Start with Windows enabled"));
         } else {
-            // SAFETY: Sends a graceful shutdown `WM_CLOSE` to our resident hotkey daemon if running.
-            if let Ok(hwnd) = unsafe { FindWindowW(w!("LunaLauncherResident"), PCWSTR::null()) } {
-                if !hwnd.is_invalid() {
-                    // SAFETY: `hwnd` is our own `HWND_MESSAGE` resident window.
-                    let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
-                }
-            }
+            autostart::stop_resident(None);
             self.say(crate::i18n::ts("Start with Windows disabled"));
         }
     }
@@ -155,14 +155,47 @@ impl App {
         }
     }
 
-    /// "Updates" chip: check, or install a found update.
+    /// Prompts the user (without downloading silently, at most 1x/day at startup unless `force`)
+    /// when installed `luna.exe` lacks helper exes.
+    pub(super) fn check_missing_helpers(&mut self, force: bool) {
+        if !installed_here() {
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let missing = update::missing_helpers(&exe);
+        if missing.is_empty() {
+            return;
+        }
+        let day = today().to_string();
+        let last = self.prefs.get(REPAIR_PROMPT_KEY);
+        if !should_prompt_repair(true, last.as_deref(), &day, force) {
+            return;
+        }
+        let _ = self.prefs.update(|s| s.set(REPAIR_PROMPT_KEY, &day));
+        self.open_confirm_repair(&missing);
+    }
+
+    pub(super) fn repair_helpers_clicked(&mut self) {
+        self.say(crate::i18n::ts("Downloading the update\u{2026}"));
+        self.run_update_worker(UpdateTask::Repair);
+    }
+
+    /// "Updates" chip: install a ready update, offer helper repair if needed, or check GitHub.
     pub(super) fn update_clicked(&mut self) {
         if let Some(m) = self.update_ready.take() {
             self.say(crate::i18n::ts("Downloading the update\u{2026}"));
-            self.update_in_background(Some(m));
+            self.run_update_worker(UpdateTask::Apply(m));
+        } else if installed_here()
+            && std::env::current_exe()
+                .ok()
+                .is_some_and(|p| !update::missing_helpers(&p).is_empty())
+        {
+            self.check_missing_helpers(true);
         } else {
             self.say(crate::i18n::ts("Checking for updates\u{2026}"));
-            self.update_in_background(None);
+            self.run_update_worker(UpdateTask::Check);
         }
     }
 
@@ -179,11 +212,11 @@ impl App {
         });
         if due {
             self.update_quiet = true;
-            self.update_in_background(None);
+            self.run_update_worker(UpdateTask::Check);
         }
     }
 
-    fn update_in_background(&mut self, apply: Option<update::Manifest>) {
+    fn run_update_worker(&mut self, task: UpdateTask) {
         let tx = self.update_tx.clone();
         let hwnd = self.hwnd.0 as usize;
         std::thread::spawn(move || {
@@ -194,13 +227,22 @@ impl App {
                     windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
                 )
             };
-            let msg = match apply {
-                Some(m) => match std::env::current_exe().map(|exe| update::apply(&m, &exe)) {
-                    Ok(Ok(())) => UpdateMsg::Applied(m.version),
+            let msg = match task {
+                UpdateTask::Apply(m) => {
+                    match std::env::current_exe().map(|exe| update::apply(&m, &exe)) {
+                        Ok(Ok(())) => UpdateMsg::Applied(m.version),
+                        Ok(Err(e)) => UpdateMsg::Failed(e.to_string()),
+                        Err(e) => UpdateMsg::Failed(e.to_string()),
+                    }
+                }
+                UpdateTask::Repair => match std::env::current_exe().map(|exe| {
+                    update::repair_helpers(&update::version_manifest_url(VERSION), VERSION, &exe)
+                }) {
+                    Ok(Ok(added)) => UpdateMsg::Repaired(added),
                     Ok(Err(e)) => UpdateMsg::Failed(e.to_string()),
                     Err(e) => UpdateMsg::Failed(e.to_string()),
                 },
-                None => match update::check(update::MANIFEST_URL, VERSION) {
+                UpdateTask::Check => match update::check(update::MANIFEST_URL, VERSION) {
                     Ok(Some(m)) => UpdateMsg::Available(m),
                     Ok(None) => UpdateMsg::UpToDate,
                     Err(_) => UpdateMsg::CheckFailed,
@@ -232,6 +274,10 @@ impl App {
                     self.update_ready = Some(m);
                 }
                 UpdateMsg::Applied(v) => self.say(crate::i18n::updated_to(&v)),
+                UpdateMsg::Repaired(added) => {
+                    ensure_resident_running();
+                    self.say(crate::i18n::helpers_repaired(&added.join(", ")));
+                }
                 UpdateMsg::CheckFailed if quiet => {}
                 UpdateMsg::CheckFailed => {
                     self.say(crate::i18n::ts(
@@ -243,5 +289,26 @@ impl App {
             }
         }
         self.render()
+    }
+}
+
+enum UpdateTask {
+    Check,
+    Apply(update::Manifest),
+    Repair,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_prompt_repair;
+
+    #[test]
+    fn repair_prompt_is_limited_to_once_per_day_unless_forced() {
+        assert!(!should_prompt_repair(false, None, "20000", false));
+        assert!(!should_prompt_repair(false, None, "20000", true));
+        assert!(should_prompt_repair(true, None, "20000", false));
+        assert!(!should_prompt_repair(true, Some("20000"), "20000", false));
+        assert!(should_prompt_repair(true, Some("19999"), "20000", false));
+        assert!(should_prompt_repair(true, Some("20000"), "20000", true));
     }
 }

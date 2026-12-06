@@ -56,6 +56,7 @@ impl App {
             self.scene.sync_thumb(&self.gpu, &self.fonts, &zero_vp)?;
             // SAFETY: Commits this thread's pending composition changes.
             let res = unsafe { self.gpu.dcomp.Commit() };
+            crate::bench_mark("first_commit");
             self.sync_uia();
             return res;
         }
@@ -88,6 +89,7 @@ impl App {
         self.send_thumb_requests();
         // SAFETY: Commits this thread's pending composition changes.
         let res = unsafe { self.gpu.dcomp.Commit() };
+        crate::bench_mark("first_commit");
         self.sync_uia();
         res
     }

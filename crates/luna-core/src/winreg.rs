@@ -151,6 +151,14 @@ pub fn delete_value(key: &str, name: Option<&str>) -> Result<(), CoreError> {
 }
 
 #[cfg(test)]
+pub(crate) fn prune_empty_test_root() {
+    use windows::Win32::System::Registry::RegDeleteKeyW;
+    let wkey = to_wide_z(r"Software\LunaTest");
+    // SAFETY: `RegDeleteKeyW` succeeds only if `HKCU\Software\LunaTest` has no remaining subkeys.
+    let _ = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(wkey.as_ptr())) };
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -174,5 +182,6 @@ mod tests {
         delete_tree(base).unwrap();
         assert_eq!(get_str(&format!(r"{base}\a"), None), None);
         delete_tree(base).unwrap(); // deleting a missing key is fine
+        prune_empty_test_root();
     }
 }

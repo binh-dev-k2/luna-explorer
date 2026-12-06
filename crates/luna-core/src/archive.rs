@@ -83,10 +83,24 @@ pub fn compress(dir: &str, names: &[String], zip_name: &str) -> Result<String, C
     Ok(out.to_string_lossy().into_owned())
 }
 
+/// Validates `zip` (Zip Slip / Zip Bomb checks) and extracts its entries directly into `target`.
+pub fn extract_into(zip: &Path, target: &Path) -> Result<(), CoreError> {
+    let zip_s = zip.to_string_lossy();
+    crate::zip_vfs::validate_archive(&zip_s)?;
+    std::fs::create_dir_all(target)
+        .map_err(|_| CoreError::AccessDenied(target.to_string_lossy().into_owned()))?;
+    let label = zip.file_name().map_or_else(
+        || "archive".to_owned(),
+        |s| s.to_string_lossy().into_owned(),
+    );
+    let mut cmd = Command::new(tar());
+    cmd.arg("-x").arg("-f").arg(zip).arg("-C").arg(target);
+    run(&mut cmd, &label)
+}
+
 /// Extracts `zip` safely (after Zip Slip / Zip Bomb checks) into a new folder next to it,
 /// preserving any `Zone.Identifier` (Mark-of-the-Web) ADS onto extracted files.
 pub fn extract(zip: &str) -> Result<String, CoreError> {
-    crate::zip_vfs::validate_archive(zip)?;
     let motw = std::fs::read(format!("{zip}:Zone.Identifier")).ok();
     let p = Path::new(zip);
     let dir = p
@@ -98,10 +112,7 @@ pub fn extract(zip: &str) -> Result<String, CoreError> {
         |s| s.to_string_lossy().into_owned(),
     );
     let target = Path::new(&dir).join(free_name(&dir, &stem, ""));
-    std::fs::create_dir(&target).map_err(|_| CoreError::AccessDenied(dir.clone()))?;
-    let mut cmd = Command::new(tar());
-    cmd.arg("-x").arg("-f").arg(zip).arg("-C").arg(&target);
-    if let Err(e) = run(&mut cmd, &stem) {
+    if let Err(e) = extract_into(p, &target) {
         let _ = std::fs::remove_dir_all(&target);
         return Err(e);
     }

@@ -98,6 +98,7 @@ impl HostApp for App {
                     self.dirty_chrome = true;
                     self.render()?;
                     if finished {
+                        crate::bench_mark("listing_ready");
                         self.edit_after_listing()?;
                     }
                 }

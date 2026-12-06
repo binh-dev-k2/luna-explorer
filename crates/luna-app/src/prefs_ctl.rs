@@ -43,6 +43,11 @@ impl Prefs {
             windows::core::Error::new(windows::Win32::Foundation::E_FAIL, e.to_string())
         })
     }
+
+    pub fn get(&self, key: &str) -> Option<String> {
+        let path = self.path.as_deref()?;
+        Settings::load(path).get(key).map(str::to_owned)
+    }
 }
 
 /// Typed paths remembered for suggestions.

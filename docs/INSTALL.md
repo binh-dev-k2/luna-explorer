@@ -5,14 +5,14 @@
 ## Tiếng Việt
 
 ### 1. Tải về
-Vào trang **Releases** của kho GitHub và tải `luna.exe`. Đó là toàn bộ ứng dụng, đồng thời cũng là trình cài đặt.
+Vào trang **Releases** của kho GitHub và tải `luna-<phiên-bản>.zip`, sau đó **giải nén** toàn bộ vào một thư mục (gồm `luna.exe`, `luna-admin.exe` cho thao tác UAC và `luna-launcher.exe` cho phím tắt nền `Win+Alt+E`).
 
 ### 2. Cài đặt (không cần quyền Admin)
-- Chạy `luna.exe`, mở **Cài đặt** (nút bánh răng hoặc `Ctrl+,`) và bấm **Cài đặt** ở dòng *Cài đặt ứng dụng*. Hoặc chạy từ dòng lệnh:
+- Chạy `luna.exe` từ thư mục vừa giải nén, mở **Cài đặt** (nút bánh răng hoặc `Ctrl+,`) và bấm **Cài đặt** ở dòng *Cài đặt ứng dụng*. Hoặc chạy từ dòng lệnh:
   ```powershell
   .\luna.exe --install
   ```
-- Luna được chép vào `%LOCALAPPDATA%\Programs\Luna` và có shortcut trong menu Start. Ứng dụng cũng xuất hiện trong **Cài đặt Windows → Ứng dụng**.
+- Cả 3 tệp (`luna.exe`, `luna-admin.exe`, `luna-launcher.exe`) được chép vào `%LOCALAPPDATA%\Programs\Luna`, kèm shortcut trong menu Start và mục **Luna Explorer** trong **Cài đặt Windows → Ứng dụng**.
 - Nếu SmartScreen cảnh báo (bản chưa ký số), chọn **Thông tin khác → Vẫn chạy**.
 
 ### 3. Dùng Luna làm trình quản lý tệp mặc định
@@ -24,25 +24,25 @@ Thùng rác, Control Panel và các thư mục đặc biệt khác vẫn mở b�
 Đặt **Trình quản lý tệp mặc định** thành **Tắt**. Gỡ cài đặt Luna cũng tự tắt thiết lập này.
 
 ### 5. Cập nhật
-Bản đã cài tự kiểm tra bản mới mỗi ngày một lần, và báo trên thanh trạng thái khi có. Bấm **Cập nhật** trong Cài đặt để kiểm tra ngay. Bấm lần nữa để tải bản mới về; Luna kiểm tra SHA-256 trước khi thay file. Khởi động lại Luna để dùng bản mới.
+Bản đã cài tự kiểm tra bản mới mỗi ngày một lần, và báo trên thanh trạng thái khi có. Bấm **Cập nhật** trong Cài đặt để kiểm tra ngay; bấm lần nữa để tải gói `luna-<phiên-bản>.zip` (hoặc `luna.exe` nếu manifest cũ). Luna kiểm tra SHA-256 trước khi giải nén, tạm dừng `luna-launcher.exe` (nếu đang chạy), hoán đổi đồng bộ cả 3 tệp kèm rollback nếu có lỗi, rồi khởi động lại launcher. Nếu vừa nâng cấp từ v0.1.0 khiến thiếu `luna-admin.exe`/`luna-launcher.exe`, Luna sẽ đề nghị tải gói của đúng phiên bản hiện tại để bổ sung. Khởi động lại Luna để dùng bản mới.
 
 ### 6. Gỡ cài đặt
 Vào **Cài đặt Windows → Ứng dụng → Luna Explorer → Gỡ cài đặt**, hoặc chạy:
 ```powershell
 & "$env:LOCALAPPDATA\Programs\Luna\luna.exe" --uninstall
 ```
-Cài đặt cá nhân trong `%LOCALAPPDATA%\Luna` được giữ lại. Muốn xoá hẳn thì xoá thư mục đó.
+Luna sẽ dừng `luna-launcher.exe`, gỡ tự khởi động (HKCU `Run`), gỡ đặt làm trình quản lý tệp mặc định (HKCU), xoá shortcut và thư mục `%LOCALAPPDATA%\Programs\Luna`. Cài đặt cá nhân trong `%LOCALAPPDATA%\Luna` (`settings.ini`) được **giữ lại** trừ khi bạn chọn xoá khi được hỏi (hoặc truyền `--purge`).
 
 ---
 
 ## English
 
 ### 1. Download
-Get `luna.exe` from the GitHub **Releases** page. It is the whole app and its own installer.
+Get `luna-<version>.zip` from the GitHub **Releases** page and **extract** all files into a folder (`luna.exe`, `luna-admin.exe` for UAC elevation, and `luna-launcher.exe` for the resident `Win+Alt+E` hotkey).
 
 ### 2. Install (no admin rights)
-- Run `luna.exe`, open **Settings** (gear button or `Ctrl+,`) and click **Install** on the *Installation* row, or run `luna.exe --install`.
-- Luna is copied to `%LOCALAPPDATA%\Programs\Luna`, gets a Start-menu shortcut and appears in **Windows Settings → Apps**.
+- Run `luna.exe` from the extracted folder, open **Settings** (gear button or `Ctrl+,`) and click **Install** on the *Installation* row, or run `luna.exe --install`.
+- All three binaries (`luna.exe`, `luna-admin.exe`, `luna-launcher.exe`) are copied to `%LOCALAPPDATA%\Programs\Luna`, a Start-menu shortcut is created, and **Luna Explorer** appears in **Windows Settings → Apps**.
 - If SmartScreen warns about an unsigned download, choose **More info → Run anyway**.
 
 ### 3. Make Luna the default file manager
@@ -54,7 +54,7 @@ Recycle Bin, Control Panel and other special folders keep opening in Explorer.
 Set **Default file manager** to **Off**. Uninstalling Luna does this as well.
 
 ### 5. Updates
-Installed copies check once a day and announce a new version in the status bar. **Updates** in Settings checks right away. Click it again to download; Luna verifies the SHA-256 before swapping the exe. Restart Luna to use the new version.
+Installed copies check once a day and announce a new version in the status bar. **Updates** in Settings checks right away; click it again to download `luna-<version>.zip` (with `luna.exe` fallback for legacy manifests). Luna verifies the SHA-256 checksum before extracting, stops `luna-launcher.exe` if running, swaps all 3 binaries with rollback on failure, and restarts the launcher. If you upgraded from v0.1.0 and `luna-admin.exe` or `luna-launcher.exe` is missing in the install folder, Luna will offer to download the matching release package to add them. Restart Luna to use the new version.
 
 ### 6. Uninstall
-Use **Windows Settings → Apps → Luna Explorer → Uninstall**, or run `luna.exe --uninstall` from the install folder. Your settings in `%LOCALAPPDATA%\Luna` are kept; delete that folder to remove them too.
+Use **Windows Settings → Apps → Luna Explorer → Uninstall**, or run `luna.exe --uninstall` from the install folder. Luna stops `luna-launcher.exe`, removes the HKCU `Run` autostart entry, restores File Explorer in HKCU, and removes the shortcut and `%LOCALAPPDATA%\Programs\Luna`. Your settings in `%LOCALAPPDATA%\Luna` (`settings.ini`) are **kept** unless you choose to delete them when prompted (or pass `--purge`).
