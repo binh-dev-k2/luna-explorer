@@ -11,6 +11,8 @@ param(
     [string]$Repo = "binh-dev-k2/luna-explorer"
 )
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
@@ -44,7 +46,13 @@ try {
 
         $zipName = "luna-$version.zip"
         $zipPath = Join-Path $dist $zipName
-        Compress-Archive -Path (Join-Path $stage "*.exe") -DestinationPath $zipPath -Force
+        if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+        [System.IO.Compression.ZipFile]::CreateFromDirectory(
+            $stage,
+            $zipPath,
+            [System.IO.Compression.CompressionLevel]::Optimal,
+            $false
+        )
     }
     finally {
         if (Test-Path $stage) { Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue }
