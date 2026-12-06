@@ -73,8 +73,12 @@ pub fn defer(f: Box<dyn FnOnce()>) {
 }
 
 fn run_deferred() {
-    while let Some(f) = DEFERRED.with(|d| d.borrow_mut().pop()) {
-        f();
+    loop {
+        let batch = DEFERRED.with(|d| std::mem::take(&mut *d.borrow_mut()));
+        if batch.is_empty() {
+            return;
+        }
+        batch.into_iter().for_each(|f| f());
     }
 }
 
@@ -219,6 +223,7 @@ fn message_loop() -> Result<()> {
                 dispatch(&msg);
             }
             with_app(|a| a.tick());
+            run_deferred();
             // SAFETY: Waits for the next DWM composition (vsync pacing).
             let _ = unsafe { DwmFlush() };
         } else {
@@ -268,6 +273,7 @@ fn resize_from_client(hwnd: HWND) {
     let (w, h) = ((rc.right - rc.left) as u32, (rc.bottom - rc.top) as u32);
     if w > 0 && h > 0 {
         with_app(|a| a.resize(w, h, scale));
+        run_deferred();
     }
 }
 

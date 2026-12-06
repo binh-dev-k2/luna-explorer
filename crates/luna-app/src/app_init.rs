@@ -98,6 +98,7 @@ impl App {
             recycle: recycle_ctl::RecycleState::new(),
             view2: view2::View2State::new(),
             motion: motion_ctl::MotionState::default(),
+            uia: uia::UiaTracker::default(),
             ops_tx,
             ops_rx,
             restore: None,

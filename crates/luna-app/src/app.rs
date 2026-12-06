@@ -82,6 +82,8 @@ mod tag_ui;
 mod thumb_ctl;
 #[path = "titlebar.rs"]
 mod titlebar;
+#[path = "uia/mod.rs"]
+mod uia;
 #[path = "undo_ctl.rs"]
 mod undo_ctl;
 #[path = "view.rs"]
@@ -243,11 +245,18 @@ pub struct App {
     recycle: recycle_ctl::RecycleState,
     view2: view2::View2State,
     motion: motion_ctl::MotionState,
+    uia: uia::UiaTracker,
     ops_tx: Sender<OpResult>,
     ops_rx: Receiver<OpResult>,
     restore: Option<Restore>,
     /// One-shot status message (operation result), cleared on navigation.
     flash: Option<String>,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        uia::disconnect_window(self.hwnd);
+    }
 }
 
 impl App {

@@ -56,6 +56,13 @@ impl EditState {
         matches!(self.active, Some((Target::Address, _))).then_some(&self.view)
     }
 
+    pub fn address_text(&self) -> Option<&str> {
+        match &self.active {
+            Some((Target::Address, field)) => Some(field.text()),
+            _ => None,
+        }
+    }
+
     /// Drops any edit without repainting (navigation repaints everything anyway).
     pub fn reset(&mut self) {
         self.dragging = false;

@@ -10,6 +10,19 @@ impl App {
         }
     }
 
+    /// Replaces the live folder filter (used by UI Automation `IValueProvider::SetValue`).
+    pub(super) fn set_search_query(&mut self, query: &str) -> Result<()> {
+        if self.is_home() {
+            return Ok(());
+        }
+        if self.model.searching.take().is_some() {
+            let path = self.model.path.clone();
+            self.navigate(path, false);
+        }
+        self.apply_filter(query);
+        self.render()
+    }
+
     /// Applies the query, resetting selection and scroll.
     fn apply_filter(&mut self, query: &str) {
         self.model.set_filter(query);

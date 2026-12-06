@@ -285,6 +285,10 @@ pub(super) fn exact(s: &str) -> Option<&'static str> {
         }
         "You can restore items from the Recycle Bin." => "Bạn có thể khôi phục mục từ Thùng rác.",
         "Move" => "Chuyển",
+        "Up" => "Lên",
+        "File list" => "Danh sách tệp",
+        "Address" => "Thanh địa chỉ",
+        "Search" => "Tìm kiếm",
         "Elevated operation completed" => "Đã hoàn tất với quyền Quản trị viên",
         "Elevation cancelled" => "Đã huỷ cấp quyền Quản trị viên",
         _ => return None,

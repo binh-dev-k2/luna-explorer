@@ -55,7 +55,9 @@ impl App {
             let zero_vp = Viewport::new(self.vp.row_h, 0, self.vp.height);
             self.scene.sync_thumb(&self.gpu, &self.fonts, &zero_vp)?;
             // SAFETY: Commits this thread's pending composition changes.
-            return unsafe { self.gpu.dcomp.Commit() };
+            let res = unsafe { self.gpu.dcomp.Commit() };
+            self.sync_uia();
+            return res;
         }
         let recycle = (self.model.path == crate::recycle::RECYCLE_BIN)
             .then_some(self.recycle.visible.as_slice());
@@ -85,7 +87,9 @@ impl App {
         self.scene.sync_thumb(&self.gpu, &self.fonts, &self.vp)?;
         self.send_thumb_requests();
         // SAFETY: Commits this thread's pending composition changes.
-        unsafe { self.gpu.dcomp.Commit() }
+        let res = unsafe { self.gpu.dcomp.Commit() };
+        self.sync_uia();
+        res
     }
 
     pub(super) fn paint_toolbar(&mut self) -> Result<()> {

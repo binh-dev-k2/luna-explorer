@@ -211,7 +211,7 @@ impl App {
         Some((e, full))
     }
 
-    fn select_in_active_col(&mut self, next: usize) {
+    pub(super) fn select_in_active_col(&mut self, next: usize) {
         let list_h = self.scene.list_height();
         let row_h = row_height_px(crate::display::opts().density, self.scene.scale);
         let Some(col) = self.view2.miller.cols.get_mut(self.view2.miller.active) else {

@@ -155,7 +155,7 @@ fn is_shell_folder(target: &str) -> bool {
 
 impl App {
     /// Enter in the address bar: open the folder, reveal the file, or report what failed.
-    pub(super) fn go_to_typed(&mut self, text: &str) {
+    pub(in crate::app) fn go_to_typed(&mut self, text: &str) {
         match resolve_typed(text, &self.model.path) {
             Typed::Empty => {}
             Typed::Home => self.navigate(HOME.to_owned(), true),

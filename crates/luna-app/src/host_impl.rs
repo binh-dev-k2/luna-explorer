@@ -52,6 +52,9 @@ impl HostApp for App {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<LRESULT> {
+        if msg == windows::Win32::UI::WindowsAndMessaging::WM_GETOBJECT {
+            return self.uia_wm_getobject(hwnd, wparam, lparam);
+        }
         self.titlebar_raw_message(hwnd, msg, wparam, lparam)
     }
 
@@ -203,6 +206,11 @@ impl HostApp for App {
                 }
             }
             watch_ctl::WM_DIRCHANGED => self.on_dir_changed(),
+            uia::WM_UIA_CMD => self.drain_uia_commands()?,
+            windows::Win32::UI::WindowsAndMessaging::WM_MOVE => {
+                self.sync_uia();
+                return Ok(false);
+            }
             dnd_ctl::WM_DROPQUERY => self.on_drop_query(lparam)?,
             dnd_ctl::WM_DROPPED => self.on_dropped(true)?,
             dnd_ctl::WM_PINDROP => self.on_pin_drop()?,
