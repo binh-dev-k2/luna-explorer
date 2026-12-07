@@ -87,11 +87,16 @@ fn default_label(kind: DriveKind) -> &'static str {
 
 /// All logical drives, A..Z order.
 pub fn drives() -> Vec<Drive> {
+    drive_roots().into_iter().map(drive_info).collect()
+}
+
+/// Root paths (`C:\`, …) of present drive letters, without touching the volumes.
+pub fn drive_roots() -> Vec<String> {
     // SAFETY: No arguments; returns a bitmask of present drive letters.
     let mask = unsafe { GetLogicalDrives() };
     (0..26u8)
         .filter(|i| mask & (1 << i) != 0)
-        .map(|i| drive_info(format!("{}:\\", (b'A' + i) as char)))
+        .map(|i| format!("{}:\\", (b'A' + i) as char))
         .collect()
 }
 
@@ -186,6 +191,26 @@ fn known_folder_path(id: &GUID) -> Option<String> {
     // SAFETY: Freeing the shell allocation exactly once.
     unsafe { CoTaskMemFree(Some(raw.0 as *const c_void)) };
     path.filter(|p| std::path::Path::new(p).is_dir())
+}
+
+/// `true` when `wsl.exe` exists on Windows (System32 or `PATH`) without spawning WSL.
+pub fn which_wsl() -> bool {
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let p = std::path::PathBuf::from(root)
+            .join("System32")
+            .join("wsl.exe");
+        if p.is_file() {
+            return true;
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            if dir.join("wsl.exe").is_file() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]

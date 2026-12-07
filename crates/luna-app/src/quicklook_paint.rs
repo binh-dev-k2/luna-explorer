@@ -2,6 +2,7 @@
 
 use luna_core::preview::Preview;
 use windows::core::w;
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
@@ -9,8 +10,11 @@ use windows::Win32::Graphics::Gdi::{
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DT_EXPANDTABS, DT_NOPREFIX, DT_WORDBREAK, HALFTONE,
     HDC, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, GetClientRect, GetWindowRect, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+};
 
 pub(super) fn client(hwnd: HWND) -> RECT {
     let mut r = RECT::default();
@@ -33,10 +37,15 @@ fn colors() -> (COLORREF, COLORREF) {
 /// `dc` must be a valid active paint DC for `hwnd`.
 unsafe fn draw_text(dc: HDC, rc: RECT, pad: i32, scale: f32, fg: COLORREF, text: &str) {
     let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let dip = match crate::display::opts().preview_text_size {
+        crate::display::TextSize::Small => 12.0,
+        crate::display::TextSize::Medium => 14.0,
+        crate::display::TextSize::Large => 17.0,
+    };
     // SAFETY: Valid font creation, selection, text draw, and cleanup on `dc`.
     unsafe {
         let font = CreateFontW(
-            -((14.0 * scale) as i32),
+            -((dip * scale) as i32),
             0,
             0,
             0,
@@ -140,4 +149,37 @@ pub(super) fn paint(hwnd: HWND, status: Option<&'static str>, fallback: Option<&
         }
         let _ = EndPaint(hwnd, &raw const ps);
     }
+}
+
+pub(super) fn create_window(main: HWND, class: PCWSTR) -> HWND {
+    let mut r = RECT::default();
+    // SAFETY: Reading the main window's rectangle.
+    let _ = unsafe { GetWindowRect(main, &raw mut r) };
+    let (mw, mh) = (r.right - r.left, r.bottom - r.top);
+    let (w, h) = (mw * 3 / 4, mh * 4 / 5);
+    let (x, y) = (r.left + (mw - w) / 2, r.top + (mh - h) / 2);
+    let title = luna_core::path::to_wide_z(crate::i18n::ts("Quick Preview"));
+    // SAFETY: Creating a top-level window owned by the main window with our class.
+    let hwnd = unsafe {
+        let module = GetModuleHandleW(None).unwrap_or_default();
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            PCWSTR(title.as_ptr()),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            x,
+            y,
+            w,
+            h,
+            Some(main),
+            None,
+            Some(module.into()),
+            None,
+        )
+    }
+    .unwrap_or_default();
+    if !hwnd.is_invalid() {
+        luna_ui::host::set_dark_titlebar(hwnd, luna_ui::palette::is_dark());
+    }
+    hwnd
 }

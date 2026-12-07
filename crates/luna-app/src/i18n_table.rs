@@ -1,5 +1,8 @@
 //! English → Vietnamese labels (exact matches).
 
+#[path = "i18n_table_extra.rs"]
+mod extra;
+
 pub(super) fn exact(s: &str) -> Option<&'static str> {
     Some(match s {
         // Places and chrome
@@ -296,6 +299,6 @@ pub(super) fn exact(s: &str) -> Option<&'static str> {
             "Tải gói phát hành cùng phiên bản để bổ sung?"
         }
         "Download" => "Tải về",
-        _ => return None,
+        other => return extra::exact(other),
     })
 }

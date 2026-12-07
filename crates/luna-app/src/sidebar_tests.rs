@@ -233,3 +233,29 @@ fn compact_density_shrinks_sidebar_rows() {
     assert!((compact[4].bottom - compact[4].top - cd).abs() < 0.01);
     assert!(compact.last().unwrap().bottom < normal.last().unwrap().bottom);
 }
+
+#[test]
+fn custom_order_visibility_and_wsl_section() {
+    use crate::display::SidebarSectionId;
+    let (p, d) = sample();
+    display::set(Display {
+        wsl_available: true,
+        sidebar_order: [
+            SidebarSectionId::Linux,
+            SidebarSectionId::RecycleBin,
+            SidebarSectionId::Pinned,
+            SidebarSectionId::Drives,
+            SidebarSectionId::Network,
+            SidebarSectionId::Tags,
+        ],
+        sidebar_hidden_mask: 1u8 << (SidebarSectionId::Tags as u8),
+        ..Display::default()
+    });
+    let items = build(&p, &[], &d, 1.0, false);
+    display::set(Display::default());
+    assert_eq!(items[0].kind, ItemKind::Home);
+    assert_eq!(items[1].kind, ItemKind::Linux);
+    assert_eq!(items[1].path.as_deref(), Some(r"\\wsl$"));
+    assert_eq!(items[2].kind, ItemKind::RecycleBin);
+    assert!(items.iter().all(|it| !matches!(it.kind, ItemKind::Tag(..))));
+}

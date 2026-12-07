@@ -27,6 +27,8 @@ mod dnd_ctl;
 mod edit_ctl;
 #[path = "extras_ctl.rs"]
 mod extras_ctl;
+#[path = "folder_prefs.rs"]
+mod folder_prefs;
 #[path = "host_impl.rs"]
 mod host_impl;
 #[path = "index_ctl.rs"]
@@ -61,6 +63,10 @@ mod recycle_ctl;
 mod rubber;
 #[path = "search.rs"]
 mod search;
+#[path = "session_ctl.rs"]
+mod session_ctl;
+#[path = "settings_apply.rs"]
+mod settings_apply;
 #[path = "settings_ctl.rs"]
 mod settings_ctl;
 #[path = "sidebar_ctl.rs"]
@@ -171,6 +177,7 @@ pub struct App {
     edit: edit_ctl::EditState,
     watch: watch_ctl::Watching,
     prefs: prefs_ctl::Prefs,
+    folder_prefs: folder_prefs::FolderPrefs,
     thumbs: thumb_ctl::Thumbs,
     /// Column edge being dragged.
     col_drag: Option<crate::columns::Col>,
@@ -206,7 +213,10 @@ pub struct App {
     shortcuts_open: bool,
     settings_open: bool,
     settings_tab: crate::settings_panel::SettingsTab,
+    settings_scroll: f32,
     settings_hot: Option<crate::settings_panel::Choice>,
+    pub(super) recording_hotkey: bool,
+    pub(super) hotkey_msg: Option<String>,
     /// Background pane state in split view.
     split_other: Option<tabs::TabState>,
     /// Draw the focus mark on the header (off while painting a pane going to the background).
@@ -256,12 +266,19 @@ pub struct App {
     ops_tx: Sender<OpResult>,
     ops_rx: Receiver<OpResult>,
     restore: Option<Restore>,
+    initial_rect: Option<(i32, i32, i32, i32, bool)>,
+    session_sync: session_ctl::SessionSync,
+    power_notify: Option<windows::Win32::System::Power::HPOWERNOTIFY>,
     /// One-shot status message (operation result), cleared on navigation.
     flash: Option<String>,
 }
 
 impl Drop for App {
     fn drop(&mut self) {
+        if let Some(h) = self.power_notify.take() {
+            // SAFETY: Unregisters power setting notification handle created in `App::new`.
+            let _ = unsafe { windows::Win32::System::Power::UnregisterPowerSettingNotification(h) };
+        }
         uia::disconnect_window(self.hwnd);
     }
 }
@@ -295,6 +312,7 @@ impl App {
         );
         self.scene
             .repaint_visible(&self.fonts, &self.icons, &self.model.entries, &style)?;
+        self.sync_auto_preview()?;
         self.update_preview();
         if crate::quicklook::is_open() && self.rubber.is_none() {
             self.schedule_quicklook();

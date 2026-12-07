@@ -18,8 +18,12 @@ impl App {
         }
         let s = self.scene.scale;
         let (a, b) = crate::layout::address_bar_x(self.scene.width as f32, s);
-        let y = self.scene.toolbar_h() as f32 - 4.0 * s;
         let h = (self.edit.suggest.len() as f32 * ROW_DIP + 2.0 * PAD_DIP) * s;
+        let y = if self.scene.toolbar_bottom() {
+            (self.scene.toolbar_y() as f32 - h + 4.0 * s).max(0.0)
+        } else {
+            (self.scene.toolbar_y() + self.scene.toolbar_row_h()) as f32 - 4.0 * s
+        };
         Some((a, y, b - a, h))
     }
 
@@ -34,10 +38,15 @@ impl App {
             .as_ref()
             .map(|(_, f)| f.text().to_owned())
             .unwrap_or_default();
+        let typed = if crate::display::opts().remember_history {
+            self.prefs.typed.as_slice()
+        } else {
+            &[]
+        };
         self.edit.suggest = if text.trim().is_empty() {
             Vec::new()
         } else {
-            suggestions(&text, &self.prefs.typed)
+            suggestions(&text, typed)
         };
         self.edit.pick = None;
     }
@@ -56,7 +65,9 @@ impl App {
             VK_DOWN | VK_UP => {
                 if self.edit.suggest.is_empty() {
                     // Down on an untouched bar lists the typed history.
-                    self.edit.suggest = suggestions("", &self.prefs.typed);
+                    if crate::display::opts().remember_history {
+                        self.edit.suggest = suggestions("", &self.prefs.typed);
+                    }
                     self.edit.pick = None;
                     return Some(self.edit_changed().map(|()| true));
                 }

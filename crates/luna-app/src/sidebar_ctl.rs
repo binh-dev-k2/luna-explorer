@@ -33,21 +33,26 @@ impl App {
             self.scene.sidebar_collapsed,
             sections_collapsed,
         );
-        let side_h = self.scene.height.saturating_sub(self.scene.toolbar_h()) as f32;
+        let side_h = self.scene.side_height() as f32;
         let visible = sidebar::list_height(side_h, self.scene.scale);
         let (items, scroll) = sidebar::scrolled(items, self.side_scroll, visible, self.scene.scale);
         self.side_items = items;
         self.side_scroll = scroll;
+        let recent_slice = if crate::display::opts().show_home_recent {
+            self.recent.as_slice()
+        } else {
+            &[]
+        };
         let input = home::Input {
             places: &self.places,
             drives: &self.drives,
-            recent: &self.recent,
+            recent: recent_slice,
             now: luna_core::format::now_filetime(),
         };
-        let height =
-            self.scene
-                .height
-                .saturating_sub(self.scene.toolbar_h() + self.scene.status_h()) as f32;
+        let height = self
+            .scene
+            .status_y()
+            .saturating_sub(self.scene.content_top()) as f32;
         let (cards, sections) =
             home::build(&input, self.scene.list_w() as f32, height, self.scene.scale);
         self.home_cards = cards;
@@ -56,11 +61,11 @@ impl App {
 
     /// Clickable sidebar region under a window point.
     pub(super) fn sidebar_hit(&self, x: f32, y: f32) -> Option<sidebar::SideHit> {
-        let top = self.scene.toolbar_h() as f32;
-        if y < top || x < 0.0 || x >= self.scene.sidebar_w as f32 {
+        let top = self.scene.content_top() as f32;
+        let side_h = self.scene.side_height() as f32;
+        if y < top || y >= top + side_h || x < 0.0 || x >= self.scene.sidebar_w as f32 {
             return None;
         }
-        let side_h = self.scene.height.saturating_sub(self.scene.toolbar_h()) as f32;
         sidebar::hit_at(&self.side_items, y - top, side_h, self.scene.scale)
     }
 

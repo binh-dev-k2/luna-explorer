@@ -5,6 +5,7 @@ use super::*;
 /// Early startup handles and CLI launch target handed from `main()` into [`App::new`].
 pub struct LaunchArgs {
     pub start: String,
+    pub cli_explicit: bool,
     pub at: Option<(i32, i32)>,
     pub open_launcher: bool,
     pub select: Option<String>,
@@ -14,19 +15,15 @@ pub struct LaunchArgs {
 
 impl App {
     pub fn new(hwnd: HWND, dpi: u32, launch: LaunchArgs) -> Result<Self> {
-        let LaunchArgs {
-            start,
-            at,
-            open_launcher,
-            select,
-            d3d_job,
-            icon_job,
-        } = launch;
         let _span = crate::bench_span("app_new");
         let prefs = {
             let _s = crate::bench_span("prefs_load");
             prefs_ctl::Prefs::load()
         };
+        let scale = dpi as f32 / 96.0;
+        let (session, initial_rect) = session_ctl::load_session_and_placement(launch.at, scale);
+        let d3d_job = launch.d3d_job;
+        let icon_job = launch.icon_job;
         let gpu = {
             let _s = crate::bench_span("gpu_new");
             match d3d_job {
@@ -43,7 +40,6 @@ impl App {
             let _s = crate::bench_span("scene_new");
             Scene::new(&gpu, hwnd)?
         };
-        let scale = dpi as f32 / 96.0;
         let fonts = {
             let _s = crate::bench_span("fonts_new");
             Fonts::new(&gpu.dwrite, scale)?
@@ -53,6 +49,19 @@ impl App {
         let (recent_tx, recent_rx) = channel();
         let (preview_tx, preview_rx) = channel();
         let (update_tx, update_rx) = channel();
+        let session_sync = session_ctl::SessionSync::new();
+        // SAFETY: Registers main window for live Windows Battery Saver transitions.
+        let power_notify = unsafe {
+            use windows::Win32::System::Power::RegisterPowerSettingNotification;
+            use windows::Win32::System::SystemServices::GUID_POWER_SAVING_STATUS;
+            use windows::Win32::UI::WindowsAndMessaging::REGISTER_NOTIFICATION_FLAGS;
+            RegisterPowerSettingNotification(
+                windows::Win32::Foundation::HANDLE(hwnd.0),
+                &GUID_POWER_SAVING_STATUS,
+                REGISTER_NOTIFICATION_FLAGS(0),
+            )
+            .ok()
+        };
         let places = {
             let _s = crate::bench_span("places_known");
             places::known_folders()
@@ -77,6 +86,7 @@ impl App {
             edit: edit_ctl::EditState::default(),
             watch: watch_ctl::Watching::new(),
             prefs,
+            folder_prefs: folder_prefs::FolderPrefs::load_default(),
             thumbs: thumb_ctl::Thumbs::new(hwnd),
             col_drag: None,
             tab_drag: None,
@@ -102,11 +112,14 @@ impl App {
             first_frame_done: false,
             initial_icons_waited: false,
             icon_repaint: None,
-            open_launcher_arg: open_launcher,
+            open_launcher_arg: launch.open_launcher,
             shortcuts_open: false,
             settings_open: false,
             settings_tab: crate::settings_panel::SettingsTab::default(),
+            settings_scroll: 0.0,
             settings_hot: None,
+            recording_hotkey: false,
+            hotkey_msg: None,
             split_other: None,
             header_focus: true,
             tabs: vec![None],
@@ -147,24 +160,30 @@ impl App {
             ops_tx,
             ops_rx,
             restore: None,
+            initial_rect,
+            session_sync,
+            power_notify,
             flash: None,
         };
         {
             let _s = crate::bench_span("apply_theme");
             app.apply_theme();
         }
-        tab_drag::place_window(hwnd, at, scale);
+        tab_drag::place_window(hwnd, launch.at, scale);
         {
             let _s = crate::bench_span("navigate_init");
-            app.navigate(start, false);
-        }
-        if let Some(name) = select {
-            app.restore = Some(Restore {
-                offset: 0.0,
-                names: vec![name.clone()],
-                focus: Some(name),
-                reveal: true,
-            });
+            app.apply_startup(
+                &LaunchArgs {
+                    start: launch.start,
+                    cli_explicit: launch.cli_explicit,
+                    at: launch.at,
+                    open_launcher: launch.open_launcher,
+                    select: launch.select,
+                    d3d_job: None,
+                    icon_job: None,
+                },
+                &session,
+            );
         }
         Ok(app)
     }
@@ -291,6 +310,32 @@ impl App {
         self.view2.dirsize.cancel_all();
         self.view2.groups = None;
         self.view2.tags.entry_tags.clear();
+        let d = crate::display::opts();
+        let special_target = target == HOME
+            || target == crate::recycle::RECYCLE_BIN
+            || target.starts_with(luna_core::tags::TAG_PREFIX);
+        if !special_target {
+            let pref = self.folder_prefs.get(&target);
+            if d.per_folder_sort {
+                if let Some((sort, desc)) = pref.and_then(|p| p.sort) {
+                    self.model.sort = sort;
+                    self.model.descending = desc;
+                } else {
+                    self.model.sort = luna_core::sort::SortKey::Name;
+                    self.model.descending = false;
+                }
+                self.view2.group_by = pref
+                    .and_then(|p| p.group_by)
+                    .unwrap_or(luna_core::group::GroupBy::None);
+            }
+            if d.per_folder_view {
+                if let Some(v) = pref.and_then(|p| p.view) {
+                    self.view = v;
+                } else if self.first_frame_done {
+                    self.view = d.view;
+                }
+            }
+        }
         let _ = self.dismiss_tag_popup();
         let hwnd = self.hwnd.0 as usize;
         if target == HOME {
@@ -339,5 +384,6 @@ impl App {
         self.dirty_chrome = true;
         // Errors here only affect layout; the next resize retries.
         let _ = self.apply_preview_layout();
+        self.save_session();
     }
 }

@@ -42,6 +42,7 @@ impl App {
         if self.is_home() || self.is_recycle() {
             return Ok(());
         }
+        self.remember_search(query);
         self.search_active = false;
         self.model.search(query, self.listing_notify());
         self.sel.reset(0);

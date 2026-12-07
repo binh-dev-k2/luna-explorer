@@ -32,7 +32,7 @@ impl View2State {
             group_by: GroupBy::None,
             collapsed: HashSet::new(),
             groups: None,
-            dirsize: dirsize_ctl::DirSizeState::default(),
+            dirsize: dirsize_ctl::DirSizeState::load_default(),
             tags: tag_ctl::TagState::load(),
             miller: miller_ctl::MillerState::default(),
             index: index_ctl::IndexState::default(),
@@ -88,6 +88,19 @@ impl App {
     pub(super) fn cycle_group_by(&mut self) -> Result<()> {
         self.view2.group_by = self.view2.group_by.next();
         self.view2.collapsed.clear();
+        if crate::display::opts().per_folder_sort
+            && !self.is_home()
+            && !self.is_recycle()
+            && !self.is_tag_view()
+        {
+            self.folder_prefs.set_sort_group(
+                &self.model.path,
+                self.model.sort,
+                self.model.descending,
+                self.view2.group_by,
+            );
+            self.folder_prefs.save_default();
+        }
         self.rebuild_groups();
         self.vp.row_h = self.row_height();
         self.vp.count = self.virtual_rows();
@@ -141,9 +154,13 @@ impl App {
         self.view2
             .tags
             .sync_folder(&self.model.path, &self.model.entries);
-        self.view2
-            .dirsize
-            .schedule(&self.model.path, &self.model.entries, self.hwnd);
+        if crate::display::opts().dir_sizes {
+            self.view2
+                .dirsize
+                .schedule(&self.model.path, &self.model.entries, self.hwnd);
+        } else {
+            self.view2.dirsize.cancel_and_clear_current();
+        }
         if self.is_columns_view() && self.view2.miller.cols.is_empty() {
             self.sync_miller_to_current();
         }
@@ -154,6 +171,7 @@ impl App {
         if names.is_empty() || self.view != crate::layout::View::Details || self.is_recycle() {
             return Ok(());
         }
+        self.view2.dirsize.save_default();
         let rows: Vec<usize> = self
             .model
             .entries
@@ -238,7 +256,8 @@ impl App {
             Action::Tag => {
                 let slots = crate::actionbar::layout(self.scene.list_w() as f32, s);
                 let ax = self.scene.list_x() as f32 + slots[Action::Tag.idx()].1;
-                let ay = (self.scene.toolbar_h() as f32 + crate::layout::ACTIONBAR_DIP * s).round();
+                let ay =
+                    (self.scene.content_top() as f32 + crate::layout::ACTIONBAR_DIP * s).round();
                 return self.open_tag_picker(ax, ay);
             }
         }

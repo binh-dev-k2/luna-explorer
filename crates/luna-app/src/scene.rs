@@ -180,13 +180,48 @@ impl Scene {
         self.tabs_h() + self.toolbar_row_h()
     }
 
+    pub fn toolbar_bottom(&self) -> bool {
+        crate::display::opts().toolbar_bottom
+    }
+
+    fn bands(&self) -> (u32, u32, u32, u32) {
+        crate::layout::chrome_vertical_bands(
+            self.height,
+            self.tabs_h(),
+            self.toolbar_row_h(),
+            self.header_h(),
+            self.status_h(),
+            self.toolbar_bottom(),
+        )
+    }
+
+    /// Top Y pixel of the sidebar, content header, Home page, and preview pane.
+    pub fn content_top(&self) -> u32 {
+        self.bands().0
+    }
+
+    /// Top Y pixel of the navigation/address/search toolbar.
+    pub fn toolbar_y(&self) -> u32 {
+        self.bands().1
+    }
+
+    /// Top Y pixel of the status bar.
+    pub fn status_y(&self) -> u32 {
+        self.bands().2
+    }
+
+    /// Vertical span for the sidebar and preview pane between `content_top` and the bottom edge/toolbar.
+    pub fn side_height(&self) -> u32 {
+        self.height.saturating_sub(self.toolbar_h())
+    }
+
     pub fn header_h(&self) -> u32 {
         ((crate::layout::ACTIONBAR_DIP + HEADER_DIP) * self.scale).round() as u32
     }
 
     /// Top of the list area.
     pub fn list_top(&self) -> u32 {
-        self.toolbar_h() + self.header_h()
+        self.content_top() + self.header_h()
     }
 
     pub fn status_h(&self) -> u32 {
@@ -194,8 +229,7 @@ impl Scene {
     }
 
     pub fn list_height(&self) -> f32 {
-        self.height
-            .saturating_sub(self.list_top() + self.status_h()) as f32
+        self.bands().3 as f32
     }
 
     pub fn crumb_path(&self, i: usize) -> Option<&str> {
@@ -227,14 +261,14 @@ impl Scene {
             } else {
                 -100_000.0
             })?;
-            self.preview.SetOffsetY2(self.toolbar_h() as f32)?;
+            self.preview.SetOffsetY2(self.content_top() as f32)?;
         }
         // SAFETY: Positioning our own visuals.
         unsafe {
-            self.toolbar.SetOffsetY2(self.tabs_h() as f32)?;
+            self.toolbar.SetOffsetY2(self.toolbar_y() as f32)?;
             self.sidebar
                 .SetOffsetX2(if self.sidebar_w == 0 { -100_000.0 } else { 0.0 })?;
-            self.sidebar.SetOffsetY2(self.toolbar_h() as f32)?;
+            self.sidebar.SetOffsetY2(self.content_top() as f32)?;
         }
         self.position_panes()?;
         self.pane.thumb_h = 0;
@@ -347,35 +381,5 @@ impl Scene {
             paint::rows(&mut p, icons, entries, range, style);
             Ok(())
         })
-    }
-
-    pub fn sync_thumb(&mut self, gpu: &GpuDevice, fonts: &Fonts, vp: &Viewport) -> Result<()> {
-        let (h, y) = thumb_geometry(vp, MIN_THUMB_DIP * self.scale);
-        let w = (SCROLLBAR_DIP * self.scale).round().max(2.0) as u32;
-        let h_px = h.round().max(1.0) as u32;
-        if self.pane.thumb_h != h_px {
-            let surface = new_surface(gpu, w, h_px)?;
-            draw_surface(&surface, full(w, h_px), palette().transparent, |dc| {
-                let p = Painter::new(dc, fonts, self.scale)?;
-                let r = luna_render::px_rect(0.0, 0.0, w as f32, h_px as f32);
-                p.fill_round(r, w as f32 / 2.0, palette().thumb);
-                Ok(())
-            })?;
-            // SAFETY: Attaching a surface from the same device.
-            unsafe { self.pane.thumb.SetContent(&surface)? };
-            self.pane.thumb_h = h_px;
-        }
-        let x = if vp.max_offset() > 0.0 {
-            (self.list_x() + self.list_w()) as f32 - w as f32 - 3.0 * self.scale
-        } else {
-            -1000.0
-        };
-        // SAFETY: Moving our own visual.
-        unsafe {
-            self.pane.thumb.SetOffsetX2(x)?;
-            self.pane
-                .thumb
-                .SetOffsetY2((self.list_top() as f32 + y).round())
-        }
     }
 }

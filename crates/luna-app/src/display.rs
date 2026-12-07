@@ -1,9 +1,12 @@
-//! Display preferences shared by every pane: hidden files, extensions, thumbnails, theme,
-//! the default view and the UI language. Read during painting, so they live in a UI-thread cell like the palette.
+//! Display & behavior preferences shared by every pane and persisted in `settings.ini`.
+//! Stored in a UI-thread `Cell` for fast zero-allocation reads during painting.
+
+#[path = "display_prefs.rs"]
+mod prefs_io;
 
 use std::cell::Cell;
 
-use crate::i18n::{self, Lang};
+use crate::i18n::Lang;
 use crate::layout::View;
 use luna_core::settings::Settings;
 use luna_ui::palette::Mode;
@@ -11,13 +14,60 @@ use luna_ui::palette::Mode;
 /// UI spacing density for lists, sidebar, and toolbar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Density {
+    Compact,
     #[default]
     Normal,
-    Compact,
+    Spacious,
 }
+
+/// Startup page/session behavior when launching Luna without a target folder argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum StartupMode {
+    #[default]
+    Home,
+    LastFolder,
+    RestoreTabs,
+}
+
+/// Text/code font size in the preview pane and Quick Preview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TextSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+/// Sidebar sections whose visibility and display order can be customized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum SidebarSectionId {
+    #[default]
+    Pinned = 0,
+    Drives = 1,
+    RecycleBin = 2,
+    Network = 3,
+    Linux = 4,
+    Tags = 5,
+}
+
+pub const DEFAULT_SIDEBAR_ORDER: [SidebarSectionId; 6] = [
+    SidebarSectionId::Pinned,
+    SidebarSectionId::Drives,
+    SidebarSectionId::RecycleBin,
+    SidebarSectionId::Network,
+    SidebarSectionId::Linux,
+    SidebarSectionId::Tags,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Display {
+    // Group A
+    pub startup_mode: StartupMode,
+    // Group B
+    pub per_folder_sort: bool,
+    pub per_folder_view: bool,
+    // Group C
     pub hidden: bool,
     pub extensions: bool,
     pub thumbnails: bool,
@@ -25,22 +75,57 @@ pub struct Display {
     pub theme: Mode,
     pub density: Density,
     pub visual_effects: bool,
-    pub smooth_animations: bool,
+    pub smooth_scroll: bool,
+    pub reduce_motion: bool,
     pub view: View,
     pub lang: Lang,
     pub sidebar_collapsed: bool,
     pub sidebar_sections_collapsed: u8,
     pub thumb_size: u16,
+    pub show_home_recent: bool,
+    pub show_sidebar_tags: bool,
+    pub dir_sizes: bool,
+    pub thumb_disk_cache: bool,
+    pub thumb_cache_limit_mb: u16,
+    pub cloud_status: bool,
+    // Group D
+    pub toolbar_bottom: bool,
+    pub sidebar_order: [SidebarSectionId; 6],
+    pub sidebar_hidden_mask: u8,
+    pub intercept_show_in_folder: bool,
+    // Group E
+    pub browse_zip: bool,
+    pub shell_extensions: bool,
+    pub menu_quick_actions: bool,
+    pub pdf_internet_thumbs: bool,
+    // Group F
+    pub quick_preview_space: bool,
+    pub auto_preview_pane: bool,
+    pub office_preview_handler: bool,
+    pub preview_text_size: TextSize,
+    pub preview_pretty: bool,
+    pub preview_markdown: bool,
+    pub preview_mute_video: bool,
+    // Group G
     pub search_index: bool,
-    /// Live system state (registry/disk), shown in Settings but not stored in the file.
+    pub index_system_folders: bool,
+    pub index_paused: bool,
+    pub remember_history: bool,
+    // Group H
+    pub launcher_global_hotkey: bool,
+    // Live system state (not stored directly as booleans in Display).
     pub default_fm: bool,
     pub installed: bool,
     pub autostart: bool,
+    pub wsl_available: bool,
 }
 
 impl Default for Display {
     fn default() -> Self {
         Self {
+            startup_mode: StartupMode::Home,
+            per_folder_sort: false,
+            per_folder_view: false,
             hidden: false,
             extensions: true,
             thumbnails: true,
@@ -48,119 +133,64 @@ impl Default for Display {
             theme: Mode::System,
             density: Density::Normal,
             visual_effects: true,
-            smooth_animations: true,
+            smooth_scroll: true,
+            reduce_motion: false,
             view: View::Details,
             lang: Lang::English,
             sidebar_collapsed: false,
             sidebar_sections_collapsed: 0,
             thumb_size: crate::grid::DEFAULT_THUMB_DIP,
+            show_home_recent: true,
+            show_sidebar_tags: true,
+            dir_sizes: true,
+            thumb_disk_cache: true,
+            thumb_cache_limit_mb: 1024,
+            cloud_status: true,
+            toolbar_bottom: false,
+            sidebar_order: DEFAULT_SIDEBAR_ORDER,
+            sidebar_hidden_mask: 0,
+            intercept_show_in_folder: false,
+            browse_zip: true,
+            shell_extensions: true,
+            menu_quick_actions: true,
+            pdf_internet_thumbs: false,
+            quick_preview_space: true,
+            auto_preview_pane: false,
+            office_preview_handler: true,
+            preview_text_size: TextSize::Medium,
+            preview_pretty: true,
+            preview_markdown: true,
+            preview_mute_video: true,
             search_index: false,
+            index_system_folders: false,
+            index_paused: false,
+            remember_history: true,
+            launcher_global_hotkey: true,
             default_fm: false,
             installed: false,
             autostart: false,
+            wsl_available: false,
         }
-    }
-}
-
-fn flag(s: &Settings, key: &str, default: bool) -> bool {
-    match s.get(key) {
-        Some("1") => true,
-        Some("0") => false,
-        _ => default,
-    }
-}
-
-fn bit(b: bool) -> &'static str {
-    if b {
-        "1"
-    } else {
-        "0"
     }
 }
 
 impl Display {
     pub fn load(s: &Settings) -> Self {
-        let d = Self::default();
-        Self {
-            hidden: flag(s, "hidden", d.hidden),
-            extensions: flag(s, "extensions", d.extensions),
-            thumbnails: flag(s, "thumbnails", d.thumbnails),
-            confirm_recycle: flag(s, "confirm_recycle", d.confirm_recycle),
-            theme: match s.get("theme") {
-                Some("light") => Mode::Light,
-                Some("dark") => Mode::Dark,
-                _ => Mode::System,
-            },
-            density: match s.get("density") {
-                Some("compact") => Density::Compact,
-                _ => Density::Normal,
-            },
-            visual_effects: flag(s, "visual_effects", d.visual_effects),
-            smooth_animations: flag(s, "smooth_animations", d.smooth_animations),
-            view: match s.get("view") {
-                Some("grid") => View::Grid,
-                Some("columns") => View::Columns,
-                _ => View::Details,
-            },
-            lang: match s.get("language") {
-                Some("vi") => Lang::Vietnamese,
-                Some("en") => Lang::English,
-                _ => i18n::system_lang(),
-            },
-            sidebar_collapsed: flag(s, "sidebar_collapsed", d.sidebar_collapsed),
-            sidebar_sections_collapsed: s
-                .get("sidebar_sections_collapsed")
-                .and_then(|v| v.parse::<u8>().ok())
-                .map_or(d.sidebar_sections_collapsed, |v| v & 0x07),
-            thumb_size: s
-                .get("thumb_size")
-                .and_then(|v| v.parse::<u16>().ok())
-                .map_or(d.thumb_size, |v| {
-                    v.clamp(crate::grid::MIN_THUMB_DIP, crate::grid::MAX_THUMB_DIP)
-                }),
-            search_index: flag(s, "search_index", d.search_index),
-            default_fm: false,
-            installed: false,
-            autostart: false,
-        }
+        prefs_io::load(s)
     }
 
     pub fn store(&self, s: &mut Settings) {
-        s.set("hidden", bit(self.hidden));
-        s.set("extensions", bit(self.extensions));
-        s.set("thumbnails", bit(self.thumbnails));
-        s.set("confirm_recycle", bit(self.confirm_recycle));
-        s.set("sidebar_collapsed", bit(self.sidebar_collapsed));
-        s.set(
-            "sidebar_sections_collapsed",
-            &self.sidebar_sections_collapsed.to_string(),
-        );
-        s.set("thumb_size", &self.thumb_size.to_string());
-        s.set("search_index", bit(self.search_index));
-        s.set("visual_effects", bit(self.visual_effects));
-        s.set("smooth_animations", bit(self.smooth_animations));
-        let theme = match self.theme {
-            Mode::System => "system",
-            Mode::Light => "light",
-            Mode::Dark => "dark",
-        };
-        s.set("theme", theme);
-        let density = match self.density {
-            Density::Normal => "normal",
-            Density::Compact => "compact",
-        };
-        s.set("density", density);
-        let view = match self.view {
-            View::Details => "details",
-            View::Grid => "grid",
-            View::Columns => "columns",
-        };
-        s.set("view", view);
-        let lang = match self.lang {
-            Lang::English => "en",
-            Lang::Vietnamese => "vi",
-        };
-        s.set("language", lang);
+        prefs_io::store(self, s);
+    }
+
+    /// Returns whether `id` is currently enabled in the sidebar.
+    pub fn sidebar_shown(&self, id: SidebarSectionId) -> bool {
+        let bit = 1u8 << (id as u8);
+        if id == SidebarSectionId::Tags {
+            self.show_sidebar_tags && (self.sidebar_hidden_mask & bit) == 0
+        } else {
+            (self.sidebar_hidden_mask & bit) == 0
+        }
     }
 }
 
@@ -176,7 +206,6 @@ pub fn set(d: Display) {
     CURRENT.with(|c| c.set(d));
 }
 
-/// Confirmation prompt required before deleting the current selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeleteConfirm {
     None,
@@ -203,70 +232,5 @@ pub fn shown_name(name: &str, is_dir: bool) -> &str {
     match name.rfind('.') {
         Some(0) | None => name,
         Some(i) => &name[..i],
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn round_trips_and_defaults() {
-        let d = Display {
-            hidden: true,
-            extensions: false,
-            thumbnails: false,
-            confirm_recycle: true,
-            theme: Mode::Dark,
-            density: Density::Compact,
-            visual_effects: false,
-            smooth_animations: false,
-            view: View::Columns,
-            lang: Lang::Vietnamese,
-            sidebar_collapsed: true,
-            sidebar_sections_collapsed: 5,
-            thumb_size: 200,
-            search_index: true,
-            default_fm: false,
-            installed: false,
-            autostart: false,
-        };
-        let mut s = Settings::default();
-        d.store(&mut s);
-        assert_eq!(Display::load(&s), d);
-        let fresh = Display::load(&Settings::default());
-        assert_eq!(
-            fresh.lang,
-            i18n::system_lang(),
-            "language follows Windows by default"
-        );
-        assert_eq!(
-            Display {
-                lang: Lang::English,
-                ..fresh
-            },
-            Display::default()
-        );
-    }
-
-    #[test]
-    fn hides_extensions_only_for_files() {
-        set(Display {
-            extensions: false,
-            ..Display::default()
-        });
-        assert_eq!(shown_name("report.final.txt", false), "report.final");
-        assert_eq!(shown_name(".gitignore", false), ".gitignore");
-        assert_eq!(shown_name("my.folder", true), "my.folder");
-        set(Display::default());
-        assert_eq!(shown_name("a.txt", false), "a.txt");
-    }
-
-    #[test]
-    fn delete_confirm_respects_flag_and_shift() {
-        assert_eq!(delete_confirm_kind(false, false), DeleteConfirm::None);
-        assert_eq!(delete_confirm_kind(true, false), DeleteConfirm::Recycle);
-        assert_eq!(delete_confirm_kind(false, true), DeleteConfirm::Permanent);
-        assert_eq!(delete_confirm_kind(true, true), DeleteConfirm::Permanent);
     }
 }

@@ -2,8 +2,11 @@
 
 use super::*;
 use crate::thumb_store::key_path;
+use luna_core::thumb_cache::{self, ThumbDiskConfig};
 use luna_core::thumbs::{Outcome, ThumbWorker};
 use std::collections::HashSet;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 /// Posted by the thumbnail worker when results are queued.
 pub(super) const WM_THUMBS: u32 = WM_APP + 8;
@@ -11,14 +14,22 @@ pub(super) const WM_THUMBS: u32 = WM_APP + 8;
 pub(super) struct Thumbs {
     worker: ThumbWorker,
     rx: Receiver<(String, Outcome)>,
+    disk: Arc<ThumbDiskConfig>,
+    pub disk_bytes: u64,
 }
 
 impl Thumbs {
     pub fn new(hwnd: HWND) -> Self {
         let h = hwnd.0 as usize;
+        let opts = crate::display::opts();
+        let disk = Arc::new(ThumbDiskConfig::new(
+            opts.thumb_disk_cache,
+            u64::from(opts.thumb_cache_limit_mb) * 1024 * 1024,
+            opts.pdf_internet_thumbs,
+        ));
         // Thumbnail handlers run in a helper copy of this exe (falls back to in-process).
         let helper = std::env::current_exe().ok();
-        let (worker, rx) = ThumbWorker::start(helper, move || {
+        let (worker, rx) = ThumbWorker::start_with_config(helper, disk.clone(), move || {
             // SAFETY: Posting to our window from the worker; a destroyed window drops it.
             let _ = unsafe {
                 PostMessageW(
@@ -29,11 +40,42 @@ impl Thumbs {
                 )
             };
         });
-        Self { worker, rx }
+        Self {
+            worker,
+            rx,
+            disk,
+            disk_bytes: 0,
+        }
+    }
+
+    pub fn refresh_disk_bytes(&mut self) {
+        self.disk_bytes = thumb_cache::default_dir()
+            .as_deref()
+            .map_or(0, |d| self.disk.ensure_tracked(d));
+    }
+
+    pub fn sync_disk_config(&self, enabled: bool, limit_mb: u16, pdf_internet: bool) {
+        self.disk.enabled.store(enabled, Ordering::Relaxed);
+        self.disk
+            .max_bytes
+            .store(u64::from(limit_mb) * 1024 * 1024, Ordering::Relaxed);
+        self.disk
+            .pdf_internet_thumbs
+            .store(pdf_internet, Ordering::Relaxed);
     }
 }
 
 impl App {
+    pub(super) fn clear_disk_thumb_cache(&mut self) {
+        self.clear_thumb_queue();
+        self.icons.thumbs.clear();
+        if let Some(dir) = thumb_cache::default_dir() {
+            let _ = thumb_cache::clear_dir(&dir);
+        }
+        self.thumbs.disk.set_tracked(0);
+        self.thumbs.disk_bytes = 0;
+        self.scene.force_thumb_repaint();
+    }
     /// After a frame: hand the images painting asked for to the worker.
     pub(super) fn send_thumb_requests(&self) {
         let wants = self.icons.thumbs.take_wants();

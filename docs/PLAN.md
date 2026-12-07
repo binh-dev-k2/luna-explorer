@@ -106,6 +106,7 @@ luna/
 
 **M3: Views, preview, tabs**
 - Large/Extra-large grid (thumbnail qua `luna-preview.exe`), Column View (Miller), Preview pane, Quick Preview (Space) bằng `IPreviewHandler` **chạy trong luna-preview**, tabs (mở trong cửa sổ mới, reopen closed), **split view**, group by, tags (lưu local hoặc ADS, chọn một cách và giải thích), header tổng dung lượng, thanh trạng thái.
+- Định dạng đồ họa vector/layer (`.psd`, `.ai`, `.eps`) và Office/video dùng lại Windows shell thumbnail/preview handlers đã cài trên máy (hoặc tắt tiếng video bằng cách dùng khung hình tĩnh khi bật Mute video).
 
 **M4: Home, tìm kiếm, launcher**
 - Home (Quick Access, ổ đĩa, gần đây), tìm kiếm MFT/USN từ luna-core (index **tắt mặc định**, lưu index xuống đĩa, IO priority thấp), gõ ở Home là tìm, `luna-launcher` Ctrl+Space (app từ Start Menu/AppsFolder + file, xếp hạng học theo thói quen, Enter/Ctrl+Enter).

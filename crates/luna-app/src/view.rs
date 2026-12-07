@@ -187,6 +187,16 @@ impl App {
             }
         });
         self.view = view;
+        if !self.settings_open
+            && crate::display::opts().per_folder_view
+            && !self.is_home()
+            && !self.is_recycle()
+            && !self.is_tag_view()
+        {
+            self.folder_prefs.set_view(&self.model.path, view);
+            self.folder_prefs.save_default();
+        }
+        self.save_session();
         if was_columns && !self.is_home() && !self.is_recycle() && !self.is_tag_view() {
             let cur = self.model.path.clone();
             self.view2.miller.clear();

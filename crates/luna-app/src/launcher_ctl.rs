@@ -5,7 +5,6 @@ use crate::i18n::ts;
 use crate::launcher::{self, Item, Kind};
 use crate::textfield::{FieldKey, FieldView, TextField};
 use std::cell::RefCell;
-use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_NOREPEAT, MOD_WIN};
 use windows::Win32::UI::WindowsAndMessaging::{
     IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
 };
@@ -14,7 +13,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub(super) const WM_HOTKEY: u32 = 0x0312;
 /// Posted by `luna-launcher.exe` when Win+Alt+E wakes an open Luna window.
 pub(super) const WM_WAKE_LAUNCHER: u32 = WM_APP + 19;
+const WM_RELOAD_HOTKEY: u32 = WM_APP + 20;
 const HOTKEY_ID: i32 = 1;
+const HOTKEY_PROBE_ID: i32 = 99;
 
 thread_local! {
     /// Start-menu apps, scanned once per process on first use.
@@ -30,19 +31,27 @@ pub(super) struct LauncherState {
     hot: Option<usize>,
 }
 
-/// Registers Win+Alt+E for this window. Only the first Luna window gets it; others
-/// still have Ctrl+K.
+pub(super) fn sync_global_hotkey(hwnd: HWND, enabled: bool, spec: luna_core::hotkey::HotkeySpec) {
+    if enabled {
+        let _ = luna_core::hotkey::register(hwnd, HOTKEY_ID, spec);
+    } else {
+        luna_core::hotkey::unregister(hwnd, HOTKEY_ID);
+    }
+    luna_core::hotkey::notify_resident_reload(WM_RELOAD_HOTKEY);
+}
+
 pub(super) fn register_hotkey(hwnd: HWND) {
-    let key_e = u32::from(b'E');
-    // SAFETY: Registering a hotkey for our own window; failure just means it's taken.
-    let _ = unsafe {
-        RegisterHotKey(
-            Some(hwnd),
-            HOTKEY_ID,
-            MOD_WIN | MOD_ALT | MOD_NOREPEAT,
-            key_e,
-        )
-    };
+    let (enabled, spec) = luna_core::hotkey::load_config();
+    sync_global_hotkey(hwnd, enabled, spec);
+}
+
+pub(super) fn capture_hotkey_event(
+    hwnd: HWND,
+    vk: VIRTUAL_KEY,
+    current_enabled: bool,
+    current_spec: luna_core::hotkey::HotkeySpec,
+) -> std::result::Result<luna_core::hotkey::HotkeySpec, &'static str> {
+    luna_core::hotkey::capture_hotkey(hwnd, HOTKEY_PROBE_ID, vk, current_enabled, current_spec)
 }
 
 fn same(a: &str, b: &str) -> bool {

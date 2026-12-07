@@ -106,7 +106,7 @@ impl Scene {
         if self.sidebar_w == 0 {
             return Ok(());
         }
-        let (w, h) = (self.sidebar_w, self.height.saturating_sub(self.toolbar_h()));
+        let (w, h) = (self.sidebar_w, self.side_height());
         let surface = new_surface(gpu, w, h)?;
         draw_surface(&surface, full(w, h), palette().transparent, |dc| {
             let mut p = Painter::new(dc, fonts, self.scale)?;
@@ -135,7 +135,10 @@ impl Scene {
         icons: &IconCache,
         page: &HomePage,
     ) -> Result<()> {
-        let (w, h) = (self.list_w(), self.height.saturating_sub(self.toolbar_h()));
+        let (w, h) = (
+            self.list_w(),
+            self.status_y().saturating_sub(self.content_top()),
+        );
         let surface = new_surface(gpu, w, h)?;
         draw_surface(&surface, full(w, h), palette().transparent, |dc| {
             let mut p = Painter::new(dc, fonts, self.scale)?;
@@ -164,7 +167,7 @@ impl Scene {
         // SAFETY: Positioning our own visuals.
         unsafe {
             self.home.SetOffsetX2(if on { x } else { OFF })?;
-            self.home.SetOffsetY2(self.toolbar_h() as f32)?;
+            self.home.SetOffsetY2(self.content_top() as f32)?;
             self.pane.header.SetOffsetX2(if on { OFF } else { x })?;
             self.pane.clip.SetOffsetX2(if on { OFF } else { x })
         }
@@ -189,8 +192,7 @@ impl Scene {
         unsafe {
             self.status.SetContent(&surface)?;
             self.status.SetOffsetX2(self.sidebar_w as f32)?;
-            self.status
-                .SetOffsetY2(self.height.saturating_sub(h) as f32)
+            self.status.SetOffsetY2(self.status_y() as f32)
         }
     }
 
@@ -230,7 +232,7 @@ impl Scene {
         if self.preview_w == 0 {
             return Ok(());
         }
-        let (w, h) = (self.preview_w, self.height.saturating_sub(self.toolbar_h()));
+        let (w, h) = (self.preview_w, self.side_height());
         let surface = new_surface(gpu, w, h)?;
         draw_surface(&surface, full(w, h), palette().transparent, |dc| {
             let mut p = Painter::new(dc, fonts, self.scale)?;

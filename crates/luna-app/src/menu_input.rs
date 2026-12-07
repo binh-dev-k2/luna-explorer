@@ -82,7 +82,7 @@ impl App {
             );
             (screen, row.is_some_and(|r| self.sel.contains(r)))
         };
-        if extended && !self.is_recycle() {
+        if extended && !self.is_recycle() && crate::display::opts().shell_extensions {
             self.context_menu(at, on_items, true);
             return self.render().map(|()| true);
         }

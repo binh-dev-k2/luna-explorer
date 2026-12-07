@@ -288,7 +288,7 @@ impl App {
     /// Shows the native shell menu at screen point `at` for the selection, or the folder
     /// background when `on_items` is false. `extended` adds Shift-only verbs.
     pub(super) fn context_menu(&mut self, at: POINT, on_items: bool, extended: bool) {
-        if self.is_home() || self.is_recycle() {
+        if self.is_home() || self.is_recycle() || !crate::display::opts().shell_extensions {
             return;
         }
         let names = if on_items {
@@ -312,10 +312,22 @@ impl App {
             })
         });
         match result {
-            // Shell verbs (rename, delete, new, paste, …) may change the folder.
-            Ok(shellmenu::Picked::Shell) => self.reload(None),
-            Ok(shellmenu::Picked::Extra(id)) => self.on_menu_extra(id, &names),
-            Ok(shellmenu::Picked::Nothing) => {}
+            Ok(out) => {
+                match out.picked {
+                    // Shell verbs (rename, delete, new, paste, …) may change the folder.
+                    shellmenu::Picked::Shell => self.reload(None),
+                    shellmenu::Picked::Extra(id) => self.on_menu_extra(id, &names),
+                    shellmenu::Picked::Nothing => {}
+                }
+                if let Some(ms) = out.slow_query_ms {
+                    self.flash = Some(format!(
+                        "{} ({ms} ms)",
+                        crate::i18n::ts("Slow shell menu extension")
+                    ));
+                    self.dirty_status = true;
+                    self.dirty_chrome = true;
+                }
+            }
             Err(e) => {
                 self.flash = Some(e.to_string());
                 self.dirty_chrome = true;

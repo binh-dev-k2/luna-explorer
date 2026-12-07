@@ -6,7 +6,23 @@ impl App {
     pub(in crate::app) fn status(&self) -> String {
         let n = self.model.entries.len();
         if self.is_home() {
-            return crate::i18n::drives(self.drives.len());
+            let base = crate::i18n::drives(self.drives.len());
+            let opts = crate::display::opts();
+            if opts.search_index {
+                let extra = if opts.index_paused {
+                    Some(crate::i18n::ts("Index paused"))
+                } else if self.view2.index.battery_paused {
+                    Some(crate::i18n::ts("Index paused (Battery Saver)"))
+                } else if self.view2.index.used_fallback || self.view2.index.access_denied > 0 {
+                    Some(crate::i18n::ts("Incomplete index"))
+                } else {
+                    None
+                };
+                if let Some(msg) = extra {
+                    return format_status(base, msg);
+                }
+            }
+            return base;
         }
         if let Some(q) = &self.model.searching {
             return match &self.model.state {

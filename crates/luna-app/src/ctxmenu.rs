@@ -10,6 +10,7 @@ use luna_ui::Painter;
 pub enum Act {
     Open,
     OpenWith,
+    RunAsAdmin,
     OpenNewTab,
     Terminal,
     Cut,
@@ -39,6 +40,7 @@ impl Act {
         match self {
             Self::Open => "Open",
             Self::OpenWith => "Open with\u{2026}",
+            Self::RunAsAdmin => "Run as administrator",
             Self::Compress => "Compress to ZIP",
             Self::Extract => "Extract all",
             Self::Share => "Share",
@@ -80,6 +82,7 @@ impl Act {
             Self::More => "Shift+F10",
             Self::OpenNewTab
             | Self::OpenWith
+            | Self::RunAsAdmin
             | Self::CopyName
             | Self::Compress
             | Self::Extract
@@ -97,6 +100,7 @@ impl Act {
         match self {
             Self::Open => "\u{E8E5}",
             Self::OpenWith => "\u{E7AC}",
+            Self::RunAsAdmin => "\u{E7EF}",
             Self::Compress => "\u{F012}",
             Self::Extract => "\u{E8B7}",
             Self::Share => "\u{E72D}",
@@ -123,16 +127,26 @@ impl Act {
 /// `None` is a separator.
 pub type Entry = Option<Act>;
 
+pub fn is_executable_ext(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "exe" | "bat" | "cmd" | "msi" | "ps1" | "com" | "scr"
+    )
+}
+
 /// What the menu is opened on.
 pub struct Context {
     pub items: usize,
-    /// The single selected item is a .zip / an image.
+    /// The single selected item is a .zip / an image / an executable.
     pub zip: bool,
     pub image: bool,
+    pub executable: bool,
     pub folder: bool,
     pub pinned: bool,
     pub can_paste: bool,
     pub background: bool,
+    pub shell_extensions: bool,
+    pub quick_actions: bool,
 }
 
 /// The entries for a context, separators included.
@@ -144,37 +158,47 @@ pub fn entries(c: &Context) -> Vec<Entry> {
             v.push(Some(Act::Paste));
         }
         v.extend([Some(Act::NewFolder), Some(Act::Refresh), None]);
-        v.extend([Some(Act::Terminal), Some(Act::CopyPath), Some(pin), None]);
+        if c.quick_actions {
+            v.extend([Some(Act::Terminal), Some(Act::CopyPath)]);
+        }
+        v.extend([Some(pin), None]);
     } else {
         v.push(Some(Act::Open));
         if c.items == 1 && !c.folder {
+            if c.executable && c.quick_actions {
+                v.push(Some(Act::RunAsAdmin));
+            }
             v.push(Some(Act::OpenWith));
         }
         if c.folder && c.items == 1 {
-            v.extend([Some(Act::OpenNewTab), Some(Act::Terminal)]);
+            v.push(Some(Act::OpenNewTab));
+            if c.quick_actions {
+                v.push(Some(Act::Terminal));
+            }
         }
         v.extend([None, Some(Act::Cut), Some(Act::Copy)]);
         if c.items == 1 {
             v.push(Some(Act::Rename));
         }
-        v.extend([
-            Some(Act::Delete),
-            None,
-            Some(Act::CopyPath),
-            Some(Act::CopyName),
-        ]);
+        v.push(Some(Act::Delete));
+        if c.quick_actions {
+            v.extend([None, Some(Act::CopyPath), Some(Act::CopyName)]);
+        }
         if c.folder && c.items == 1 {
             v.push(Some(pin));
         }
         v.push(None);
         v.push(Some(if c.zip { Act::Extract } else { Act::Compress }));
         v.push(Some(Act::Share));
-        if c.image {
+        if c.image && c.quick_actions {
             v.push(Some(Act::Wallpaper));
         }
         v.push(None);
     }
-    v.extend([Some(Act::Properties), Some(Act::More)]);
+    v.push(Some(Act::Properties));
+    if c.shell_extensions {
+        v.push(Some(Act::More));
+    }
     v
 }
 
@@ -307,65 +331,5 @@ pub fn paint(p: &mut Painter, items: &[Entry], hot: Option<usize>, w: f32, h: f3
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn ctx(items: usize, folder: bool, background: bool) -> Context {
-        Context {
-            items,
-            zip: false,
-            image: false,
-            folder,
-            pinned: false,
-            can_paste: true,
-            background,
-        }
-    }
-
-    #[test]
-    fn entries_fit_the_selection() {
-        let file = entries(&ctx(1, false, false));
-        assert!(file.contains(&Some(Act::Rename)));
-        assert!(!file.contains(&Some(Act::OpenNewTab)) && !file.contains(&Some(Act::Paste)));
-        let folder = entries(&ctx(1, true, false));
-        assert!(folder.contains(&Some(Act::Pin)) && folder.contains(&Some(Act::OpenNewTab)));
-        let many = entries(&ctx(3, false, false));
-        assert!(!many.contains(&Some(Act::Rename)));
-        let bg = entries(&ctx(0, false, true));
-        assert_eq!(bg[0], Some(Act::Paste));
-        assert_eq!(
-            bg.last(),
-            Some(&Some(Act::More)),
-            "shell menu is always last"
-        );
-        let rb_sel = recycle_entries(true);
-        assert!(rb_sel.contains(&Some(Act::Restore)));
-        assert!(rb_sel.contains(&Some(Act::DeletePermanent)));
-        assert!(rb_sel.contains(&Some(Act::EmptyRecycleBin)));
-        let rb_bg = recycle_entries(false);
-        assert!(!rb_bg.contains(&Some(Act::Restore)));
-        assert!(rb_bg.contains(&Some(Act::EmptyRecycleBin)));
-    }
-
-    #[test]
-    fn layout_hits_and_keyboard_steps() {
-        let items = vec![Some(Act::Open), None, Some(Act::Copy)];
-        let (w, h) = size(&items, 1.0);
-        assert_eq!(w, WIDTH_DIP);
-        assert_eq!(h, PAD_DIP * 2.0 + ROW_DIP * 2.0 + SEP_DIP);
-        assert_eq!(hit(&items, 1.0, 20.0, PAD_DIP + 5.0), Some(0));
-        assert_eq!(
-            hit(&items, 1.0, 20.0, PAD_DIP + ROW_DIP + 2.0),
-            None,
-            "separator"
-        );
-        assert_eq!(step(&items, None, true), Some(0));
-        assert_eq!(step(&items, Some(0), true), Some(2), "skips the separator");
-        assert_eq!(step(&items, Some(0), false), Some(2), "wraps");
-        assert_eq!(
-            place(900.0, 700.0, 270.0, 200.0, 1000.0, 800.0),
-            (630.0, 500.0)
-        );
-        assert_eq!(place(10.0, 10.0, 270.0, 200.0, 1000.0, 800.0), (10.0, 10.0));
-    }
-}
+#[path = "ctxmenu_tests.rs"]
+mod tests;

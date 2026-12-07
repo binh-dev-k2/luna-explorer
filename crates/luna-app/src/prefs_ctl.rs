@@ -14,6 +14,12 @@ pub(super) struct Prefs {
     pub pins: Vec<String>,
     /// Paths typed into the address bar, newest first.
     pub typed: Vec<String>,
+    /// Past recursive search queries, newest first.
+    pub search_hist: Vec<String>,
+    /// Custom lowercase-normalized folders excluded from search index.
+    pub index_excludes: Vec<String>,
+    /// Global launcher hotkey text (`Win+Alt+E` by default).
+    pub launcher_hotkey: String,
 }
 
 impl Prefs {
@@ -22,11 +28,20 @@ impl Prefs {
         let path = settings::default_path();
         let s = path.as_deref().map(Settings::load).unwrap_or_default();
         columns::set_cfg(ColCfg::load(&s));
-        super::settings_ctl::apply_loaded(crate::display::Display::load(&s));
+        let mut d = crate::display::Display::load(&s);
+        d.wsl_available = luna_core::places::which_wsl();
+        super::settings_ctl::apply_loaded(d);
         Self {
             path,
             pins: s.all("pin"),
             typed: s.all("typed"),
+            search_hist: s.all("search_hist"),
+            index_excludes: s.all("index_exclude"),
+            launcher_hotkey: s
+                .get(luna_core::hotkey::HOTKEY_SETTING_KEY)
+                .filter(|v| luna_core::hotkey::HotkeySpec::parse(v).is_ok())
+                .unwrap_or(luna_core::hotkey::DEFAULT_HOTKEY)
+                .to_owned(),
         }
     }
 
@@ -39,6 +54,13 @@ impl Prefs {
         f(&mut s);
         self.pins = s.all("pin");
         self.typed = s.all("typed");
+        self.search_hist = s.all("search_hist");
+        self.index_excludes = s.all("index_exclude");
+        self.launcher_hotkey = s
+            .get(luna_core::hotkey::HOTKEY_SETTING_KEY)
+            .filter(|v| luna_core::hotkey::HotkeySpec::parse(v).is_ok())
+            .unwrap_or(luna_core::hotkey::DEFAULT_HOTKEY)
+            .to_owned();
         s.save(&path).map_err(|e| {
             windows::core::Error::new(windows::Win32::Foundation::E_FAIL, e.to_string())
         })
@@ -66,10 +88,37 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 impl App {
-    /// Remembers a folder reached by typing its path.
+    /// Remembers a folder reached by typing its path (unless history recording is disabled).
     pub(super) fn remember_typed(&mut self, path: &str) {
+        if !crate::display::opts().remember_history {
+            return;
+        }
         let list = remember(&self.prefs.typed, path);
         if let Err(e) = self.prefs.update(|s| s.set_all("typed", &list)) {
+            self.flash = Some(format!("Couldn't save settings: {}", e.message()));
+        }
+    }
+
+    /// Remembers a search query (unless history recording is disabled).
+    pub(super) fn remember_search(&mut self, query: &str) {
+        if !crate::display::opts().remember_history || query.trim().is_empty() {
+            return;
+        }
+        let list = remember(&self.prefs.search_hist, query.trim());
+        if let Err(e) = self.prefs.update(|s| s.set_all("search_hist", &list)) {
+            self.flash = Some(format!("Couldn't save settings: {}", e.message()));
+        }
+    }
+
+    pub(super) fn clear_typed_history(&mut self) {
+        self.edit.suggest.clear();
+        if let Err(e) = self.prefs.update(|s| s.set_all("typed", &[])) {
+            self.flash = Some(format!("Couldn't save settings: {}", e.message()));
+        }
+    }
+
+    pub(super) fn clear_search_history(&mut self) {
+        if let Err(e) = self.prefs.update(|s| s.set_all("search_hist", &[])) {
             self.flash = Some(format!("Couldn't save settings: {}", e.message()));
         }
     }
@@ -133,10 +182,12 @@ impl App {
 
     /// Sidebar point (window coordinates) where a drop pins folders.
     pub(super) fn in_pin_zone(&self, x: f32, y: f32) -> bool {
-        let top = self.scene.toolbar_h() as f32;
+        let top = self.scene.content_top() as f32;
+        let bot = top + self.scene.side_height() as f32;
         x >= 0.0
             && x < self.scene.sidebar_w as f32
             && y >= top
+            && y < bot
             && sidebar::is_pin_zone(&self.side_items, y - top)
     }
 

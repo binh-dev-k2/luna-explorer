@@ -82,7 +82,8 @@ impl App {
         if self.is_columns_view() {
             let mut keys = Vec::new();
             for col in &self.view2.miller.cols {
-                for e in col.model.entries.iter().take(vis_rows) {
+                let first = (col.scroll / row_h).floor().max(0.0) as usize;
+                for e in col.model.entries.iter().skip(first).take(vis_rows) {
                     keys.push(self.icons.prefetch_small(e));
                 }
             }

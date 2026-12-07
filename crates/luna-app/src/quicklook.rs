@@ -14,7 +14,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use luna_core::preview::{self, Preview};
 use luna_core::preview_handler::Previewer;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -22,9 +22,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetActiveWindow, SetFocus, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowRect, IsWindow, LoadCursorW,
-    PostMessageW, RegisterClassExW, SetWindowTextW, IDC_ARROW, WINDOW_EX_STYLE, WM_APP, WM_CLOSE,
-    WM_DESTROY, WM_KEYDOWN, WM_PAINT, WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    DefWindowProcW, DestroyWindow, IsWindow, LoadCursorW, PostMessageW, RegisterClassExW,
+    SetWindowTextW, IDC_ARROW, WM_APP, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_PAINT, WM_SIZE,
+    WNDCLASSEXW,
 };
 
 /// Posted to the main window: `wparam` 0 = previous item, 1 = next, 2 = closed.
@@ -179,7 +179,16 @@ fn open_pending(hwnd: HWND) {
         accept_open(st.gen, pending.gen).then(|| (pending, st.tx.clone()))
     });
     let Some((p, tx)) = job else { return };
-    let previewer = Previewer::open(&p.path, &p.ext, hwnd, paint::client(hwnd)).ok();
+    let opts = crate::display::opts();
+    let blocked_pdf = luna_core::motw::is_blocked_internet_pdf(&p.path, opts.pdf_internet_thumbs);
+    let skip_office = luna_core::preview_fmt::is_office_ext(&p.ext) && !opts.office_preview_handler;
+    let skip_video_handler =
+        luna_core::preview_fmt::is_video_ext(&p.ext) && opts.preview_mute_video;
+    let previewer = if blocked_pdf || skip_office || skip_video_handler {
+        None
+    } else {
+        Previewer::open(&p.path, &p.ext, hwnd, paint::client(hwnd)).ok()
+    };
     // SAFETY: Checking whether our window was destroyed while COM pumped messages in `open`.
     if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
         drop(previewer);
@@ -217,14 +226,25 @@ fn open_pending(hwnd: HWND) {
 
 fn spawn_fallback(gen: u64, path: String, ext: String, tx: Sender<(u64, Preview)>, hwnd: HWND) {
     let hwnd_raw = hwnd.0 as usize;
+    let opts = crate::display::opts();
+    let blocked_pdf = luna_core::motw::is_blocked_internet_pdf(&path, opts.pdf_internet_thumbs);
+    let (pretty, markdown) = (opts.preview_pretty, opts.preview_markdown);
     std::thread::spawn(move || {
-        // SAFETY: Worker owns its COM apartment for WIC image decoding.
-        let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        let loaded = preview::load(&path, &ext, 1600);
-        if init.is_ok() {
-            // SAFETY: Balances the successful CoInitializeEx above.
-            unsafe { CoUninitialize() };
-        }
+        let loaded = if blocked_pdf {
+            Preview::Text(
+                "Preview disabled for internet-downloaded PDF. Enable \"Internet PDF thumbnails\" in Files settings to allow."
+                    .to_owned(),
+            )
+        } else {
+            // SAFETY: Worker owns its COM apartment for WIC image decoding.
+            let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            let loaded = preview::load_with_options(&path, &ext, 1600, pretty, markdown);
+            if init.is_ok() {
+                // SAFETY: Balances the successful CoInitializeEx above.
+                unsafe { CoUninitialize() };
+            }
+            loaded
+        };
         if tx.send((gen, loaded)).is_ok() {
             // SAFETY: Posting to our own Quick Preview window from a worker thread.
             let _ = unsafe {
@@ -240,34 +260,8 @@ fn spawn_fallback(gen: u64, path: String, ext: String, tx: Sender<(u64, Preview)
 }
 
 fn create(main: HWND) -> HWND {
-    let mut r = RECT::default();
-    // SAFETY: Reading the main window's rectangle.
-    let _ = unsafe { GetWindowRect(main, &raw mut r) };
-    let (mw, mh) = (r.right - r.left, r.bottom - r.top);
-    let (w, h) = (mw * 3 / 4, mh * 4 / 5);
-    let (x, y) = (r.left + (mw - w) / 2, r.top + (mh - h) / 2);
-    let title = luna_core::path::to_wide_z(crate::i18n::ts("Quick Preview"));
-    // SAFETY: Creating a top-level window owned by the main window with our class.
-    let hwnd = unsafe {
-        let module = GetModuleHandleW(None).unwrap_or_default();
-        CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            CLASS,
-            PCWSTR(title.as_ptr()),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            x,
-            y,
-            w,
-            h,
-            Some(main),
-            None,
-            Some(module.into()),
-            None,
-        )
-    }
-    .unwrap_or_default();
+    let hwnd = paint::create_window(main, CLASS);
     if !hwnd.is_invalid() {
-        luna_ui::host::set_dark_titlebar(hwnd, luna_ui::palette::is_dark());
         keys::attach(hwnd);
     }
     hwnd
@@ -383,15 +377,5 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{accept_loaded, accept_open};
-
-    #[test]
-    fn discards_stale_background_previews() {
-        assert!(accept_loaded(4, false, 4));
-        assert!(!accept_loaded(4, false, 3), "stale generation");
-        assert!(!accept_loaded(4, true, 4), "native handler took over");
-        assert!(accept_open(5, 5));
-        assert!(!accept_open(6, 5), "stale open skipped");
-    }
-}
+#[path = "quicklook_tests.rs"]
+mod tests;

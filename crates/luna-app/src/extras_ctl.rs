@@ -32,11 +32,13 @@ impl App {
     /// Our items on top of the shell menu.
     pub(super) fn menu_extras(&self, names: &[String]) -> Vec<(u32, &'static str)> {
         let mut items = self.pin_menu_items(names);
-        if self.terminal_target(names).is_some() {
-            items.push((TERMINAL_CMD, ts("Open in Terminal")));
-        }
-        if !names.is_empty() {
-            items.push((COPY_NAME_CMD, ts("Copy name")));
+        if crate::display::opts().menu_quick_actions {
+            if self.terminal_target(names).is_some() {
+                items.push((TERMINAL_CMD, ts("Open in Terminal")));
+            }
+            if !names.is_empty() {
+                items.push((COPY_NAME_CMD, ts("Copy name")));
+            }
         }
         items
     }
@@ -107,6 +109,22 @@ impl App {
         let first = names.first().map(|n| path::join(&dir, n));
         let result = match (act, first) {
             (Act::OpenWith, Some(p)) => shellx::open_with(self.hwnd, &p),
+            (Act::RunAsAdmin, Some(p)) => {
+                let wide = path::to_wide_z(&p);
+                let dir_w = path::to_wide_z(&dir);
+                // SAFETY: `wide`/`dir_w` are NUL-terminated; "runas" triggers standard UAC launch.
+                unsafe {
+                    ShellExecuteW(
+                        Some(self.hwnd),
+                        w!("runas"),
+                        PCWSTR(wide.as_ptr()),
+                        None,
+                        PCWSTR(dir_w.as_ptr()),
+                        SW_SHOWNORMAL,
+                    );
+                }
+                Ok(())
+            }
             (Act::Share, Some(_)) => shellx::share(self.hwnd, &dir, names),
             (Act::Wallpaper, Some(p)) => shellx::set_wallpaper(&p).map(|()| {
                 self.flash = Some(ts("Desktop background changed").to_owned());

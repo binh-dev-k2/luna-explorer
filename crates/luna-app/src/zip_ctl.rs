@@ -37,7 +37,7 @@ impl App {
             }
             return;
         }
-        if is_dir || ext.eq_ignore_ascii_case("zip") {
+        if is_dir || (crate::display::opts().browse_zip && ext.eq_ignore_ascii_case("zip")) {
             self.navigate(full, true);
             return;
         }

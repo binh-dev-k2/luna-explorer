@@ -21,10 +21,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW, LoadCursorW,
     PeekMessageW, PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage,
     CS_DBLCLKS, CW_USEDEFAULT, IDC_ARROW, MSG, PM_REMOVE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOZORDER, SW_SHOW, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_MOUSEMOVE,
-    WM_PAINT, WM_QUIT, WM_SIZE, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_OVERLAPPEDWINDOW,
+    SWP_NOMOVE, SWP_NOZORDER, SW_SHOW, SW_SHOWMAXIMIZED, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_MOUSEMOVE, WM_PAINT, WM_QUIT, WM_SIZE, WNDCLASSEXW, WS_EX_APPWINDOW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW,
 };
+
+#[path = "host_trace.rs"]
+mod host_trace;
+use host_trace::{trace_error, trace_msg};
 
 /// `WM_MOUSELEAVE` (winuser.h), not exported by the `windows` crate.
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -50,6 +54,10 @@ pub trait HostApp {
     }
     /// Any other message. Return `Ok(true)` when handled.
     fn message(&mut self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Result<bool>;
+    /// Optional saved window placement `(x, y, w, h, maximized)` applied before `ShowWindow`.
+    fn initial_placement(&self) -> Option<(i32, i32, i32, i32, bool)> {
+        None
+    }
 }
 
 /// Pre-dispatch hook for menu messages (owner-drawn shell submenus) while a popup menu tracks.
@@ -119,18 +127,32 @@ where
     let app = make(hwnd, dpi)?;
     APP.with(|cell| *cell.borrow_mut() = Some(Box::new(app)));
     let scale = dpi as f32 / 96.0;
+    let placement = APP.with(|cell| cell.borrow().as_ref().and_then(|a| a.initial_placement()));
     // SAFETY: Sizing and showing our own window.
     unsafe {
-        SetWindowPos(
-            hwnd,
-            None,
-            0,
-            0,
-            (size_dip.0 * scale) as i32,
-            (size_dip.1 * scale) as i32,
-            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        )?;
-        let _ = ShowWindow(hwnd, SW_SHOW);
+        if let Some((x, y, w, h, max)) = placement {
+            SetWindowPos(
+                hwnd,
+                None,
+                x,
+                y,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            )?;
+            let _ = ShowWindow(hwnd, if max { SW_SHOWMAXIMIZED } else { SW_SHOW });
+        } else {
+            SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                (size_dip.0 * scale) as i32,
+                (size_dip.1 * scale) as i32,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            )?;
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
     }
     resize_from_client(hwnd);
     message_loop()
@@ -366,31 +388,6 @@ pub fn mouse_point(lparam: LPARAM) -> (f32, f32) {
     let x = (lparam.0 & 0xFFFF) as u16 as i16;
     let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16;
     (f32::from(x), f32::from(y))
-}
-
-/// Writes a trace line to `luna-trace.log` when `LUNA_TRACE` is set.
-fn trace_line(line: &str) {
-    use std::io::Write;
-    thread_local! { static ON: bool = std::env::var_os("LUNA_TRACE").is_some(); }
-    if !ON.with(|on| *on) {
-        return;
-    }
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("luna-trace.log")
-    {
-        let _ = writeln!(f, "{line}");
-    }
-}
-
-fn trace_error(e: &windows::core::Error) {
-    eprintln!("luna: {e}");
-    trace_line(&format!("ERROR {e} ({:?})", e.code()));
-}
-
-fn trace_msg(msg: u32) {
-    trace_line(&format!("{:?} 0x{msg:04X}", std::time::SystemTime::now()));
 }
 
 #[cfg(test)]

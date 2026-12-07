@@ -127,7 +127,8 @@ pub fn uninstall_with(
 ) -> Result<(), CoreError> {
     let _ = crate::autostart::stop_resident(Some(&layout.dir));
     crate::autostart::set_enabled(run_key, &layout.dir.join("luna-launcher.exe"), false)?;
-    crate::default_fm::disable(classes)?;
+    let exe_str = layout.dir.join("luna.exe").to_string_lossy().into_owned();
+    crate::default_fm::disable(classes, Some(&exe_str))?;
     if layout.shortcut.exists() {
         std::fs::remove_file(&layout.shortcut).map_err(|e| io(e, &layout.shortcut))?;
     }

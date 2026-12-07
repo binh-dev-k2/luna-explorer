@@ -74,6 +74,10 @@ impl MillerState {
     pub fn active_col(&self) -> Option<&MillerCol> {
         self.cols.get(self.active)
     }
+
+    pub fn column_paths(&self) -> Vec<String> {
+        self.cols.iter().map(|c| c.model.path.clone()).collect()
+    }
 }
 
 impl App {
@@ -106,6 +110,23 @@ impl App {
             .map(|e| e.name.clone());
         cols.push(MillerCol::open(cur, cur_sel, self.hwnd));
         self.view2.miller.active = cols.len() - 1;
+        self.view2.miller.cols = cols;
+        self.view2.miller.hover = None;
+        self.scroll_miller_visible();
+    }
+
+    pub(super) fn restore_miller_columns(&mut self, paths: &[String]) {
+        if !self.is_columns_view() || paths.is_empty() {
+            return;
+        }
+        let mut cols = Vec::with_capacity(paths.len());
+        for (i, p) in paths.iter().enumerate() {
+            let next_child = paths
+                .get(i + 1)
+                .and_then(|next| path::segments(next).last().map(|(l, _)| l.clone()));
+            cols.push(MillerCol::open(p.clone(), next_child, self.hwnd));
+        }
+        self.view2.miller.active = cols.len().saturating_sub(1);
         self.view2.miller.cols = cols;
         self.view2.miller.hover = None;
         self.scroll_miller_visible();

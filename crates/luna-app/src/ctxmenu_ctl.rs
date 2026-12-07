@@ -98,14 +98,18 @@ impl App {
         let items = if self.is_recycle() {
             ctxmenu::recycle_entries(on_items && !names.is_empty())
         } else {
+            let opts = crate::display::opts();
             ctxmenu::entries(&Context {
                 items: names.len(),
                 zip: ext == "zip",
                 image: luna_core::shellx::is_wallpaper_ext(&ext),
+                executable: ctxmenu::is_executable_ext(&ext),
                 folder,
                 pinned,
                 can_paste: names.is_empty() && clipboard::get_files(self.hwnd).is_some(),
                 background: names.is_empty(),
+                shell_extensions: opts.shell_extensions,
+                quick_actions: opts.menu_quick_actions,
             })
         };
         let kind = MenuKind::Files {
@@ -307,7 +311,12 @@ impl App {
     ) -> Result<()> {
         match act {
             Act::Open => self.open_selected(),
-            Act::OpenWith | Act::Compress | Act::Extract | Act::Share | Act::Wallpaper => {
+            Act::OpenWith
+            | Act::RunAsAdmin
+            | Act::Compress
+            | Act::Extract
+            | Act::Share
+            | Act::Wallpaper => {
                 self.file_command(act, names);
             }
             Act::OpenNewTab => {

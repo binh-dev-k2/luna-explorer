@@ -54,7 +54,7 @@ impl App {
         let d = crate::display::opts();
         let vals = [
             d.visual_effects,
-            d.smooth_animations,
+            d.smooth_scroll,
             d.hidden,
             d.extensions,
             d.thumbnails,
@@ -80,8 +80,9 @@ impl App {
             crate::i18n::Lang::Vietnamese => 1.0,
         };
         let dn = match d.density {
-            crate::display::Density::Normal => 0.0,
-            crate::display::Density::Compact => 1.0,
+            crate::display::Density::Compact => 0.0,
+            crate::display::Density::Normal => 1.0,
+            crate::display::Density::Spacious => 2.0,
         };
         let vw = match d.view {
             crate::layout::View::Details => 0.0,
@@ -112,6 +113,7 @@ impl App {
             self.scene.scale,
             tab,
             &crate::display::opts(),
+            &crate::settings_panel::SettingsContext::default(),
         );
         l.nav
             .iter()

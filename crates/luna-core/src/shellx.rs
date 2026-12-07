@@ -4,8 +4,11 @@ use crate::path::to_wide_z;
 use crate::CoreError;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Shell::{
-    SHOpenWithDialog, OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OAIF_REGISTER_EXT, OPENASINFO,
+    FileOpenDialog, IFileOpenDialog, IShellItem, SHOpenWithDialog, FOS_FORCEFILESYSTEM,
+    FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OAIF_REGISTER_EXT,
+    OPENASINFO, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETDESKWALLPAPER,
@@ -56,6 +59,24 @@ pub fn set_wallpaper(path: &str) -> Result<(), CoreError> {
         )
     }
     .map_err(|e| win(&e, path))
+}
+
+/// Native Windows folder picker (`IFileOpenDialog` + `FOS_PICKFOLDERS`). Returns `None` on cancel.
+pub fn pick_folder(owner: HWND) -> Option<String> {
+    // SAFETY: Standard modal COM FileOpenDialog invoked on the UI STA thread.
+    unsafe {
+        let dlg: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let opts = dlg.GetOptions().ok()?;
+        dlg.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
+            .ok()?;
+        dlg.Show(Some(owner)).ok()?;
+        let item: IShellItem = dlg.GetResult().ok()?;
+        let raw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = raw.to_string().ok();
+        CoTaskMemFree(Some(raw.0 as *const std::ffi::c_void));
+        path
+    }
 }
 
 #[cfg(test)]

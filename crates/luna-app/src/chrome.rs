@@ -308,7 +308,7 @@ impl App {
         }
         let (lx, ly) = (
             x - self.scene.list_x() as f32,
-            y - self.scene.toolbar_h() as f32,
+            y - self.scene.content_top() as f32,
         );
         if lx < 0.0 || ly < 0.0 {
             return None;

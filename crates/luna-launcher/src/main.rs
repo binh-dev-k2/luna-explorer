@@ -3,15 +3,16 @@
 
 use std::process::Command;
 
+#[path = "../../luna-core/src/hotkey.rs"]
+mod hotkey;
+
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, MOD_WIN,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW,
     GetMessageW, GetWindowThreadProcessId, PostMessageW, PostQuitMessage, RegisterClassW,
@@ -23,7 +24,17 @@ const MAIN_CLASS: PCWSTR = w!("LunaExplorerMain");
 const RESIDENT_CLASS: PCWSTR = w!("LunaLauncherResident");
 const MUTEX_NAME: PCWSTR = w!("Local\\LunaLauncherResidentMutex");
 const WM_WAKE_LAUNCHER: u32 = WM_APP + 19;
+const WM_RELOAD_HOTKEY: u32 = WM_APP + 20;
 const HOTKEY_ID: i32 = 1;
+
+fn apply_hotkey(hwnd: HWND) {
+    let (enabled, spec) = hotkey::load_config();
+    if enabled {
+        let _ = hotkey::register(hwnd, HOTKEY_ID, spec);
+    } else {
+        hotkey::unregister(hwnd, HOTKEY_ID);
+    }
+}
 
 struct MutexGuard(HANDLE);
 
@@ -62,6 +73,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     match msg {
         WM_HOTKEY if wparam.0 as i32 == HOTKEY_ID => {
             wake_or_launch_luna();
+            LRESULT(0)
+        }
+        WM_RELOAD_HOTKEY => {
+            apply_hotkey(hwnd);
             LRESULT(0)
         }
         WM_CLOSE | WM_DESTROY => {
@@ -123,15 +138,7 @@ fn main() {
     }) else {
         return;
     };
-    // SAFETY: Registers Win+Alt+E system-wide hotkey bound to this message-only window.
-    let _ = unsafe {
-        RegisterHotKey(
-            Some(hwnd),
-            HOTKEY_ID,
-            MOD_WIN | MOD_ALT | MOD_NOREPEAT,
-            u32::from(b'E'),
-        )
-    };
+    apply_hotkey(hwnd);
 
     let mut msg = MSG::default();
     // SAFETY: Blocking `GetMessageW` sleeps at 0% CPU until `WM_HOTKEY` or `WM_CLOSE` arrives.

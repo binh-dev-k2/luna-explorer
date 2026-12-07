@@ -73,8 +73,115 @@ pub(super) fn glyph(kind: &ItemKind) -> &'static str {
         ItemKind::Drive(k) => crate::paint::drive_glyph(*k),
         ItemKind::RecycleBin => "\u{E74D}",
         ItemKind::Network => "\u{E968}",
+        ItemKind::Linux => "\u{E756}",
         ItemKind::Tag(..) => "\u{E8EC}",
         ItemKind::NewTag => "\u{E710}",
+    }
+}
+
+pub(super) fn append_pinned(
+    places: &[luna_core::places::Place],
+    pins: &[String],
+    s: f32,
+    collapsed: bool,
+    section_collapsed: bool,
+    y: &mut f32,
+    items: &mut Vec<Item>,
+) {
+    let (place_dip, section_dip, _) = sidebar_dips(crate::display::opts().density);
+    if !collapsed {
+        items.push(Item {
+            kind: ItemKind::Section(super::Section::QuickAccess, section_collapsed),
+            label: "Quick access".into(),
+            path: None,
+            detail: String::new(),
+            usage: None,
+            top: *y,
+            bottom: *y + section_dip * s,
+        });
+        *y += section_dip * s;
+    }
+    if section_collapsed {
+        return;
+    }
+    for p in places {
+        items.push(Item {
+            kind: ItemKind::Place(p.kind),
+            label: p.label.into(),
+            path: Some(p.path.clone()),
+            detail: String::new(),
+            usage: None,
+            top: *y,
+            bottom: *y + place_dip * s,
+        });
+        *y += place_dip * s;
+    }
+    for pin in pins {
+        let label = luna_core::path::segments(pin)
+            .last()
+            .map_or_else(|| pin.clone(), |(l, _)| l.clone());
+        items.push(Item {
+            kind: ItemKind::Pinned,
+            label,
+            path: Some(pin.clone()),
+            detail: String::new(),
+            usage: None,
+            top: *y,
+            bottom: *y + place_dip * s,
+        });
+        *y += place_dip * s;
+    }
+}
+
+pub(super) fn append_drives(
+    drives: &[luna_core::places::Drive],
+    s: f32,
+    collapsed: bool,
+    section_collapsed: bool,
+    y: &mut f32,
+    items: &mut Vec<Item>,
+) {
+    let (place_dip, section_dip, drive_dip) = sidebar_dips(crate::display::opts().density);
+    if !collapsed {
+        items.push(Item {
+            kind: ItemKind::Section(super::Section::ThisPc, section_collapsed),
+            label: "This PC".into(),
+            path: None,
+            detail: String::new(),
+            usage: None,
+            top: *y,
+            bottom: *y + section_dip * s,
+        });
+        *y += section_dip * s;
+    }
+    if section_collapsed {
+        return;
+    }
+    for d in drives {
+        let detail = if !collapsed && d.total > 0 {
+            format!(
+                "{} free of {}",
+                luna_core::format::bytes(d.free),
+                luna_core::format::bytes(d.total)
+            )
+        } else {
+            String::new()
+        };
+        let h = if !collapsed && d.total > 0 {
+            drive_dip
+        } else {
+            place_dip
+        };
+        items.push(Item {
+            kind: ItemKind::Drive(d.kind),
+            label: d.title(),
+            path: Some(d.root.clone()),
+            detail,
+            usage: (!collapsed).then(|| d.used_fraction()).flatten(),
+            top: *y,
+            bottom: *y + h * s,
+        });
+        *y += h * s;
     }
 }
 

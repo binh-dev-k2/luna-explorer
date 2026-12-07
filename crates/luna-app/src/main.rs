@@ -146,10 +146,11 @@ fn main() {
     if let Ok(exe) = std::env::current_exe() {
         luna_core::update::cleanup(&exe);
     }
-    let (start, select) = match luna_core::shell_windows::resolve_launch_target(&args) {
-        luna_core::shell_windows::LaunchTarget::DefaultHome => (home::HOME.to_owned(), None),
-        luna_core::shell_windows::LaunchTarget::Folder(f) => (f, None),
-        luna_core::shell_windows::LaunchTarget::SelectFile { dir, name } => (dir, Some(name)),
+    let (start, select, cli_explicit) = match luna_core::shell_windows::resolve_launch_target(&args)
+    {
+        luna_core::shell_windows::LaunchTarget::DefaultHome => (home::HOME.to_owned(), None, false),
+        luna_core::shell_windows::LaunchTarget::Folder(f) => (f, None, true),
+        luna_core::shell_windows::LaunchTarget::SelectFile { dir, name } => (dir, Some(name), true),
     };
     let at = args.iter().find_map(|a| app::parse_at(a));
     let open_launcher = args.iter().any(|a| a == "--launcher");
@@ -163,6 +164,7 @@ fn main() {
                 dpi,
                 app::LaunchArgs {
                     start,
+                    cli_explicit,
                     at,
                     open_launcher,
                     select,

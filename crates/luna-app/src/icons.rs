@@ -30,7 +30,23 @@ const PER_FILE_EXTS: [&str; 5] = ["exe", "lnk", "ico", "url", "cur"];
 
 /// Starts the background COM STA shell-icon worker (and pre-warming) before the window exists.
 pub fn spawn_early() -> PendingIcons {
-    worker::spawn(WM_ICONS_READY, probe_name)
+    worker::spawn(WM_ICONS_READY, probe_name, home_warm_paths)
+}
+
+/// Shell path icons the Home page shows first (known folders and drive roots), as
+/// `(cache key, path)` pairs matching `IconCache::prefetch_path`.
+fn home_warm_paths() -> Vec<(String, String)> {
+    let places = luna_core::places::known_folders()
+        .into_iter()
+        .map(|p| p.path);
+    places
+        .chain(luna_core::places::drive_roots())
+        .map(|path| (path_key(&path), path))
+        .collect()
+}
+
+fn path_key(path: &str) -> String {
+    format!("path:{}", path.to_lowercase())
 }
 
 /// Cache key for an entry's icon.
@@ -133,7 +149,7 @@ impl IconCache {
 
     /// Enqueues a shell path icon if missing; returns its cache key.
     pub fn prefetch_path(&self, path: &str) -> String {
-        let key = format!("path:{}", path.to_lowercase());
+        let key = path_key(path);
         let req_key = key.clone();
         self.enqueue_if_absent(key.clone(), || IconReq::RealPath {
             cache_key: req_key,
@@ -240,7 +256,7 @@ impl IconCache {
 
     /// Shell icon for a real local path (special folders and drives).
     pub fn get_for_path(&self, dc: &ID2D1DeviceContext, path: &str) -> Option<ID2D1Bitmap1> {
-        let cache_key = format!("path:{}", path.to_lowercase());
+        let cache_key = path_key(path);
         let req_key = cache_key.clone();
         self.lookup_or_queue(dc, cache_key, || IconReq::RealPath {
             cache_key: req_key,

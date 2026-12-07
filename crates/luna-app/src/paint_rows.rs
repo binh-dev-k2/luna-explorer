@@ -182,16 +182,18 @@ fn paint_detail_row(
             crate::paint::icon_color(e),
         ),
     }
-    paint_cloud_badge(
-        p,
-        e.cloud_state(),
-        px_rect(
-            c.icon_x + 7.0 * s,
-            iy + 7.0 * s,
-            c.icon_x + 19.0 * s,
-            iy + 19.0 * s,
-        ),
-    );
+    if crate::display::opts().cloud_status {
+        paint_cloud_badge(
+            p,
+            e.cloud_state(),
+            px_rect(
+                c.icon_x + 7.0 * s,
+                iy + 7.0 * s,
+                c.icon_x + 19.0 * s,
+                iy + 19.0 * s,
+            ),
+        );
+    }
     let name_color = if e.is_hidden() {
         pal.text_muted
     } else {

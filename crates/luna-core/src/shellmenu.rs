@@ -185,6 +185,19 @@ fn insert_extra(hmenu: HMENU, extra: &[(u32, &str)]) {
     }
 }
 
+/// Outcome of showing the shell context menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShowOutcome {
+    pub picked: Picked,
+    pub slow_query_ms: Option<u64>,
+}
+
+const SLOW_QUERY_THRESHOLD: std::time::Duration = std::time::Duration::from_millis(1000);
+
+fn slow_query_ms(elapsed: std::time::Duration, threshold: std::time::Duration) -> Option<u64> {
+    (elapsed > threshold).then_some(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+}
+
 /// Shows `menu` at screen point `at` with the caller's `extra` items on top, and runs the
 /// chosen shell command. `tracking` receives the menu before tracking starts and `None` once
 /// it ends.
@@ -195,9 +208,11 @@ pub fn show(
     extended: bool,
     extra: &[(u32, &str)],
     tracking: impl Fn(Option<&IContextMenu>),
-) -> Result<Picked, CoreError> {
+) -> Result<ShowOutcome, CoreError> {
     debug_assert!(extra.iter().all(|&(id, _)| id > 0 && id < FIRST_CMD));
+    let started = std::time::Instant::now();
     let hmenu = populate(menu, extended)?;
+    let slow = slow_query_ms(started.elapsed(), SLOW_QUERY_THRESHOLD);
     insert_extra(hmenu.0, extra);
     tracking(Some(menu));
     // SAFETY: Modal menu loop on the owner thread; returns the chosen id (0 = cancelled).
@@ -214,10 +229,16 @@ pub fn show(
     .0 as u32;
     tracking(None);
     if cmd == 0 {
-        return Ok(Picked::Nothing);
+        return Ok(ShowOutcome {
+            picked: Picked::Nothing,
+            slow_query_ms: slow,
+        });
     }
     if cmd < FIRST_CMD {
-        return Ok(Picked::Extra(cmd));
+        return Ok(ShowOutcome {
+            picked: Picked::Extra(cmd),
+            slow_query_ms: slow,
+        });
     }
     let offset = (cmd - FIRST_CMD) as usize;
     let info = CMINVOKECOMMANDINFOEX {
@@ -234,7 +255,10 @@ pub fn show(
     // SAFETY: `info` is a correctly sized EX struct passed through the base pointer type.
     unsafe { menu.InvokeCommand((&raw const info).cast::<CMINVOKECOMMANDINFO>()) }
         .map_err(|e| win(&e, "InvokeCommand"))?;
-    Ok(Picked::Shell)
+    Ok(ShowOutcome {
+        picked: Picked::Shell,
+        slow_query_ms: slow,
+    })
 }
 
 /// Forwards menu messages to owner-drawn shell submenus. Returns the result when handled.
@@ -253,9 +277,21 @@ pub fn handle_menu_msg(
 
 #[cfg(test)]
 mod tests {
-    use super::{for_background, for_items, item_count};
+    use super::{for_background, for_items, item_count, slow_query_ms};
+    use std::time::Duration;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+
+    #[test]
+    fn slow_query_threshold_flags_only_above_limit() {
+        let limit = Duration::from_millis(1000);
+        assert_eq!(slow_query_ms(Duration::from_millis(150), limit), None);
+        assert_eq!(slow_query_ms(limit, limit), None);
+        assert_eq!(
+            slow_query_ms(Duration::from_millis(1250), limit),
+            Some(1250)
+        );
+    }
 
     #[test]
     fn builds_item_and_background_menus() {

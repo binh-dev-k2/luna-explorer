@@ -78,10 +78,11 @@ impl App {
 
     pub(super) fn set_default_fm(&mut self, on: bool) {
         let Some(exe) = current_exe() else { return };
+        let fm_opts = self.fm_options(&exe);
         let r = if on {
-            default_fm::enable(CLASSES, &exe)
+            default_fm::enable_with_options(CLASSES, &exe, fm_opts)
         } else {
-            default_fm::disable(CLASSES)
+            default_fm::disable(CLASSES, Some(&exe))
         };
         match r {
             Err(e) => self.say(e.to_string()),
@@ -95,9 +96,45 @@ impl App {
         }
     }
 
+    /// Registration options from Settings. "Show in folder" interception is switched back off
+    /// (and saved) when another app already owns `Directory\shell\open`, which Luna never
+    /// overwrites.
+    fn fm_options(&mut self, exe: &str) -> default_fm::DefaultFmOptions {
+        let mut d = crate::display::opts();
+        if d.intercept_show_in_folder && default_fm::intercept_conflict(CLASSES, exe).is_some() {
+            d.intercept_show_in_folder = false;
+            crate::display::set(d);
+            if let Err(e) = self.prefs.update(|s| d.store(s)) {
+                self.say(format!("Couldn't save settings: {}", e.message()));
+            } else {
+                self.say(crate::i18n::ts(
+                    "Another app already handles opening folders; 'Show in folder' was left alone",
+                ));
+            }
+            self.dirty_chrome = true;
+        }
+        default_fm::DefaultFmOptions {
+            intercept_show_in_folder: d.intercept_show_in_folder,
+        }
+    }
+
+    pub(super) fn sync_default_fm_options(&mut self) {
+        if default_fm_on() {
+            if let Some(exe) = current_exe() {
+                let fm_opts = self.fm_options(&exe);
+                if !fm_opts.intercept_show_in_folder {
+                    let _ = default_fm::clear_intercept(CLASSES, Some(&exe));
+                }
+                if let Err(e) = default_fm::enable_with_options(CLASSES, &exe, fm_opts) {
+                    self.say(e.to_string());
+                }
+            }
+        }
+    }
+
     /// Removes all Luna shell integrations & autostart so Windows Explorer handles folders/Win+E cleanly.
     pub(super) fn restore_explorer(&mut self) {
-        if let Err(e) = default_fm::disable(CLASSES) {
+        if let Err(e) = default_fm::disable(CLASSES, current_exe().as_deref()) {
             self.say(e.to_string());
             return;
         }

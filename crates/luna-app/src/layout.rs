@@ -18,8 +18,9 @@ pub const STATUS_DIP: f32 = 30.0;
 /// Single source of truth for Details / Columns row height (DIPs) by display density.
 pub const fn row_dip(density: Density) -> f32 {
     match density {
-        Density::Normal => ROW_DIP,
         Density::Compact => 26.0,
+        Density::Normal => ROW_DIP,
+        Density::Spacious => 40.0,
     }
 }
 
@@ -31,24 +32,27 @@ pub fn row_height_px(density: Density, scale: f32) -> f32 {
 /// Toolbar height (DIPs) by display density.
 pub const fn toolbar_dip(density: Density) -> f32 {
     match density {
-        Density::Normal => TOOLBAR_DIP,
         Density::Compact => 40.0,
+        Density::Normal => TOOLBAR_DIP,
+        Density::Spacious => 56.0,
     }
 }
 
 /// Vertical padding (DIPs) inside the toolbar by display density.
 pub const fn toolbar_pad_dip(density: Density) -> f32 {
     match density {
-        Density::Normal => 7.0,
         Density::Compact => 4.0,
+        Density::Normal => 7.0,
+        Density::Spacious => 10.0,
     }
 }
 
 /// Sidebar row heights `(place, section, drive)` in DIPs by display density.
 pub const fn sidebar_dips(density: Density) -> (f32, f32, f32) {
     match density {
-        Density::Normal => (32.0, 30.0, 52.0),
         Density::Compact => (26.0, 24.0, 46.0),
+        Density::Normal => (32.0, 30.0, 52.0),
+        Density::Spacious => (38.0, 34.0, 58.0),
     }
 }
 
@@ -292,6 +296,29 @@ pub fn hit_test(x: f32, y: f32, width: f32, s: f32, crumbs: &[(f32, f32)]) -> Hi
         return Hit::Scrollbar;
     }
     Hit::List
+}
+
+/// Vertical chrome band coordinates `(content_top, toolbar_y, status_y, list_height)`
+/// for top vs bottom toolbar placement.
+pub fn chrome_vertical_bands(
+    height: u32,
+    tabs_h: u32,
+    toolbar_row_h: u32,
+    header_h: u32,
+    status_h: u32,
+    toolbar_bottom: bool,
+) -> (u32, u32, u32, u32) {
+    let toolbar_h = tabs_h + toolbar_row_h;
+    if toolbar_bottom {
+        let toolbar_y = height.saturating_sub(toolbar_row_h);
+        let status_y = toolbar_y.saturating_sub(status_h);
+        let list_h = status_y.saturating_sub(tabs_h + header_h);
+        (tabs_h, toolbar_y, status_y, list_h)
+    } else {
+        let status_y = height.saturating_sub(status_h);
+        let list_h = status_y.saturating_sub(toolbar_h + header_h);
+        (toolbar_h, tabs_h, status_y, list_h)
+    }
 }
 
 #[cfg(test)]

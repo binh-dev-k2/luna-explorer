@@ -73,7 +73,7 @@ impl App {
             // Esc in the result list also leaves the recursive search.
             return self.end_deep_search().map(|()| true);
         }
-        if vk == VK_SPACE && !ctrl {
+        if vk == VK_SPACE && !ctrl && crate::display::opts().quick_preview_space {
             self.toggle_quicklook();
             return Ok(true);
         }

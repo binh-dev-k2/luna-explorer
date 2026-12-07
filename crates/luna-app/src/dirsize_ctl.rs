@@ -3,10 +3,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use luna_core::search::folder_size;
-use luna_core::{path, CancelToken, FileEntry};
+use luna_core::{path, settings, CancelToken, FileEntry};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -24,7 +25,8 @@ struct Done {
 }
 
 pub(super) struct DirSizeState {
-    cache: HashMap<(String, u64), u64>,
+    cache: HashMap<(String, u64), (u64, u64)>,
+    next_seq: u64,
     pub current: HashMap<String, u64>,
     cancel: Option<CancelToken>,
     gen: u64,
@@ -37,6 +39,7 @@ impl Default for DirSizeState {
         let (tx, rx) = channel();
         Self {
             cache: HashMap::new(),
+            next_seq: 0,
             current: HashMap::new(),
             cancel: None,
             gen: 0,
@@ -46,6 +49,10 @@ impl Default for DirSizeState {
     }
 }
 
+pub fn cache_path() -> Option<PathBuf> {
+    settings::data_dir().map(|d| d.join("dirsizes.cache"))
+}
+
 impl Drop for DirSizeState {
     fn drop(&mut self) {
         self.cancel_all();
@@ -53,6 +60,91 @@ impl Drop for DirSizeState {
 }
 
 impl DirSizeState {
+    pub fn load_default() -> Self {
+        let mut st = Self::default();
+        if let Some(p) = cache_path() {
+            st.load_from(&p);
+        }
+        st
+    }
+
+    pub fn load_from(&mut self, path: &Path) {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let mut it = line.splitn(4, '|');
+            let (Some(seq_s), Some(mod_s), Some(bytes_s), Some(full)) =
+                (it.next(), it.next(), it.next(), it.next())
+            else {
+                continue;
+            };
+            let (Ok(seq), Ok(modified), Ok(bytes)) = (
+                seq_s.parse::<u64>(),
+                mod_s.parse::<u64>(),
+                bytes_s.parse::<u64>(),
+            ) else {
+                continue;
+            };
+            self.next_seq = self.next_seq.max(seq + 1);
+            self.cache.insert((full.to_owned(), modified), (bytes, seq));
+        }
+        self.evict_if_full();
+    }
+
+    pub fn save_default(&self) {
+        if let Some(p) = cache_path() {
+            let _ = self.save_to(&p);
+        }
+    }
+
+    pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut out = String::new();
+        for ((full, modified), (bytes, seq)) in &self.cache {
+            out.push_str(&format!("{seq}|{modified}|{bytes}|{full}\n"));
+        }
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, out)?;
+        std::fs::rename(tmp, path)
+    }
+
+    fn evict_if_full(&mut self) {
+        while self.cache.len() > MAX_CACHE_ENTRIES {
+            let oldest = self
+                .cache
+                .iter()
+                .min_by_key(|(_, (_, seq))| *seq)
+                .map(|(k, _)| k.clone());
+            match oldest {
+                Some(k) => {
+                    self.cache.remove(&k);
+                }
+                None => break,
+            }
+        }
+    }
+
+    pub fn cancel_and_clear_current(&mut self) {
+        self.cancel_all();
+        self.current.clear();
+    }
+
+    pub fn clear_cache(&mut self) {
+        self.cancel_all();
+        self.cache.clear();
+        self.current.clear();
+        if let Some(p) = cache_path() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
     pub fn cancel_all(&mut self) {
         if let Some(tok) = self.cancel.take() {
             tok.cancel();
@@ -86,7 +178,10 @@ impl DirSizeState {
             let full = path::join(dir, &e.name);
             let full_lower = full.to_lowercase();
             let name_lower = e.name.to_lowercase();
-            if let Some(&bytes) = self.cache.get(&(full_lower.clone(), e.modified)) {
+            if let Some(entry) = self.cache.get_mut(&(full_lower.clone(), e.modified)) {
+                let bytes = entry.0;
+                entry.1 = self.next_seq;
+                self.next_seq += 1;
                 self.current.insert(name_lower, bytes);
             } else {
                 todo.push((name_lower, full, full_lower, e.modified));
@@ -135,10 +230,11 @@ impl DirSizeState {
             if d.gen != self.gen {
                 continue;
             }
-            if self.cache.len() >= MAX_CACHE_ENTRIES {
-                self.cache.clear();
-            }
-            self.cache.insert((d.full_lower, d.modified), d.bytes);
+            let key = (d.full_lower, d.modified);
+            let seq = self.next_seq;
+            self.next_seq += 1;
+            self.cache.insert(key, (d.bytes, seq));
+            self.evict_if_full();
             self.current.insert(d.name_lower.clone(), d.bytes);
             names.insert(d.name_lower);
         }
@@ -192,5 +288,23 @@ mod tests {
         state.schedule(&dir_str, &bumped, HWND::default());
         assert_eq!(state.size_of("alpha"), None);
         state.cancel_all();
+    }
+
+    #[test]
+    fn persists_and_clears_dirsize_disk_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("dirsizes.cache");
+        let mut st = DirSizeState::default();
+        st.cache.insert((r"d:\tmp\a".into(), 55), (4096, 1));
+        st.save_to(&file).unwrap();
+
+        let mut loaded = DirSizeState::default();
+        loaded.load_from(&file);
+        assert_eq!(
+            loaded.cache.get(&(r"d:\tmp\a".into(), 55)).map(|x| x.0),
+            Some(4096)
+        );
+        loaded.clear_cache();
+        assert!(loaded.cache.is_empty());
     }
 }

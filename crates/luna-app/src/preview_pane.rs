@@ -135,9 +135,14 @@ pub fn paint(p: &mut Painter, icons: &IconCache, info: &PaneInfo, w: f32, h: f32
                 8.0 * s,
                 pal.card,
             );
-            p.text(
+            let mono_font = match crate::display::opts().preview_text_size {
+                crate::display::TextSize::Small => &fonts.mono_sm,
+                crate::display::TextSize::Medium => &fonts.mono,
+                crate::display::TextSize::Large => &fonts.mono_lg,
+            };
+            p.text_raw(
                 text,
-                &fonts.mono,
+                mono_font,
                 px_rect(area.0, area.1, area.2, area.3),
                 pal.text,
             );

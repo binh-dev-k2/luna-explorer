@@ -68,20 +68,25 @@ fn header_list_and_scrollbar_regions() {
 
 #[test]
 fn row_height_scales_by_density_and_dpi() {
-    for (s, exp_n, exp_c) in [
-        (1.0, 32.0, 26.0),
-        (1.25, 40.0, 33.0),
-        (1.5, 48.0, 39.0),
-        (2.0, 64.0, 52.0),
+    for (s, exp_c, exp_n, exp_s) in [
+        (1.0, 26.0, 32.0, 40.0),
+        (1.25, 33.0, 40.0, 50.0),
+        (1.5, 39.0, 48.0, 60.0),
+        (2.0, 52.0, 64.0, 80.0),
     ] {
-        assert_eq!(super::row_height_px(Density::Normal, s), exp_n);
         assert_eq!(super::row_height_px(Density::Compact, s), exp_c);
+        assert_eq!(super::row_height_px(Density::Normal, s), exp_n);
+        assert_eq!(super::row_height_px(Density::Spacious, s), exp_s);
     }
     assert!(super::toolbar_dip(Density::Compact) < super::toolbar_dip(Density::Normal));
+    assert!(super::toolbar_dip(Density::Normal) < super::toolbar_dip(Density::Spacious));
     assert!(super::toolbar_pad_dip(Density::Compact) < super::toolbar_pad_dip(Density::Normal));
-    let (np, ns, nd) = super::sidebar_dips(Density::Normal);
+    assert!(super::toolbar_pad_dip(Density::Normal) < super::toolbar_pad_dip(Density::Spacious));
     let (cp, cs, cd) = super::sidebar_dips(Density::Compact);
+    let (np, ns, nd) = super::sidebar_dips(Density::Normal);
+    let (sp, ss, sd) = super::sidebar_dips(Density::Spacious);
     assert!(cp < np && cs < ns && cd < nd);
+    assert!(np < sp && ns < ss && nd < sd);
     let g_norm = crate::grid::GridGeom::new(1000.0, 1.25, 160);
     display::set(Display {
         density: Density::Compact,
@@ -111,5 +116,17 @@ fn preserved_scroll_anchors_visible_focus_or_top_row() {
     assert_eq!(
         super::preserved_scroll_offset(320.0, 32.0, 26.0, 400.0, None),
         260.0
+    );
+}
+
+#[test]
+fn top_vs_bottom_toolbar_preserves_list_height_and_orders_bands() {
+    let top = super::chrome_vertical_bands(800, 38, 48, 66, 26, false);
+    assert_eq!(top, (86, 38, 774, 622));
+    let bot = super::chrome_vertical_bands(800, 38, 48, 66, 26, true);
+    assert_eq!(bot, (38, 752, 726, 622));
+    assert_eq!(
+        hit_test(600.0, 772.0 - bot.1 as f32, 1200.0, 1.0, &[(250.0, 320.0)]),
+        Hit::Address
     );
 }

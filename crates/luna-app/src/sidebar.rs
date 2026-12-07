@@ -4,7 +4,6 @@
 mod tag_rows;
 pub use tag_rows::SidebarTag;
 
-use luna_core::format;
 use luna_core::places::{Drive, DriveKind, Place, PlaceKind};
 use luna_render::px_rect;
 use luna_ui::theme::palette;
@@ -45,6 +44,7 @@ pub enum ItemKind {
     Drive(DriveKind),
     RecycleBin,
     Network,
+    Linux,
     Tag(String, (u8, u8, u8)),
     NewTag,
 }
@@ -110,121 +110,102 @@ pub fn build_with_tags(
     collapsed: bool,
     sections_collapsed: u8,
 ) -> Vec<Item> {
-    let (place_dip, section_dip, drive_dip) =
-        crate::layout::sidebar_dips(crate::display::opts().density);
+    let place_dip = crate::layout::sidebar_dips(crate::display::opts().density).0;
+    let opts = crate::display::opts();
     let mut items = Vec::new();
     let mut y = PAD_DIP * s;
     let hide = |sec: Section| !collapsed && (sections_collapsed & sec.bit()) != 0;
-    {
-        let mut push = |kind, label: String, path, detail: String, usage, h: f32| {
-            items.push(Item {
-                kind,
-                label,
-                path,
-                detail,
-                usage,
-                top: y,
-                bottom: y + h * s,
-            });
-            y += h * s;
-        };
-        push(
-            ItemKind::Home,
-            "Home".into(),
-            Some(crate::home::HOME.to_owned()),
-            String::new(),
-            None,
-            place_dip,
-        );
-        if !collapsed {
-            push(
-                ItemKind::Section(Section::QuickAccess, hide(Section::QuickAccess)),
-                "Quick access".into(),
-                None,
-                String::new(),
-                None,
-                section_dip,
-            );
+    let push_item = |items: &mut Vec<Item>, y: &mut f32, kind, label: &str, path: &str, h: f32| {
+        items.push(Item {
+            kind,
+            label: label.to_owned(),
+            path: Some(path.to_owned()),
+            detail: String::new(),
+            usage: None,
+            top: *y,
+            bottom: *y + h * s,
+        });
+        *y += h * s;
+    };
+    push_item(
+        &mut items,
+        &mut y,
+        ItemKind::Home,
+        "Home",
+        crate::home::HOME,
+        place_dip,
+    );
+    let mut drives_pos = None;
+    for (idx, &sec_id) in opts.sidebar_order.iter().enumerate() {
+        if !opts.sidebar_shown(sec_id) {
+            continue;
         }
-        if !hide(Section::QuickAccess) {
-            for p in places {
-                push(
-                    ItemKind::Place(p.kind),
-                    p.label.into(),
-                    Some(p.path.clone()),
-                    String::new(),
-                    None,
-                    place_dip,
+        match sec_id {
+            crate::display::SidebarSectionId::Pinned => {
+                tag_rows::append_pinned(
+                    places,
+                    pins,
+                    s,
+                    collapsed,
+                    hide(Section::QuickAccess),
+                    &mut y,
+                    &mut items,
                 );
             }
-            for pin in pins {
-                let label = luna_core::path::segments(pin)
-                    .last()
-                    .map_or_else(|| pin.clone(), |(l, _)| l.clone());
-                push(
-                    ItemKind::Pinned,
-                    label,
-                    Some(pin.clone()),
-                    String::new(),
-                    None,
-                    place_dip,
+            crate::display::SidebarSectionId::Drives => {
+                drives_pos = Some(idx);
+                tag_rows::append_drives(
+                    drives,
+                    s,
+                    collapsed,
+                    hide(Section::ThisPc),
+                    &mut y,
+                    &mut items,
                 );
             }
-        }
-        if !collapsed {
-            push(
-                ItemKind::Section(Section::ThisPc, hide(Section::ThisPc)),
-                "This PC".into(),
-                None,
-                String::new(),
-                None,
-                section_dip,
-            );
-        }
-        if !hide(Section::ThisPc) {
-            for d in drives {
-                let detail = if !collapsed && d.total > 0 {
-                    format!(
-                        "{} free of {}",
-                        format::bytes(d.free),
-                        format::bytes(d.total)
-                    )
-                } else {
-                    String::new()
-                };
-                let h = if !collapsed && d.total > 0 {
-                    drive_dip
-                } else {
-                    place_dip
-                };
-                push(
-                    ItemKind::Drive(d.kind),
-                    d.title(),
-                    Some(d.root.clone()),
-                    detail,
-                    (!collapsed).then(|| d.used_fraction()).flatten(),
-                    h,
-                );
+            crate::display::SidebarSectionId::RecycleBin => {
+                if !hide(Section::ThisPc) || drives_pos.is_none_or(|dp| idx < dp) {
+                    push_item(
+                        &mut items,
+                        &mut y,
+                        ItemKind::RecycleBin,
+                        "Recycle Bin",
+                        crate::recycle::RECYCLE_BIN,
+                        place_dip,
+                    );
+                }
             }
-            push(
-                ItemKind::RecycleBin,
-                "Recycle Bin".into(),
-                Some(crate::recycle::RECYCLE_BIN.to_owned()),
-                String::new(),
-                None,
-                place_dip,
-            );
-            push(
-                ItemKind::Network,
-                "Network".into(),
-                Some(crate::recycle::NETWORK_SHELL.to_owned()),
-                String::new(),
-                None,
-                place_dip,
-            );
+            crate::display::SidebarSectionId::Network => {
+                if !hide(Section::ThisPc) || drives_pos.is_none_or(|dp| idx < dp) {
+                    push_item(
+                        &mut items,
+                        &mut y,
+                        ItemKind::Network,
+                        "Network",
+                        crate::recycle::NETWORK_SHELL,
+                        place_dip,
+                    );
+                }
+            }
+            crate::display::SidebarSectionId::Linux => {
+                if opts.wsl_available {
+                    push_item(
+                        &mut items,
+                        &mut y,
+                        ItemKind::Linux,
+                        "Linux",
+                        r"\\wsl$",
+                        place_dip,
+                    );
+                }
+            }
+            crate::display::SidebarSectionId::Tags => {
+                if opts.show_sidebar_tags {
+                    tag_rows::append(tags, s, collapsed, hide(Section::Tags), &mut y, &mut items);
+                }
+            }
         }
     }
-    tag_rows::append(tags, s, collapsed, hide(Section::Tags), &mut y, &mut items);
     items
 }
 
@@ -340,28 +321,26 @@ pub fn paint(
             );
             continue;
         }
+        let (g, gly, lbl) = (
+            px_rect(14.0 * s, it.top, 40.0 * s, it.top + line_h),
+            tag_rows::glyph(&it.kind),
+            px_rect(44.0 * s, it.top, w - 12.0 * s, it.top + line_h),
+        );
         let icon_color = if it.kind == ItemKind::NewTag {
             palette().text_muted
         } else {
             palette().accent
         };
-        let glyph_rect = px_rect(14.0 * s, it.top, 40.0 * s, it.top + line_h);
-        p.text(
-            tag_rows::glyph(&it.kind),
-            &fonts.icons,
-            glyph_rect,
-            icon_color,
-        );
-        let label_rect = px_rect(44.0 * s, it.top, w - 12.0 * s, it.top + line_h);
+        p.text(gly, &fonts.icons, g, icon_color);
         if it.kind == ItemKind::Pinned {
-            p.text_raw(&it.label, &fonts.body, label_rect, palette().text);
+            p.text_raw(&it.label, &fonts.body, lbl, palette().text);
         } else {
-            let text_color = if it.kind == ItemKind::NewTag {
+            let tc = if it.kind == ItemKind::NewTag {
                 palette().text_muted
             } else {
                 palette().text
             };
-            p.text(&it.label, &fonts.body, label_rect, text_color);
+            p.text(&it.label, &fonts.body, lbl, tc);
         }
         if let Some(used) = it.usage {
             let (x0, x1) = (44.0 * s, w - 16.0 * s);

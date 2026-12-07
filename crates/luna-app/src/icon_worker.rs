@@ -246,6 +246,7 @@ fn run_worker(
     wake: Arc<AtomicBool>,
     notify_msg: u32,
     probe_for: fn(&str) -> String,
+    warm_paths: fn() -> Vec<(String, String)>,
 ) {
     // SAFETY: Dedicated worker thread owns its COM STA apartment for SHGetImageList/WIC.
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -282,8 +283,12 @@ fn run_worker(
         true
     };
 
-    // Pre-warm common icons right after ShellIcons::new(), letting urgent UI requests preempt.
-    for warm in prewarm_reqs(probe_for) {
+    // Pre-warm Home path icons first, then common type icons, letting urgent UI requests preempt.
+    let warm_reqs = warm_paths()
+        .into_iter()
+        .map(|(cache_key, path)| IconReq::RealPath { cache_key, path })
+        .chain(prewarm_reqs(probe_for));
+    for warm in warm_reqs {
         if !drain_urgent(&mut done) {
             return;
         }
@@ -310,7 +315,11 @@ fn run_worker(
     }
 }
 
-pub(super) fn spawn(notify_msg: u32, probe_for: fn(&str) -> String) -> PendingIcons {
+pub(super) fn spawn(
+    notify_msg: u32,
+    probe_for: fn(&str) -> String,
+    warm_paths: fn() -> Vec<(String, String)>,
+) -> PendingIcons {
     let (req_tx, req_rx) = channel::<Vec<IconReq>>();
     let (reply_tx, reply_rx) = channel::<IconReply>();
     let wake = Arc::new(AtomicBool::new(false));
@@ -319,7 +328,11 @@ pub(super) fn spawn(notify_msg: u32, probe_for: fn(&str) -> String) -> PendingIc
     let hwnd_bg = Arc::clone(&hwnd);
     std::thread::Builder::new()
         .name("luna-icons".into())
-        .spawn(move || run_worker(req_rx, reply_tx, hwnd_bg, wake_bg, notify_msg, probe_for))
+        .spawn(move || {
+            run_worker(
+                req_rx, reply_tx, hwnd_bg, wake_bg, notify_msg, probe_for, warm_paths,
+            )
+        })
         .ok();
     PendingIcons {
         req_tx,

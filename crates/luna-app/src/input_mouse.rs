@@ -7,7 +7,8 @@ impl App {
     pub(super) fn hit(&self, x: f32, y: f32) -> Hit {
         let s = self.scene.scale;
         let lx = x - self.scene.sidebar_w as f32;
-        if y >= self.scene.height.saturating_sub(self.scene.status_h()) as f32 && lx >= 0.0 {
+        let status_y = self.scene.status_y() as f32;
+        if y >= status_y && y < status_y + self.scene.status_h() as f32 && lx >= 0.0 {
             let w = self.scene.content_w() as f32;
             if self.view == crate::layout::View::Grid && !self.is_home() && !self.is_recycle() {
                 let (ta, tb) = crate::layout::thumb_slider_x(w, s);
@@ -41,20 +42,17 @@ impl App {
             let strip = crate::tabstrip::layout(self.tabs.len(), self.scene.width as f32, s);
             return crate::tabstrip::hit(&strip, x, s).map_or(Hit::Nothing, Hit::Tab);
         }
-        if y < self.scene.toolbar_h() as f32 {
-            return hit_test(
-                x,
-                y - tabs_h,
-                self.scene.width as f32,
-                s,
-                &self.scene.crumbs,
-            );
+        let ty = self.scene.toolbar_y() as f32;
+        let th = self.scene.toolbar_row_h() as f32;
+        if y >= ty && y < ty + th {
+            return hit_test(x, y - ty, self.scene.width as f32, s, &self.scene.crumbs);
         }
         let lx = x - self.scene.list_x() as f32;
-        if lx < 0.0 || lx >= self.scene.list_w() as f32 {
+        if lx < 0.0 || lx >= self.scene.list_w() as f32 || y >= status_y {
             return Hit::Nothing;
         }
-        match hit_test(lx, y - tabs_h, self.scene.list_w() as f32, s, &[]) {
+        let content_y = y - self.scene.content_top() as f32 + th;
+        match hit_test(lx, content_y, self.scene.list_w() as f32, s, &[]) {
             // Grid header and Recycle Bin use fixed headers rather than resizable folder columns.
             Hit::ColumnEdge(_) if self.view == crate::layout::View::Grid || self.is_recycle() => {
                 Hit::Nothing
@@ -145,6 +143,19 @@ impl App {
             }
             Hit::Header(key) => {
                 self.model.set_sort(key);
+                if crate::display::opts().per_folder_sort
+                    && !self.is_home()
+                    && !self.is_recycle()
+                    && !self.is_tag_view()
+                {
+                    self.folder_prefs.set_sort_group(
+                        &self.model.path,
+                        self.model.sort,
+                        self.model.descending,
+                        self.view2.group_by,
+                    );
+                    self.folder_prefs.save_default();
+                }
                 if self.is_recycle() {
                     self.sync_recycle_view();
                 }

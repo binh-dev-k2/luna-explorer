@@ -23,6 +23,8 @@ pub struct Fonts {
     /// Semi-bold, centred (buttons and chips).
     pub header_center: IDWriteTextFormat,
     pub mono: IDWriteTextFormat,
+    pub mono_sm: IDWriteTextFormat,
+    pub mono_lg: IDWriteTextFormat,
     /// Segoe MDL2 Assets glyph font (present on Windows 10 and 11).
     pub icons: IDWriteTextFormat,
     /// Larger text for the path bar.
@@ -67,6 +69,18 @@ impl Fonts {
                 dwrite,
                 w!("Cascadia Mono"),
                 size * 0.95,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?,
+            mono_sm: make_family(
+                dwrite,
+                w!("Cascadia Mono"),
+                size * 0.82,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?,
+            mono_lg: make_family(
+                dwrite,
+                w!("Cascadia Mono"),
+                size * 1.12,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?,
             icons: make_family(

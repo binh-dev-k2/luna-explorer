@@ -49,6 +49,23 @@ impl App {
         Some((e, full))
     }
 
+    /// Opens preview pane automatically when one file is selected and `auto_preview_pane` is on.
+    pub(super) fn sync_auto_preview(&mut self) -> Result<()> {
+        if !crate::display::opts().auto_preview_pane
+            || self.is_home()
+            || self.is_recycle()
+            || self.is_columns_view()
+        {
+            return Ok(());
+        }
+        let one_file = self.preview_target().is_some_and(|e| !e.is_dir);
+        if one_file && !self.preview_open {
+            self.preview_open = true;
+            self.apply_preview_layout()?;
+        }
+        Ok(())
+    }
+
     /// Starts loading the target if it changed. Details show immediately; media arrives later.
     pub(super) fn update_preview(&mut self) {
         if (!self.scene.preview_open && !self.is_columns_view())
@@ -80,11 +97,20 @@ impl App {
             return;
         }
         let ext = e.ext();
+        let opts = crate::display::opts();
+        if luna_core::motw::is_blocked_internet_pdf(&path, opts.pdf_internet_thumbs) {
+            self.preview = Preview::Text(
+                "Preview disabled for internet-downloaded PDF. Enable \"Internet PDF thumbnails\" in Files settings to allow."
+                    .to_owned(),
+            );
+            return;
+        }
         let (tx, gen, hwnd) = (
             self.preview_tx.clone(),
             self.preview_gen,
             self.hwnd.0 as usize,
         );
+        let (pretty, markdown) = (opts.preview_pretty, opts.preview_markdown);
         std::thread::spawn(move || {
             // SAFETY: The worker owns its COM apartment for WIC decoding.
             let _ = unsafe {
@@ -94,7 +120,10 @@ impl App {
                 )
             };
             // A closed receiver only means the window is gone.
-            let _ = tx.send((gen, luna_core::preview::load(&path, &ext, DECODE_PX)));
+            let _ = tx.send((
+                gen,
+                luna_core::preview::load_with_options(&path, &ext, DECODE_PX, pretty, markdown),
+            ));
             // SAFETY: Posting to our window from a worker thread.
             let _ = unsafe {
                 PostMessageW(

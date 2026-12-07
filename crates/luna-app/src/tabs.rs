@@ -4,100 +4,71 @@
 use super::*;
 use crate::tabstrip::{TabHit, TabsView};
 
-/// State parked while a tab is in the background.
-pub(super) struct TabState {
-    model: DirModel,
-    history: History,
-    sel: Selection,
-    view: crate::layout::View,
-    offset: f32,
-    /// Selected names to re-select when a background refresh completes.
-    pending: Option<Vec<String>>,
-}
-
-impl TabState {
-    /// Applies listing results that arrived while parked. Returns `true` when entries changed.
-    pub(super) fn drain(&mut self) -> bool {
-        let was_busy = self.model.is_busy();
-        let changed = self.model.drain();
-        if changed && was_busy && !self.model.is_busy() {
-            self.sel.reset(self.model.entries.len());
-            for name in self.pending.take().unwrap_or_default() {
-                let hit = self
-                    .model
-                    .entries
-                    .iter()
-                    .position(|e| e.name.eq_ignore_ascii_case(&name));
-                if let Some(i) = hit {
-                    self.sel.toggle(i);
-                }
-            }
-        }
-        changed
-    }
-
-    /// Re-lists this parked pane in the background, keeping its selection by name.
-    pub(super) fn refresh(&mut self, notify: impl Fn() + Send + 'static) {
-        let names = self
-            .sel
-            .indices()
-            .into_iter()
-            .filter_map(|i| self.model.entries.get(i))
-            .map(|e| e.name.clone())
-            .collect();
-        self.pending = Some(names);
-        self.model.refresh(notify);
-    }
-
-    pub(super) fn path(&self) -> &str {
-        &self.model.path
-    }
-
-    /// A new pane/tab state around an already opened model.
-    pub(super) fn fresh(model: DirModel, view: crate::layout::View) -> Self {
-        Self {
-            model,
-            history: History::default(),
-            sel: Selection::default(),
-            view,
-            offset: 0.0,
-            pending: None,
-        }
-    }
-}
+#[path = "tab_state.rs"]
+mod tab_state;
+pub(super) use tab_state::TabState;
 
 /// Closed tabs remembered for Ctrl+Shift+T.
 const CLOSED_LIMIT: usize = 20;
 
 impl App {
     pub(super) fn park_current(&mut self) -> TabState {
+        let columns = if self.is_columns_view() {
+            self.view2.miller.column_paths()
+        } else {
+            Vec::new()
+        };
         TabState {
             model: std::mem::replace(&mut self.model, DirModel::new()),
             history: std::mem::take(&mut self.history),
             sel: std::mem::take(&mut self.sel),
             view: self.view,
             offset: self.vp.offset,
+            columns,
+            needs_open: false,
             pending: self.restore.take().map(|r| r.names),
         }
     }
 
     pub(super) fn activate(&mut self, state: TabState) -> Result<()> {
+        let needs_open = state.needs_open;
+        let columns = state.columns;
         self.model = state.model;
         self.history = state.history;
         self.sel = state.sel;
         self.view = state.view;
-        // Results that arrived while the tab was in the background.
-        self.model.drain();
+        if needs_open {
+            let p = self.model.path.clone();
+            if p == HOME {
+                self.model.show_home(HOME);
+            } else if p != crate::recycle::RECYCLE_BIN
+                && !p.starts_with(luna_core::tags::TAG_PREFIX)
+            {
+                self.model.open(p, self.listing_notify());
+            }
+        } else {
+            // Results that arrived while the tab was in the background.
+            self.model.drain();
+        }
         self.hover = None;
         self.search_active = false;
         self.flash = None;
-        // A background refresh started while parked re-selects by name when it lands.
-        self.restore = state.pending.map(|names| Restore {
-            offset: state.offset,
-            names,
-            focus: None,
-            reveal: false,
-        });
+        // A background refresh (or deferred scroll restore) finishes once entries land.
+        self.restore = if needs_open && state.offset > 0.0 {
+            Some(Restore {
+                offset: state.offset,
+                names: Vec::new(),
+                focus: None,
+                reveal: false,
+            })
+        } else {
+            state.pending.map(|names| Restore {
+                offset: state.offset,
+                names,
+                focus: None,
+                reveal: false,
+            })
+        };
         self.preview_for = None;
         self.preview = luna_core::preview::Preview::None;
         self.view2.dirsize.cancel_all();
@@ -119,6 +90,12 @@ impl App {
             .map(str::to_owned)
         {
             self.open_tag_view(&tag_id);
+        } else if self.is_columns_view() {
+            if columns.is_empty() {
+                self.sync_miller_to_current();
+            } else {
+                self.restore_miller_columns(&columns);
+            }
         }
         self.update_preview();
         Ok(())
@@ -153,6 +130,8 @@ impl App {
                 sel: Selection::default(),
                 view: self.view,
                 offset: 0.0,
+                columns: Vec::new(),
+                needs_open: false,
                 pending: None,
             })?;
             self.navigate(path, false);
@@ -171,11 +150,14 @@ impl App {
                 sel: Selection::default(),
                 view: self.view,
                 offset: 0.0,
+                columns: Vec::new(),
+                needs_open: false,
                 pending: None,
             }));
             self.flash = Some("Opened in new tab".to_owned());
         }
         self.dirty_chrome = true;
+        self.save_session();
         Ok(())
     }
 
@@ -187,10 +169,14 @@ impl App {
         self.tabs[self.active_tab] = Some(parked);
         let target = self.tabs[i].take();
         self.active_tab = i;
-        match target {
+        let res = match target {
             Some(state) => self.activate(state),
             None => Ok(()),
+        };
+        if res.is_ok() {
+            self.save_session();
         }
+        res
     }
 
     /// Closes tab `i` (the last tab stays open).
@@ -224,6 +210,7 @@ impl App {
             }
             self.dirty_chrome = true;
         }
+        self.save_session();
         Ok(())
     }
 

@@ -81,9 +81,14 @@ impl Settings {
     }
 }
 
+/// `%LOCALAPPDATA%\Luna`.
+pub fn data_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Luna"))
+}
+
 /// `%LOCALAPPDATA%\Luna\settings.ini`.
 pub fn default_path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Luna").join("settings.ini"))
+    data_dir().map(|d| d.join("settings.ini"))
 }
 
 #[cfg(test)]

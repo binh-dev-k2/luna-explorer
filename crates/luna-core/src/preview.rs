@@ -71,12 +71,23 @@ pub fn kind_of(ext: &str) -> Kind {
 /// Loads a preview for `path`, scaling images to fit within `max_px` on the longer side.
 /// Failures degrade to [`Preview::None`] (the pane then shows file details only).
 pub fn load(path: &str, ext: &str, max_px: u32) -> Preview {
+    load_with_options(path, ext, max_px, true, true)
+}
+
+/// Loads a preview for `path` with optional JSON/XML pretty-printing and Markdown formatting.
+pub fn load_with_options(
+    path: &str,
+    ext: &str,
+    max_px: u32,
+    pretty: bool,
+    markdown: bool,
+) -> Preview {
     match kind_of(ext) {
         // Formats WIC can't read (HEIC without the codec, RAW…) still get the shell's image.
         Kind::Image => load_image(path, max_px)
             .or_else(|| shell_image(path, max_px))
             .unwrap_or(Preview::None),
-        Kind::Text => load_text(path).unwrap_or(Preview::None),
+        Kind::Text => load_text(path, ext, pretty, markdown).unwrap_or(Preview::None),
         // Videos, PDFs, documents…: whatever the shell's thumbnail handler can draw.
         Kind::Other => shell_image(path, max_px).unwrap_or(Preview::None),
     }
@@ -92,7 +103,7 @@ fn shell_image(path: &str, max_px: u32) -> Option<Preview> {
     })
 }
 
-fn load_text(path: &str) -> Option<Preview> {
+fn load_text(path: &str, ext: &str, pretty: bool, markdown: bool) -> Option<Preview> {
     let mut buf = Vec::with_capacity(TEXT_LIMIT);
     std::fs::File::open(path)
         .ok()?
@@ -105,7 +116,8 @@ fn load_text(path: &str) -> Option<Preview> {
     let text = String::from_utf8_lossy(&buf)
         .replace("\r\n", "\n")
         .replace('\t', "    ");
-    Some(Preview::Text(text))
+    let formatted = crate::preview_fmt::format_text_preview(ext, &text, pretty, markdown);
+    Some(Preview::Text(formatted))
 }
 
 /// Size that fits `(w, h)` inside a `max` square, never upscaling.

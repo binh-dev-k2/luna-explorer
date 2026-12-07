@@ -55,8 +55,7 @@ impl App {
 
     /// Focuses the pane under a content-area click. Returns `true` when focus moved.
     pub(super) fn focus_pane_at(&mut self, x: f32, y: f32) -> Result<bool> {
-        let content = y >= self.scene.toolbar_h() as f32
-            && y < self.scene.height.saturating_sub(self.scene.status_h()) as f32;
+        let content = y >= self.scene.content_top() as f32 && y < self.scene.status_y() as f32;
         if !self.scene.split
             || !content
             || self.scene.side_at(x) == self.scene.side

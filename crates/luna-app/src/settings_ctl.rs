@@ -16,6 +16,7 @@ impl App {
     pub(super) fn toggle_settings(&mut self) {
         let anim_on = luna_ui::motion::enabled();
         if !self.settings_open {
+            self.thumbs.refresh_disk_bytes();
             self.settings_open = true;
             self.motion.settings_closing = false;
             self.motion.settings_t = if anim_on { 0.05 } else { 1.0 };
@@ -29,12 +30,73 @@ impl App {
         }
         self.shortcuts_open = false;
         self.settings_hot = None;
+        self.settings_scroll = 0.0;
+        self.recording_hotkey = false;
+        self.hotkey_msg = None;
         self.last_tick = None;
         self.dirty_chrome = true;
     }
 
+    pub(super) fn settings_context(&self) -> settings_panel::SettingsContext {
+        settings_panel::SettingsContext {
+            scroll: self.settings_scroll,
+            thumb_cache_bytes: self.thumbs.disk_bytes,
+            index_excludes: self.prefs.index_excludes.clone(),
+            index_count: self.view2.index.index.total_entries(),
+            index_building: self.view2.index.building,
+            index_battery_paused: self.view2.index.battery_paused,
+            launcher_hotkey: self.prefs.launcher_hotkey.clone(),
+            recording_hotkey: self.recording_hotkey,
+            hotkey_msg: self.hotkey_msg.clone(),
+        }
+    }
+
+    pub(super) fn settings_wheel(&mut self, delta: i16) -> Result<()> {
+        let (w, h, s) = self.overlay_size();
+        let d = display::opts();
+        let ctx = self.settings_context();
+        let layout = settings_panel::build_layout(w, h, s, self.settings_tab, &d, &ctx);
+        let step = -(f32::from(delta) / 120.0 * 48.0 * s);
+        let next = (self.settings_scroll + step).clamp(0.0, layout.max_scroll);
+        if (next - self.settings_scroll).abs() > 0.1 {
+            self.settings_scroll = next;
+            self.settings_hot = None;
+            self.dirty_chrome = true;
+            self.render()?;
+        }
+        Ok(())
+    }
+
     /// Keys for the card. `None` = not handled here.
     pub(super) fn settings_key(&mut self, vk: VIRTUAL_KEY, ctrl: bool) -> Option<Result<bool>> {
+        if self.settings_open && self.recording_hotkey {
+            if vk == VK_ESCAPE {
+                self.recording_hotkey = false;
+                self.hotkey_msg = None;
+                self.dirty_chrome = true;
+                return Some(self.render().map(|()| true));
+            }
+            if vk == VK_BACK {
+                self.apply_hotkey_spec(luna_core::hotkey::HotkeySpec::default());
+                return Some(self.render().map(|()| true));
+            }
+            let current = luna_core::hotkey::HotkeySpec::parse(&self.prefs.launcher_hotkey)
+                .unwrap_or_default();
+            match launcher_ctl::capture_hotkey_event(
+                self.hwnd,
+                vk,
+                display::opts().launcher_global_hotkey,
+                current,
+            ) {
+                Ok(spec) => self.apply_hotkey_spec(spec),
+                Err("") => return Some(Ok(true)),
+                Err(msg) => {
+                    self.hotkey_msg = Some(crate::i18n::ts(msg).to_owned());
+                    self.dirty_chrome = true;
+                }
+            }
+            return Some(self.render().map(|()| true));
+        }
         let comma = ctrl && vk.0 == VK_COMMA;
         if !self.settings_open && !comma {
             return None;
@@ -47,10 +109,26 @@ impl App {
         Some(Ok(true))
     }
 
+    pub(super) fn apply_hotkey_spec(&mut self, spec: luna_core::hotkey::HotkeySpec) {
+        let formatted = spec.format();
+        if let Err(e) = self
+            .prefs
+            .update(|s| s.set(luna_core::hotkey::HOTKEY_SETTING_KEY, &formatted))
+        {
+            self.hotkey_msg = Some(e.message().to_owned());
+        } else {
+            self.hotkey_msg = spec.warning().map(|w| crate::i18n::ts(w).to_owned());
+        }
+        self.recording_hotkey = false;
+        launcher_ctl::sync_global_hotkey(self.hwnd, display::opts().launcher_global_hotkey, spec);
+        self.dirty_chrome = true;
+    }
+
     pub(super) fn settings_click(&mut self, x: f32, y: f32) -> Result<()> {
         let (w, h, s) = self.overlay_size();
         let d = display::opts();
-        match settings_panel::hit(w, h, s, self.settings_tab, &d, x, y) {
+        let ctx = self.settings_context();
+        match settings_panel::hit(w, h, s, self.settings_tab, &d, &ctx, (x, y)) {
             Some(Choice::Close) => self.toggle_settings(),
             Some(Choice::Tab(t)) => {
                 if t != self.settings_tab {
@@ -64,7 +142,10 @@ impl App {
                         .unwrap_or(0);
                     let dir = if new_i > old_i { 1.0 } else { -1.0 };
                     self.settings_tab = t;
+                    self.settings_scroll = 0.0;
                     self.settings_hot = None;
+                    self.recording_hotkey = false;
+                    self.hotkey_msg = None;
                     if luna_ui::motion::enabled() {
                         self.motion.settings_tab_slide = dir * 24.0 * s;
                         let cy = self.settings_tab_center_y(t);
@@ -87,7 +168,9 @@ impl App {
         let (cx0, cy0, cx1, cy1) = settings_panel::card_rect(w, h, s);
         let inside = x >= cx0 && x < cx1 && y >= cy0 && y < cy1;
         let d = display::opts();
-        let hot = settings_panel::hit(w, h, s, self.settings_tab, &d, x, y).filter(|_| inside);
+        let ctx = self.settings_context();
+        let hot =
+            settings_panel::hit(w, h, s, self.settings_tab, &d, &ctx, (x, y)).filter(|_| inside);
         if hot != self.settings_hot {
             self.settings_hot = hot;
             self.dirty_chrome = true;
@@ -104,101 +187,7 @@ impl App {
         )
     }
 
-    /// Applies one choice everywhere it shows, then saves.
-    pub(super) fn apply_choice(&mut self, choice: Choice) -> Result<()> {
-        let old = display::opts();
-        let mut d = old;
-        match choice {
-            Choice::Theme(m) => d.theme = m,
-            Choice::Density(den) => d.density = den,
-            Choice::VisualEffects(b) => d.visual_effects = b,
-            Choice::SmoothAnimations(b) => d.smooth_animations = b,
-            Choice::View(v) => d.view = v,
-            Choice::Hidden(b) => d.hidden = b,
-            Choice::Extensions(b) => d.extensions = b,
-            Choice::Thumbnails(b) => d.thumbnails = b,
-            Choice::ConfirmRecycle(b) => d.confirm_recycle = b,
-            Choice::Language(l) => d.lang = l,
-            Choice::SearchIndex(on) => {
-                self.set_search_index(on);
-                return self.render();
-            }
-            Choice::Autostart(on) => {
-                self.set_autostart(on);
-                return self.render();
-            }
-            Choice::DefaultFm(on) => {
-                self.set_default_fm(on);
-                return self.render();
-            }
-            Choice::RestoreExplorer => {
-                self.restore_explorer();
-                return self.render();
-            }
-            Choice::Install => {
-                self.install_app();
-                return self.render();
-            }
-            Choice::Updates => {
-                self.update_clicked();
-                return self.render();
-            }
-            Choice::ResetColumns => return self.reset_columns(),
-            Choice::Tab(_) | Choice::Close => return Ok(()),
-        }
-        if d == old {
-            return Ok(());
-        }
-        let snap = self.capture_density_snapshot();
-        display::set(d);
-        if let Err(e) = self.prefs.update(|s| d.store(s)) {
-            self.flash = Some(format!("Couldn't save settings: {}", e.message()));
-        }
-        if d.density != old.density {
-            self.apply_density_change(old.density, d.density, snap)?;
-        }
-        if d.theme != old.theme || d.visual_effects != old.visual_effects {
-            palette::set_mode(d.theme);
-            palette::set_effects(d.visual_effects);
-            self.apply_theme();
-        }
-        if d.smooth_animations != old.smooth_animations {
-            luna_ui::viewport::set_smooth_scroll(d.smooth_animations);
-            luna_ui::motion::set_enabled(d.smooth_animations);
-            if !d.smooth_animations {
-                self.vp.jump_to(self.vp.target);
-            }
-        }
-        self.sync_settings_springs(false);
-        if d.lang != old.lang {
-            crate::i18n::set_lang(d.lang);
-            self.rebuild_sidebar();
-        }
-        if d.view != old.view {
-            self.set_view(d.view);
-        }
-        if d.hidden != old.hidden {
-            self.reload(None);
-            let msg = if d.hidden {
-                "Showing hidden files"
-            } else {
-                "Hiding hidden files"
-            };
-            self.flash = Some(msg.to_owned());
-        }
-        self.dirty_list = true;
-        self.dirty_chrome = true;
-        self.render()?;
-        if d.hidden != old.hidden && self.scene.split {
-            // The other pane lists again with the new filter.
-            self.focus_other()?;
-            self.reload(None);
-            self.focus_other()?;
-        }
-        self.refresh_other_pane()
-    }
-
-    fn capture_density_snapshot(&self) -> DensitySnapshot {
+    pub(super) fn capture_density_snapshot(&self) -> DensitySnapshot {
         let offset = self.vp.offset;
         let row_h = self.vp.row_h;
         let view_h = self.vp.height;
@@ -216,7 +205,7 @@ impl App {
         }
     }
 
-    fn apply_density_change(
+    pub(super) fn apply_density_change(
         &mut self,
         old_density: display::Density,
         new_density: display::Density,
@@ -279,9 +268,10 @@ impl App {
         }
         if self.settings_open {
             let (d, tab, hot) = (display::opts(), self.settings_tab, self.settings_hot);
+            let ctx = self.settings_context();
             let anim = self.settings_anim_snapshot();
             let paint = |p: &mut luna_ui::Painter, w: f32, h: f32| {
-                settings_panel::paint_animated(p, w, h, tab, &d, hot, &anim);
+                settings_panel::paint_animated(p, w, h, tab, &d, &ctx, hot, &anim);
             };
             return self
                 .scene
@@ -297,12 +287,12 @@ impl App {
     }
 }
 
-struct DensitySnapshot {
-    offset: f32,
-    row_h: f32,
-    view_h: f32,
-    focus_vrow: Option<usize>,
-    focus_was_visible: bool,
+pub(super) struct DensitySnapshot {
+    pub(super) offset: f32,
+    pub(super) row_h: f32,
+    pub(super) view_h: f32,
+    pub(super) focus_vrow: Option<usize>,
+    pub(super) focus_was_visible: bool,
 }
 
 /// Startup: display preferences and theme from the settings file.
@@ -310,7 +300,7 @@ pub(super) fn apply_loaded(d: Display) {
     display::set(d);
     palette::set_mode(d.theme);
     palette::set_effects(d.visual_effects);
-    luna_ui::viewport::set_smooth_scroll(d.smooth_animations);
-    luna_ui::motion::set_enabled(d.smooth_animations);
+    luna_ui::viewport::set_smooth_scroll(d.smooth_scroll);
+    luna_ui::motion::set_enabled(!d.reduce_motion);
     crate::i18n::set_lang(d.lang);
 }

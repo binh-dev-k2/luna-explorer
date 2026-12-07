@@ -139,11 +139,13 @@ pub fn paint_tile(
     } else {
         pal.text
     };
-    paint_cloud_badge(
-        p,
-        e.cloud_state(),
-        px_rect(x0 + 8.0 * s, y0 + 8.0 * s, x0 + 24.0 * s, y0 + 24.0 * s),
-    );
+    if crate::display::opts().cloud_status {
+        paint_cloud_badge(
+            p,
+            e.cloud_state(),
+            px_rect(x0 + 8.0 * s, y0 + 8.0 * s, x0 + 24.0 * s, y0 + 24.0 * s),
+        );
+    }
     if let Some(tags) = st.item_tags.and_then(|m| m.get(&e.name.to_lowercase())) {
         let r = 4.0 * s;
         let mut dx = x0 + g.tile_w - 14.0 * s;
