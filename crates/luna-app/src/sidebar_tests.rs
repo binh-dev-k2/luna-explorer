@@ -259,3 +259,32 @@ fn custom_order_visibility_and_wsl_section() {
     assert_eq!(items[2].kind, ItemKind::RecycleBin);
     assert!(items.iter().all(|it| !matches!(it.kind, ItemKind::Tag(..))));
 }
+
+#[test]
+fn builds_favorites_and_marks_missing_items() {
+    let (p, d) = sample();
+    let pins = vec![(r"D:\gone_dir".to_owned(), true)];
+    let favs = vec![
+        (r"D:\report.pdf".to_owned(), false, false),
+        (r"D:\gone.txt".to_owned(), false, true),
+    ];
+    let items = super::build_with_extras(&p, &pins, &favs, &d, &[], 1.0, false, 0);
+    let gone_pin = items.iter().find(|it| it.kind == ItemKind::Pinned).unwrap();
+    assert!(gone_pin.missing);
+    assert!(items
+        .iter()
+        .any(|it| it.kind == ItemKind::Favorite { is_dir: false } && !it.missing));
+    assert!(items
+        .iter()
+        .any(|it| it.kind == ItemKind::Favorite { is_dir: false } && it.missing));
+
+    let devs = vec![luna_core::wpd_path::MtpDevice {
+        id: "dev-1".into(),
+        name: "Phone".into(),
+        kind: luna_core::wpd_path::MtpKind::Phone,
+    }];
+    let with_mtp = super::build_with_all(&p, &pins, &favs, &d, &devs, &[], 1.0, false, 0);
+    assert!(with_mtp.iter().any(|it| it.kind
+        == ItemKind::Mtp(luna_core::wpd_path::MtpKind::Phone)
+        && it.label == "Phone"));
+}

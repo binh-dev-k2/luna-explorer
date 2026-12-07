@@ -6,10 +6,8 @@
 
 use super::App;
 use luna_core::elevate::AdminJob;
-use luna_core::ops::{self, OpKind, OpRequest};
-use luna_core::{clipboard, path, shellmenu, CoreError};
-use luna_ui::host::{set_msg_hook, MsgHook};
-use windows::Win32::Foundation::POINT;
+use luna_core::ops::{OpKind, OpRequest};
+use luna_core::{clipboard, path, CoreError};
 
 /// What to restore after the current folder is listed again.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -26,12 +24,17 @@ pub enum OpResult {
     Normal {
         label: Option<&'static str>,
         result: std::result::Result<luna_core::ops::Tracked, CoreError>,
+        stamps: Vec<luna_core::ops::ItemStamp>,
         select: Option<String>,
+        start_rename: Option<String>,
     },
     Inverse {
         job: super::undo_ctl::Job,
         label: &'static str,
-        outcome: luna_core::ops::UndoOutcome,
+        outcome: std::result::Result<
+            (luna_core::ops::UndoOutcome, Vec<luna_core::ops::ItemStamp>),
+            String,
+        >,
     },
     Status {
         message: Option<String>,
@@ -115,6 +118,7 @@ impl App {
             super::admin_ctl::spawn_tracked_op(
                 self.hwnd.0 as usize,
                 self.ops_tx.clone(),
+                self.view2.conflict_tx.clone(),
                 req,
                 interactive,
             );
@@ -133,11 +137,16 @@ impl App {
                 OpResult::Normal {
                     label,
                     result,
+                    stamps,
                     select: s,
+                    start_rename,
                 } => {
-                    message = self.record_normal(result, label);
+                    message = self.record_normal(result, label, stamps);
                     if s.is_some() {
                         select = s;
+                    }
+                    if start_rename.is_some() {
+                        self.edit.rename_when_listed = start_rename;
                     }
                 }
                 OpResult::Inverse {
@@ -145,7 +154,12 @@ impl App {
                     label,
                     outcome,
                 } => {
-                    message = self.undo_stack.apply_outcome(job, label, outcome);
+                    message = match outcome {
+                        Ok((out, stamps)) => self
+                            .undo_stack
+                            .apply_outcome_checked(job, label, out, stamps),
+                        Err(name) => Some(crate::i18n::cannot_undo_changed(&name)),
+                    };
                 }
                 OpResult::Status { message: msg } => {
                     message = msg;
@@ -180,6 +194,13 @@ impl App {
             return;
         }
         if self.guard_zip_writable() {
+            return;
+        }
+        if self.is_mtp_view() {
+            if let Some((dev_id, items)) = self.mtp_selected_segs() {
+                let names = self.selected_names();
+                self.open_confirm_delete_mtp(dev_id, items, names);
+            }
             return;
         }
         let sources = self.selected_paths();
@@ -217,10 +238,17 @@ impl App {
         if self.is_recycle() || (cut && self.guard_zip_writable()) {
             return;
         }
+        if self.is_mtp_view() {
+            if !cut {
+                self.mtp_copy_selected();
+            }
+            return;
+        }
         let paths = self.selected_paths();
         if paths.is_empty() {
             return;
         }
+        self.mtp.clipboard = None;
         self.flash = match clipboard::set_files(self.hwnd, &paths, cut) {
             Ok(()) => Some(format!(
                 "{} {} item(s)",
@@ -251,6 +279,9 @@ impl App {
         if self.is_home() || self.is_recycle() || self.guard_zip_writable() {
             return;
         }
+        if self.mtp_paste() {
+            return;
+        }
         let Some((sources, cut)) = clipboard::get_files(self.hwnd) else {
             return;
         };
@@ -261,78 +292,6 @@ impl App {
             sources,
             dest,
         });
-    }
-
-    pub(super) fn create_folder(&mut self) {
-        if self.is_home() || self.is_recycle() || self.guard_zip_writable() {
-            return;
-        }
-        match ops::new_folder(&self.model.path) {
-            Ok(name) => {
-                let path = path::join(&self.model.path, &name);
-                self.undo_stack.record_labeled(
-                    "new folder",
-                    vec![luna_core::ops_track::Change::Created { path }],
-                );
-                // Like Explorer, a new folder starts in rename mode.
-                self.edit.rename_when_listed = Some(name.clone());
-                self.reload(Some(name));
-            }
-            Err(e) => {
-                self.flash = Some(e.to_string());
-                self.dirty_chrome = true;
-            }
-        }
-    }
-
-    /// Shows the native shell menu at screen point `at` for the selection, or the folder
-    /// background when `on_items` is false. `extended` adds Shift-only verbs.
-    pub(super) fn context_menu(&mut self, at: POINT, on_items: bool, extended: bool) {
-        if self.is_home() || self.is_recycle() || !crate::display::opts().shell_extensions {
-            return;
-        }
-        let names = if on_items {
-            self.selected_names()
-        } else {
-            Vec::new()
-        };
-        let dir = self.model.path.clone();
-        let extra = self.menu_extras(&names);
-        let menu = if names.is_empty() {
-            shellmenu::for_background(self.hwnd, &dir)
-        } else {
-            shellmenu::for_items(self.hwnd, &dir, &names)
-        };
-        let result = menu.and_then(|m| {
-            shellmenu::show(self.hwnd, &m, at, extended, &extra, |active| {
-                set_msg_hook(active.map(|m| {
-                    let m = m.clone();
-                    Box::new(move |msg, w, l| shellmenu::handle_menu_msg(&m, msg, w, l)) as MsgHook
-                }))
-            })
-        });
-        match result {
-            Ok(out) => {
-                match out.picked {
-                    // Shell verbs (rename, delete, new, paste, …) may change the folder.
-                    shellmenu::Picked::Shell => self.reload(None),
-                    shellmenu::Picked::Extra(id) => self.on_menu_extra(id, &names),
-                    shellmenu::Picked::Nothing => {}
-                }
-                if let Some(ms) = out.slow_query_ms {
-                    self.flash = Some(format!(
-                        "{} ({ms} ms)",
-                        crate::i18n::ts("Slow shell menu extension")
-                    ));
-                    self.dirty_status = true;
-                    self.dirty_chrome = true;
-                }
-            }
-            Err(e) => {
-                self.flash = Some(e.to_string());
-                self.dirty_chrome = true;
-            }
-        }
     }
 
     pub(super) fn open_selected(&mut self) {
@@ -349,6 +308,14 @@ impl App {
         };
         let ext = e.ext();
         let is_dir = e.is_dir;
+        if self.is_mtp_view() {
+            self.mtp_open_selected(full, is_dir);
+            return;
+        }
+        if full.starts_with("::") && !luna_core::wpd_path::is_mtp_path(&full) {
+            self.open_default_file(&full);
+            return;
+        }
         self.open_zip_or_file(is_dir, &ext, full);
     }
 
@@ -374,6 +341,16 @@ impl App {
             OpKind::Copy
         };
         let sources = self.selected_paths();
+        if self.is_mtp_view() {
+            if let Some((dev_id, items)) = self.mtp_selected_segs() {
+                self.mtp_download_to_pc(dev_id, items, dest);
+            }
+            return;
+        }
+        if luna_core::wpd_path::is_mtp_path(&dest) {
+            self.mtp_upload_from_pc(sources, dest);
+            return;
+        }
         self.run_op(OpRequest {
             kind,
             sources,

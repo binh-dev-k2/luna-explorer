@@ -9,6 +9,7 @@ use luna_core::clipboard;
 #[derive(Clone, Debug)]
 pub(super) enum CustomAction {
     Columns,
+    SearchScope,
     SidebarRecycle {
         path: String,
     },
@@ -27,6 +28,9 @@ pub(super) enum CustomAction {
     SidebarPin {
         path: String,
         pos: usize,
+    },
+    SidebarFavorite {
+        path: String,
     },
     TagsHeading {
         client_y: f32,
@@ -83,11 +87,16 @@ impl App {
             [one] if folder => path::join(&self.model.path, one),
             _ => self.model.path.clone(),
         };
+        let fav_target = match names.as_slice() {
+            [one] => path::join(&self.model.path, one),
+            _ => self.model.path.clone(),
+        };
         let pinned = self
             .prefs
             .pins
             .iter()
             .any(|p| p.eq_ignore_ascii_case(&target));
+        let favorited = self.is_favorited(&fav_target);
         let ext = match names.as_slice() {
             [one] if !folder => std::path::Path::new(one)
                 .extension()
@@ -106,8 +115,13 @@ impl App {
                 executable: ctxmenu::is_executable_ext(&ext),
                 folder,
                 pinned,
-                can_paste: names.is_empty() && clipboard::get_files(self.hwnd).is_some(),
+                favorited,
+                can_paste: names.is_empty()
+                    && (clipboard::get_files(self.hwnd).is_some()
+                        || (!self.is_mtp_view() && self.mtp.clipboard.is_some())),
                 background: names.is_empty(),
+                searching: self.model.searching.is_some(),
+                mtp: self.is_mtp_view(),
                 shell_extensions: opts.shell_extensions,
                 quick_actions: opts.menu_quick_actions,
             })
@@ -294,6 +308,7 @@ impl App {
                 }
                 match action {
                     CustomAction::Columns => self.on_column_menu(item.id)?,
+                    CustomAction::SearchScope => self.on_search_scope_menu(item.id)?,
                     other => self.on_sidebar_custom_menu(other, item.id)?,
                 }
             }
@@ -320,11 +335,30 @@ impl App {
                 self.file_command(act, names);
             }
             Act::OpenNewTab => {
-                if let Some(n) = names.first() {
+                if let Some(full) =
+                    self.entry_full_path(self.sel.single().or(self.sel.focus).unwrap_or(usize::MAX))
+                {
+                    let is_dir = self
+                        .sel
+                        .single()
+                        .or(self.sel.focus)
+                        .and_then(|i| self.model.entries.get(i))
+                        .is_some_and(|e| e.is_dir);
+                    let target = if is_dir {
+                        full
+                    } else {
+                        path::parent(&full).unwrap_or(full)
+                    };
+                    self.new_tab(target, false)?;
+                } else if let Some(n) = names.first() {
                     let target = path::join(&self.model.path, n);
                     self.new_tab(target, false)?;
                 }
             }
+            Act::OpenContaining => self.open_containing_selected(),
+            Act::HideResult => self.hide_selected_results(),
+            Act::CopyAllPaths => self.copy_search_paths(),
+            Act::ExportResults => self.export_search_results(),
             Act::Terminal => self.terminal_here()?,
             Act::Cut => self.copy_selected(true),
             Act::Copy => self.copy_selected(false),
@@ -344,7 +378,16 @@ impl App {
             Act::CopyPath => self.copy_paths(),
             Act::CopyName => self.on_menu_extra(extras_ctl::COPY_NAME_CMD, names),
             Act::Pin | Act::Unpin => self.on_menu_extra(extras_ctl::PIN_CMD, names),
+            Act::Favorite | Act::Unfavorite => {
+                let t = match names {
+                    [one] => path::join(&self.model.path, one),
+                    _ => self.model.path.clone(),
+                };
+                self.toggle_favorite(&t);
+            }
             Act::NewFolder => self.create_folder(),
+            Act::NewFile => self.create_file(),
+            Act::NewFolderWithSelection => self.create_folder_with_selection(),
             Act::Refresh => self.press(Button::Refresh),
             Act::Properties => self.show_properties()?,
             Act::More => self.context_menu(at, on_items, false),

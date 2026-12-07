@@ -2,6 +2,7 @@
 //! background folder size orchestration, and Miller column view sync.
 
 use std::collections::HashSet;
+use std::sync::mpsc::{channel, Receiver, Sender};
 
 use super::*;
 use crate::actionbar::{Action, ActionBarState, ACTIONS};
@@ -20,7 +21,11 @@ pub(super) struct View2State {
     pub index: index_ctl::IndexState,
     pub freq: luna_core::launcher_freq::FreqMap,
     pub confirm: Option<confirm_ctl::ConfirmDialog>,
+    pub conflict: Option<conflict_ctl::ConflictModal>,
+    pub conflict_tx: Sender<conflict_ctl::ConflictRequest>,
+    pub conflict_rx: Receiver<conflict_ctl::ConflictRequest>,
     pub action_hot: Option<Action>,
+    pub search_field: crate::textfield::TextField,
     pub group_hot: bool,
     pub slider_hot: bool,
     pub slider_drag: bool,
@@ -28,6 +33,7 @@ pub(super) struct View2State {
 
 impl View2State {
     pub fn new() -> Self {
+        let (conflict_tx, conflict_rx) = channel();
         Self {
             group_by: GroupBy::None,
             collapsed: HashSet::new(),
@@ -40,7 +46,11 @@ impl View2State {
                 .map(|p| luna_core::launcher_freq::FreqMap::load(&p))
                 .unwrap_or_default(),
             confirm: None,
+            conflict: None,
+            conflict_tx,
+            conflict_rx,
             action_hot: None,
+            search_field: crate::textfield::TextField::new(""),
             group_hot: false,
             slider_hot: false,
             slider_drag: false,
@@ -51,8 +61,12 @@ impl View2State {
         &self,
         view: crate::layout::View,
         special_dir: bool,
+        searching: bool,
     ) -> Option<&GroupLayout> {
-        if view == crate::layout::View::Columns || special_dir || self.group_by == GroupBy::None {
+        if view == crate::layout::View::Columns
+            || special_dir
+            || (!searching && self.group_by == GroupBy::None)
+        {
             None
         } else {
             self.groups.as_ref()
@@ -62,20 +76,34 @@ impl View2State {
 
 impl App {
     pub(super) fn active_groups(&self) -> Option<&GroupLayout> {
-        self.view2
-            .active_groups(self.view, self.is_home() || self.is_recycle())
+        self.view2.active_groups(
+            self.view,
+            self.is_home() || self.is_recycle(),
+            self.model.searching.is_some(),
+        )
     }
 
     pub(super) fn rebuild_groups(&mut self) {
-        if self.view2.group_by == GroupBy::None
-            || self.view == crate::layout::View::Columns
-            || self.is_home()
-            || self.is_recycle()
-        {
+        if self.view == crate::layout::View::Columns || self.is_home() || self.is_recycle() {
             self.view2.groups = None;
             return;
         }
         let cols = (self.view == crate::layout::View::Grid).then(|| self.grid().cols);
+        if let Some(q) = &self.model.searching {
+            if let Ok(parsed) = luna_core::search_query::SearchQuery::parse(q) {
+                self.view2.groups = Some(crate::group_view::build_search(
+                    &self.model.entries,
+                    &parsed,
+                    &self.view2.collapsed,
+                    cols,
+                ));
+                return;
+            }
+        }
+        if self.view2.group_by == GroupBy::None {
+            self.view2.groups = None;
+            return;
+        }
         self.view2.groups = Some(crate::group_view::build(
             &self.model.entries,
             self.view2.group_by,
@@ -154,7 +182,10 @@ impl App {
         self.view2
             .tags
             .sync_folder(&self.model.path, &self.model.entries);
-        if crate::display::opts().dir_sizes {
+        if crate::display::opts().dir_sizes
+            && !luna_core::shell_ns::is_shell_ns(&self.model.path)
+            && !self.is_mtp_view()
+        {
             self.view2
                 .dirsize
                 .schedule(&self.model.path, &self.model.entries, self.hwnd);
@@ -191,10 +222,16 @@ impl App {
         if self.is_tag_view() {
             return self.view2.tags.virtual_paths.get(index).cloned();
         }
-        self.model
-            .entries
-            .get(index)
-            .map(|e| path::join(&self.model.path, &e.name))
+        let e = self.model.entries.get(index)?;
+        if let Some(t) = self.model.targets.get(&e.name) {
+            return Some(t.clone());
+        }
+        let is_abs = e.name.contains(":\\") || e.name.starts_with(r"\\");
+        Some(if is_abs {
+            e.name.clone()
+        } else {
+            path::join(&self.model.path, &e.name)
+        })
     }
 
     pub(super) fn action_target_paths(&self) -> Vec<String> {

@@ -272,13 +272,16 @@ impl Scene {
         }
         self.position_panes()?;
         self.pane.thumb_h = 0;
+        self.pane.thumb_pos = (i32::MIN, i32::MIN);
         self.other.thumb_h = 0;
+        self.other.thumb_pos = (i32::MIN, i32::MIN);
         Ok(())
     }
 
     /// Discards painted rows and resizes the list surface (new folder, batch, sort, width).
     pub fn invalidate_list(&mut self, content_h: f32) -> Result<()> {
         self.pane.valid = 0..0;
+        self.pane.custom_size = (0, 0);
         // SAFETY: Resizing our own virtual surface.
         unsafe {
             self.pane
@@ -296,17 +299,44 @@ impl Scene {
         vp: &Viewport,
         style: &RowStyle,
     ) -> Result<usize> {
-        let want = vp.wanted_rows(8);
+        let need = vp.wanted_rows(4);
+        let margin = if style.view == crate::layout::View::Grid {
+            3
+        } else {
+            24
+        };
         let mut painted = 0;
-        for range in missing_ranges(&self.pane.valid, &want) {
-            painted += range.len();
-            self.paint_row_range(fonts, icons, entries, range, style)?;
+        let covered = self.pane.valid.start <= need.start && self.pane.valid.end >= need.end;
+        if !covered {
+            let want = vp.wanted_rows(margin);
+            for range in missing_ranges(&self.pane.valid, &want) {
+                painted += range.len();
+                self.paint_row_range(fonts, icons, entries, range, style)?;
+            }
+            self.pane.valid = if self.pane.valid.is_empty()
+                || self.pane.valid.end < want.start
+                || self.pane.valid.start > want.end
+            {
+                want
+            } else {
+                self.pane.valid.start.min(want.start)..self.pane.valid.end.max(want.end)
+            };
         }
-        if self.pane.valid != want {
-            self.pane.valid = want.clone();
-            if !want.is_empty() {
-                let keep = self.rows_rect(vp.row_h, &want);
-                // SAFETY: Trimming our own surface to the retained rows.
+        let slack = if style.view == crate::layout::View::Grid {
+            8
+        } else {
+            margin * 2
+        };
+        if !self.pane.valid.is_empty()
+            && (need.start.saturating_sub(self.pane.valid.start) > slack
+                || self.pane.valid.end.saturating_sub(need.end) > slack)
+        {
+            let target = vp.wanted_rows(margin);
+            let trimmed = pane::trim_valid_range(&self.pane.valid, &target);
+            self.pane.valid = trimmed.clone();
+            if !trimmed.is_empty() {
+                let keep = self.rows_rect(vp.row_h, &trimmed);
+                // SAFETY: Trimming our own surface to the retained painted rows.
                 unsafe { self.pane.surface.Trim(Some(&[keep]))? };
             }
         }
@@ -346,40 +376,5 @@ impl Scene {
             return Ok(());
         }
         self.paint_row_range(fonts, icons, entries, self.pane.valid.clone(), style)
-    }
-
-    fn rows_rect(&self, row_h: f32, range: &Range<usize>) -> RECT {
-        RECT {
-            left: 0,
-            top: (range.start as f32 * row_h).round() as i32,
-            right: self.list_w() as i32,
-            bottom: (range.end as f32 * row_h).round() as i32,
-        }
-    }
-
-    pub fn valid_rows(&self) -> Range<usize> {
-        self.pane.valid.clone()
-    }
-
-    pub fn paint_row_range(
-        &self,
-        fonts: &Fonts,
-        icons: &IconCache,
-        entries: &[FileEntry],
-        range: Range<usize>,
-        style: &RowStyle,
-    ) -> Result<()> {
-        let r = self.rows_rect(style.row_h, &range);
-        let area = DrawArea {
-            left: r.left,
-            top: r.top,
-            right: r.right,
-            bottom: r.bottom,
-        };
-        draw_surface(&self.pane.surface, area, palette().base, |dc| {
-            let mut p = Painter::new(dc, fonts, self.scale)?;
-            paint::rows(&mut p, icons, entries, range, style);
-            Ok(())
-        })
     }
 }

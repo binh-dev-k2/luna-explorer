@@ -1,6 +1,7 @@
-# Builds a release of Luna (all 3 binaries) and writes the GitHub release assets:
+# Builds a release of Luna (all 3 binaries + standalone GUI installer) and writes the GitHub release assets:
 #   dist\luna.exe             signed standalone app (backward-compatible asset for v0.1.0 updater)
 #   dist\luna-<version>.zip   contains signed luna.exe, luna-admin.exe, luna-launcher.exe
+#   dist\LunaSetup.exe        standalone single-file GUI installer (embeds luna-<version>.zip)
 #   dist\latest.json          {"version", "url", "sha256", "package_url", "package_sha256"}
 #
 # Upload all three files as assets of a GitHub release; the app reads
@@ -53,6 +54,22 @@ try {
             [System.IO.Compression.CompressionLevel]::Optimal,
             $false
         )
+
+        # Build standalone LunaSetup.exe with the freshly zipped release payload embedded.
+        $env:LUNA_SETUP_PAYLOAD = $zipPath
+        try {
+            cargo build --release -p luna-setup
+            if ($LASTEXITCODE -ne 0) { throw "cargo release build failed for luna-setup" }
+        }
+        finally {
+            Remove-Item Env:LUNA_SETUP_PAYLOAD -ErrorAction SilentlyContinue
+        }
+        $setupSrc = Join-Path "target\release" "luna-setup.exe"
+        if (-not (Test-Path $setupSrc)) { throw "missing release binary: $setupSrc" }
+        $setupExe = Join-Path $dist "LunaSetup.exe"
+        Copy-Item $setupSrc $setupExe -Force
+        & $sign $setupExe
+        if ($LASTEXITCODE -ne 0) { throw "signing failed for LunaSetup.exe" }
     }
     finally {
         if (Test-Path $stage) { Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue }

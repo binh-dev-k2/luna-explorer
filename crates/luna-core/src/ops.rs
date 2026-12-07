@@ -4,9 +4,20 @@
 //! [`perform`] blocks and must run on a COM STA thread (never the UI thread for big copies).
 
 use crate::ops_track::{Change, Sink};
-pub use crate::ops_undo::{apply_inverse, UndoOutcome};
+pub use crate::ops_undo::{
+    apply_inverse, apply_inverse_checked, capture_stamps, ItemStamp, UndoOutcome,
+};
 use crate::path::to_wide_z;
+
+#[path = "ops_conflict.rs"]
+mod conflict;
+#[path = "ops_group.rs"]
+mod group;
 use crate::CoreError;
+pub use conflict::{
+    number_collision_name, numbered_name, perform_with_conflicts, ConflictChoice, ConflictInfo,
+};
+pub use group::{create_folder_with_selection, new_file};
 use windows::core::{HRESULT, PCWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
@@ -156,7 +167,7 @@ pub(crate) fn execute_tracked_partial(
 }
 
 /// Runs `op` with a progress sink attached and returns what it changed.
-fn execute_tracked(op: &IFileOperation) -> Result<Tracked, CoreError> {
+pub(crate) fn execute_tracked(op: &IFileOperation) -> Result<Tracked, CoreError> {
     let (result, changes) = execute_tracked_partial(op);
     result.map(|o| (o, changes))
 }

@@ -31,6 +31,8 @@ pub(super) struct DragState {
     registration: Option<dnd::DropRegistration>,
     /// Paths dropped on the pin zone, waiting for `WM_PINDROP`.
     pub pin_drop: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    /// Active in-app drag started from an MTP folder: `(device_id, items_segments)`.
+    pub mtp_drag: Option<(String, Vec<Vec<String>>)>,
 }
 
 /// Question from the drop target: which folder is under `pt` (client pixels)?
@@ -76,8 +78,21 @@ impl App {
         defer_click
     }
 
-    /// Mouse up: a press that never became a drag acts as a normal click.
-    pub(super) fn release_row(&mut self) -> Result<()> {
+    /// Mouse up: a press that never became a drag acts as a normal click; MTP drags drop here.
+    pub(super) fn release_row_at(&mut self, x: f32, y: f32) -> Result<()> {
+        if let Some((dev_id, items)) = self.drag.mtp_drag.take() {
+            // SAFETY: Releases capture acquired when internal MTP drag started.
+            let _ = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture() };
+            let (dest, _) = self.drop_destination(x, y)?;
+            self.set_drop_row(None)?;
+            if let Some(d) =
+                dest.filter(|p| p != dnd::PIN_TARGET && !luna_core::wpd_path::is_mtp_path(p))
+            {
+                self.mtp_download_to_pc(dev_id, items, d);
+                return self.render();
+            }
+            return Ok(());
+        }
         self.drag.press = None;
         match self.drag.pending_click.take() {
             Some(r) => self.change_selection(|sel| sel.click(r), None),
@@ -113,6 +128,20 @@ impl App {
             return false;
         }
         let (dir, hwnd) = (self.model.path.clone(), self.hwnd.0 as usize);
+        if let Some((dev_id, base)) = luna_core::wpd_path::parse_mtp_path(&dir) {
+            let items: Vec<Vec<String>> = names
+                .into_iter()
+                .map(|n| {
+                    let mut segs = base.clone();
+                    segs.push(n);
+                    segs
+                })
+                .collect();
+            self.drag.mtp_drag = Some((dev_id, items));
+            // SAFETY: Captures mouse in our window for in-app MTP-to-PC drag.
+            unsafe { SetCapture(self.hwnd) };
+            return true;
+        }
         // The OLE drag loop dispatches messages back to us, so it runs after this message
         // returns, with the app unborrowed.
         luna_ui::host::defer(Box::new(move || {
@@ -138,7 +167,11 @@ impl App {
         self.set_drop_row(row)
     }
 
-    fn drop_destination(&mut self, x: f32, y: f32) -> Result<(Option<String>, Option<usize>)> {
+    pub(super) fn drop_destination(
+        &mut self,
+        x: f32,
+        y: f32,
+    ) -> Result<(Option<String>, Option<usize>)> {
         if self.overlay_open() {
             return Ok((None, None));
         }
@@ -180,7 +213,7 @@ impl App {
         })
     }
 
-    fn set_drop_row(&mut self, row: Option<usize>) -> Result<()> {
+    pub(super) fn set_drop_row(&mut self, row: Option<usize>) -> Result<()> {
         if row == self.drag.drop_row {
             return Ok(());
         }

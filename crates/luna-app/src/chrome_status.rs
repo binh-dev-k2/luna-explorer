@@ -24,10 +24,16 @@ impl App {
             }
             return base;
         }
+        if let Some(xfer) = self.mtp_transfer_status() {
+            return xfer;
+        }
+        if let Some(err) = &self.model.filter_error {
+            return err.clone();
+        }
         if let Some(q) = &self.model.searching {
             return match &self.model.state {
                 LoadState::Loading => crate::i18n::searching(q, n),
-                _ if n >= crate::model::SEARCH_MAX => crate::i18n::first_results(n),
+                _ if self.model.is_at_search_cap() => crate::i18n::first_results(n),
                 _ if self.sel.count() > 0 => crate::i18n::selected(self.sel.count(), n),
                 _ => crate::i18n::results(n),
             };
@@ -37,6 +43,19 @@ impl App {
             LoadState::Ready if self.flash.is_some() => self.flash.clone().unwrap_or_default(),
             LoadState::Ready if !self.model.filter().is_empty() => {
                 crate::i18n::matching(n, self.model.total())
+            }
+            LoadState::Ready
+                if self
+                    .model
+                    .path
+                    .eq_ignore_ascii_case(crate::recycle::NETWORK_SHELL)
+                    || luna_core::shell_ns::is_wsl_root(&self.model.path) =>
+            {
+                if self.sel.count() > 0 {
+                    crate::i18n::selected(self.sel.count(), n)
+                } else {
+                    crate::i18n::items(n)
+                }
             }
             LoadState::Ready if self.sel.count() > 0 => format_status(
                 crate::i18n::selected(self.sel.count(), n),
@@ -77,6 +96,21 @@ impl App {
             }
             LoadState::Ready if self.model.entries.is_empty() && self.is_zip_view() => {
                 Some(crate::i18n::ts("Read-only ZIP archive").to_owned())
+            }
+            LoadState::Ready
+                if self.model.entries.is_empty()
+                    && self
+                        .model
+                        .path
+                        .eq_ignore_ascii_case(crate::recycle::NETWORK_SHELL) =>
+            {
+                Some("No network devices found".to_owned())
+            }
+            LoadState::Ready
+                if self.model.entries.is_empty()
+                    && luna_core::shell_ns::is_wsl_root(&self.model.path) =>
+            {
+                Some("No Linux distributions installed".to_owned())
             }
             LoadState::Ready if self.model.entries.is_empty() => {
                 Some("This folder is empty".to_owned())
@@ -127,8 +161,15 @@ pub(super) fn up_target(cur: &str) -> Option<String> {
     if cur == HOME {
         return None;
     }
-    if cur == crate::recycle::RECYCLE_BIN || cur.starts_with(luna_core::tags::TAG_PREFIX) {
+    if cur == crate::recycle::RECYCLE_BIN
+        || cur.starts_with(luna_core::tags::TAG_PREFIX)
+        || cur.eq_ignore_ascii_case(crate::recycle::NETWORK_SHELL)
+        || luna_core::shell_ns::is_wsl_root(cur)
+    {
         return Some(HOME.to_owned());
+    }
+    if luna_core::wpd_path::is_mtp_path(cur) {
+        return luna_core::wpd_path::parent_mtp_path(cur).or_else(|| Some(HOME.to_owned()));
     }
     path::parent(cur).or_else(|| Some(HOME.to_owned()))
 }

@@ -26,7 +26,8 @@ pub fn search_tree<F>(
 where
     F: FnMut(Vec<FileEntry>, bool),
 {
-    let needle = query.to_lowercase();
+    let compiled =
+        crate::search_query::SearchQuery::parse(query).map_err(CoreError::InvalidPath)?;
     let mut queue: VecDeque<String> = VecDeque::from([String::new()]);
     let mut found = Vec::new();
     let mut total = 0usize;
@@ -62,7 +63,7 @@ where
             if e.is_dir && e.attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
                 queue.push_back(name.clone());
             }
-            if e.name.to_lowercase().contains(&needle) {
+            if compiled.matches_name(&e.name) {
                 found.push(FileEntry { name, ..e });
                 total += 1;
                 if total >= max {

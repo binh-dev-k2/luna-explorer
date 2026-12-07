@@ -4,9 +4,9 @@ use std::cell::Cell;
 use std::ops::Range;
 
 /// Exponential smoothing rate (per second) used for animated scrolling.
-const SMOOTHING_PER_SEC: f32 = 20.0;
+const SMOOTHING_PER_SEC: f32 = 24.0;
 /// Distance (px) under which an animation snaps to its target.
-const SNAP_PX: f32 = 0.5;
+const SNAP_PX: f32 = 0.75;
 
 thread_local! {
     static SMOOTH_SCROLL: Cell<bool> = const { Cell::new(true) };

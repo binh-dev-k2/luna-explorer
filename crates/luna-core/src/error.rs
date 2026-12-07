@@ -9,6 +9,7 @@ pub enum CoreError {
     AccessDenied(String),
     AuthFailed(String),
     NetworkUnavailable(String),
+    WslUnavailable(String),
     Win32 { code: u32, path: String },
 }
 
@@ -24,8 +25,20 @@ impl CoreError {
             ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Self::NotFound(path),
             ERROR_ACCESS_DENIED => Self::AccessDenied(path),
             ERROR_DIRECTORY => Self::NotADirectory(path),
-            86 | 1219 | 1311 | 1326 | 1385 | 2202 => Self::AuthFailed(path),
-            51 | 53 | 55 | 67 | 121 | 1203 | 1222 | 1231 | 1232 => Self::NetworkUnavailable(path),
+            86 | 1219 | 1311 | 1326 | 1385 | 2202 => {
+                if crate::shell_ns::is_wsl_path(&path) {
+                    Self::WslUnavailable(path)
+                } else {
+                    Self::AuthFailed(path)
+                }
+            }
+            51 | 53 | 55 | 67 | 121 | 1203 | 1222 | 1231 | 1232 => {
+                if crate::shell_ns::is_wsl_path(&path) {
+                    Self::WslUnavailable(path)
+                } else {
+                    Self::NetworkUnavailable(path)
+                }
+            }
             _ => Self::Win32 { code, path },
         }
     }
@@ -40,6 +53,9 @@ impl fmt::Display for CoreError {
             Self::AccessDenied(p) => write!(f, "Access denied: {p}"),
             Self::AuthFailed(p) => write!(f, "Network sign-in failed: {p}"),
             Self::NetworkUnavailable(p) => write!(f, "Network path unreachable: {p}"),
+            Self::WslUnavailable(p) => {
+                write!(f, "WSL distribution is stopped or unavailable: {p}")
+            }
             Self::Win32 { code, path } => write!(f, "Windows error {code}: {path}"),
         }
     }
@@ -88,6 +104,16 @@ mod tests {
         assert_eq!(
             CoreError::AuthFailed(r"\\srv\sh".into()).to_string(),
             r"Network sign-in failed: \\srv\sh"
+        );
+        for code in [53, 1326] {
+            assert_eq!(
+                CoreError::from_win32(code, r"\\wsl.localhost\docker-desktop"),
+                CoreError::WslUnavailable(r"\\wsl.localhost\docker-desktop".into())
+            );
+        }
+        assert_eq!(
+            CoreError::WslUnavailable(r"\\wsl$\Ubuntu".into()).to_string(),
+            r"WSL distribution is stopped or unavailable: \\wsl$\Ubuntu"
         );
     }
 }

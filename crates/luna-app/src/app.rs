@@ -17,6 +17,8 @@ mod chrome;
 mod col_ctl;
 #[path = "confirm_ctl.rs"]
 mod confirm_ctl;
+#[path = "conflict_ctl.rs"]
+mod conflict_ctl;
 #[path = "ctxmenu_ctl.rs"]
 mod ctxmenu_ctl;
 #[path = "dirsize_ctl.rs"]
@@ -47,6 +49,8 @@ mod miller_ctl;
 mod miller_input;
 #[path = "motion_ctl.rs"]
 mod motion_ctl;
+#[path = "mtp_ctl.rs"]
+mod mtp_ctl;
 #[path = "nav_hold.rs"]
 mod nav_hold;
 #[path = "pointer.rs"]
@@ -199,6 +203,8 @@ pub struct App {
     nav_hold: Option<Instant>,
     typed: String,
     typed_at: Instant,
+    last_ctrl_tap: Option<Instant>,
+    ctrl_alone: bool,
     dirty_list: bool,
     dirty_chrome: bool,
     dirty_toolbar: bool,
@@ -229,6 +235,7 @@ pub struct App {
     titlebar: titlebar::TitlebarState,
     preview_open: bool,
     preview_hot: bool,
+    preview_close_hot: bool,
     split_hot: bool,
     preview: luna_core::preview::Preview,
     /// Path the pane currently describes.
@@ -260,6 +267,7 @@ pub struct App {
     home_sections: Vec<home::Section>,
     home_hover: Option<usize>,
     recycle: recycle_ctl::RecycleState,
+    mtp: mtp_ctl::MtpState,
     view2: view2::View2State,
     motion: motion_ctl::MotionState,
     uia: uia::UiaTracker,
@@ -306,7 +314,8 @@ impl App {
             self.edit.rename_view(),
             &self.model.path,
             recycle,
-            self.view2.active_groups(self.view, special),
+            self.view2
+                .active_groups(self.view, special, self.model.searching.is_some()),
             (!self.is_recycle()).then_some(&self.view2.dirsize.current),
             (!self.is_recycle()).then_some(&self.view2.tags.entry_tags),
         );

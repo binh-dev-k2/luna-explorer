@@ -244,9 +244,4 @@ impl App {
             let _ = self.render();
         }
     }
-
-    /// Opens Windows Network Places in Explorer without leaving the current Luna folder.
-    pub(super) fn open_network_folder(&mut self) {
-        self.open_shell_folder(recycle::NETWORK_SHELL, true);
-    }
 }

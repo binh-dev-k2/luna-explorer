@@ -3,9 +3,7 @@
 
 use super::*;
 use crate::layout::row_height_px;
-use crate::miller::{ensure_col_visible, preview_width, ColView, COL_W_DIP};
-use crate::model::{DirModel, LoadState};
-use crate::preview_pane::PaneInfo;
+use crate::miller::{col_width, ensure_col_visible, preview_width};
 
 pub(super) const WM_MILLER: u32 = super::WM_APP + 17;
 
@@ -55,12 +53,28 @@ impl MillerCol {
     }
 }
 
-#[derive(Default)]
 pub(super) struct MillerState {
     pub cols: Vec<MillerCol>,
     pub active: usize,
     pub h_scroll: f32,
     pub hover: Option<(usize, usize)>,
+    pub show_preview: bool,
+    pub scroll_dirty: bool,
+    pub dirty_col: Option<usize>,
+}
+
+impl Default for MillerState {
+    fn default() -> Self {
+        Self {
+            cols: Vec::new(),
+            active: 0,
+            h_scroll: 0.0,
+            hover: None,
+            show_preview: true,
+            scroll_dirty: false,
+            dirty_col: None,
+        }
+    }
 }
 
 impl MillerState {
@@ -69,6 +83,8 @@ impl MillerState {
         self.active = 0;
         self.h_scroll = 0.0;
         self.hover = None;
+        self.scroll_dirty = false;
+        self.dirty_col = None;
     }
 
     pub fn active_col(&self) -> Option<&MillerCol> {
@@ -183,9 +199,20 @@ impl App {
 
     pub(super) fn scroll_miller_visible(&mut self) {
         let s = self.scene.scale;
-        let col_w = (COL_W_DIP * s).round();
         let list_w = self.scene.list_w() as f32;
-        let pw = preview_width(self.view2.miller.cols.len(), col_w, list_w, s);
+        let col_w = col_width(
+            self.view2.miller.cols.len(),
+            list_w,
+            s,
+            self.view2.miller.show_preview,
+        );
+        let pw = preview_width(
+            self.view2.miller.cols.len(),
+            col_w,
+            list_w,
+            s,
+            self.view2.miller.show_preview,
+        );
         self.view2.miller.h_scroll = ensure_col_visible(
             self.view2.miller.active,
             self.view2.miller.cols.len(),
@@ -194,42 +221,6 @@ impl App {
             list_w,
             self.view2.miller.h_scroll,
         );
-    }
-
-    pub(super) fn paint_miller_list(&mut self) -> Result<()> {
-        let entry = self.miller_preview_target().map(|(e, _)| e);
-        let preview = self.preview.clone();
-        let info = PaneInfo {
-            entry: entry.as_ref(),
-            preview: &preview,
-        };
-        let m = &self.view2.miller;
-        let col_views: Vec<ColView<'_>> = m
-            .cols
-            .iter()
-            .enumerate()
-            .map(|(i, c)| ColView {
-                entries: &c.model.entries,
-                selected: c.selected,
-                scroll: c.scroll,
-                active: i == m.active,
-                hover: m.hover.and_then(|(hc, hr)| (hc == i).then_some(hr)),
-                loading: c.model.state == LoadState::Loading,
-            })
-            .collect();
-        let h_scroll = m.h_scroll;
-        let icons = &self.icons;
-        self.scene.paint_custom_list(&self.fonts, |p, w, h| {
-            crate::miller::paint(p, icons, &col_views, h_scroll, &info, w, h);
-        })
-    }
-
-    pub(super) fn miller_preview_target(&self) -> Option<(luna_core::FileEntry, String)> {
-        let col = self.view2.miller.active_col()?;
-        let i = col.selected?;
-        let e = col.model.entries.get(i)?.clone();
-        let full = path::join(&col.model.path, &e.name);
-        Some((e, full))
     }
 
     pub(super) fn select_in_active_col(&mut self, next: usize) {

@@ -107,6 +107,10 @@ fn op_name(kind: &str) -> &'static str {
         ("delete", true) => "xoá",
         ("new folder", false) => "new folder",
         ("new folder", true) => "tạo thư mục",
+        ("new file", false) => "new file",
+        ("new file", true) => "tạo tệp",
+        ("new folder with selection", false) => "new folder with selection",
+        ("new folder with selection", true) => "gom vào thư mục",
         ("compress", false) => "compress",
         ("compress", true) => "nén ZIP",
         ("extract", false) => "extract",
@@ -133,6 +137,13 @@ pub fn undid(kind: &str, n: usize) -> String {
 
 pub fn redid(kind: &str, n: usize) -> String {
     op_line("Redid", "Đã làm lại", kind, n)
+}
+
+pub fn cannot_undo_changed(name: &str) -> String {
+    pick(
+        format!("Cannot undo because \u{201C}{name}\u{201D} changed"),
+        format!("Không thể hoàn tác vì \u{201C}{name}\u{201D} đã thay đổi"),
+    )
 }
 
 pub fn installed_to(dir: &str) -> String {

@@ -10,8 +10,10 @@ pub(super) struct ListPane {
     pub header: IDCompositionVisual2,
     pub thumb: IDCompositionVisual2,
     pub thumb_h: u32,
+    pub thumb_pos: (i32, i32),
     pub notice: IDCompositionVisual2,
     pub valid: Range<usize>,
+    pub custom_size: (u32, u32),
 }
 
 impl ListPane {
@@ -34,8 +36,10 @@ impl ListPane {
                 header: dc.CreateVisual()?,
                 thumb: dc.CreateVisual()?,
                 thumb_h: 0,
+                thumb_pos: (i32::MIN, i32::MIN),
                 notice: dc.CreateVisual()?,
                 valid: 0..0,
+                custom_size: (0, 0),
             })
         }
     }
@@ -152,12 +156,143 @@ impl Scene {
         } else {
             -1000.0
         };
-        // SAFETY: Moving our own visual.
-        unsafe {
-            self.pane.thumb.SetOffsetX2(x)?;
-            self.pane
-                .thumb
-                .SetOffsetY2((self.list_top() as f32 + y).round())
+        let pos = (
+            x.round() as i32,
+            (self.list_top() as f32 + y).round() as i32,
+        );
+        if pos != self.pane.thumb_pos {
+            self.pane.thumb_pos = pos;
+            // SAFETY: Moving our own visual.
+            unsafe {
+                self.pane.thumb.SetOffsetX2(pos.0 as f32)?;
+                self.pane.thumb.SetOffsetY2(pos.1 as f32)?;
+            }
         }
+        Ok(())
+    }
+
+    pub(super) fn rows_rect(&self, row_h: f32, range: &Range<usize>) -> RECT {
+        RECT {
+            left: 0,
+            top: (range.start as f32 * row_h).round() as i32,
+            right: self.list_w() as i32,
+            bottom: (range.end as f32 * row_h).round() as i32,
+        }
+    }
+
+    pub fn valid_rows(&self) -> Range<usize> {
+        self.pane.valid.clone()
+    }
+
+    /// `true` when `vp` is already covered by painted rows and does not need trimming yet.
+    pub fn covers_scroll(&self, vp: &Viewport, grid: bool) -> bool {
+        let need = vp.wanted_rows(4);
+        let slack = if grid { 8 } else { 48 };
+        self.pane.valid.start <= need.start
+            && self.pane.valid.end >= need.end
+            && (self.pane.valid.is_empty()
+                || (need.start.saturating_sub(self.pane.valid.start) <= slack
+                    && self.pane.valid.end.saturating_sub(need.end) <= slack))
+    }
+
+    /// Updates only the vertical scroll offset when visible rows are already painted.
+    pub fn scroll_offset_only(&self, offset: f32) -> Result<()> {
+        // SAFETY: Integer offsets keep text crisp on our own visual.
+        unsafe { self.pane.content.SetOffsetY2(-offset.round()) }
+    }
+
+    pub fn paint_row_range(
+        &self,
+        fonts: &Fonts,
+        icons: &IconCache,
+        entries: &[FileEntry],
+        range: Range<usize>,
+        style: &RowStyle,
+    ) -> Result<()> {
+        let r = self.rows_rect(style.row_h, &range);
+        let area = DrawArea {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        };
+        draw_surface(&self.pane.surface, area, palette().base, |dc| {
+            let mut p = Painter::new(dc, fonts, self.scale)?;
+            paint::rows(&mut p, icons, entries, range, style);
+            Ok(())
+        })
+    }
+
+    /// `true` when the list surface already matches the Miller custom-list viewport size.
+    pub fn custom_surface_ready(&self) -> bool {
+        let w = self.list_w();
+        let h = (self.list_height().round() as u32).max(1);
+        self.pane.custom_size == (w, h)
+    }
+
+    /// Repaints the entire list viewport (or `dirty_x` strip) directly for Miller columns.
+    pub fn paint_custom_list<F>(
+        &mut self,
+        fonts: &Fonts,
+        dirty_x: Option<(f32, f32)>,
+        draw: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(&mut Painter, f32, f32),
+    {
+        self.pane.valid = 0..0;
+        let w = self.list_w();
+        let h = (self.list_height().round() as u32).max(1);
+        let resized = self.pane.custom_size != (w, h);
+        // SAFETY: Resizing and resetting offset on our own list surface/visual.
+        unsafe {
+            if resized {
+                self.pane.surface.Resize(w, h)?;
+                self.pane.custom_size = (w, h);
+            }
+            self.pane.content.SetOffsetY2(0.0)?;
+        }
+        let area = match dirty_x {
+            Some((x0, x1)) if !resized => DrawArea {
+                left: (x0.floor() as i32).max(0),
+                top: 0,
+                right: (x1.ceil() as i32).min(w as i32),
+                bottom: h as i32,
+            },
+            _ => DrawArea {
+                left: 0,
+                top: 0,
+                right: w as i32,
+                bottom: h as i32,
+            },
+        };
+        draw_surface(&self.pane.surface, area, palette().base, |dc| {
+            let mut p = Painter::new(dc, fonts, self.scale)?;
+            draw(&mut p, w as f32, h as f32);
+            Ok(())
+        })
+    }
+}
+
+/// Shrinks `valid` to `target` without ever claiming unpainted rows are valid.
+pub(super) fn trim_valid_range(valid: &Range<usize>, target: &Range<usize>) -> Range<usize> {
+    let start = valid.start.max(target.start);
+    let end = valid.end.min(target.end);
+    if start < end {
+        start..end
+    } else {
+        0..0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::trim_valid_range;
+
+    #[test]
+    fn trim_never_expands_unpainted_rows() {
+        assert_eq!(trim_valid_range(&(60..145), &(85..159)), 85..145);
+        assert_eq!(trim_valid_range(&(100..200), &(20..120)), 100..120);
+        assert_eq!(trim_valid_range(&(0..40), &(80..120)), 0..0);
     }
 }

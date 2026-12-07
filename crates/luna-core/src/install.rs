@@ -25,12 +25,17 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// The real per-user locations.
+    /// The real per-user locations (honoring any previously registered `InstallLocation`).
     pub fn user() -> Option<Self> {
         let local = std::env::var_os("LOCALAPPDATA")?;
         let roaming = std::env::var_os("APPDATA")?;
+        let dir = winreg::get_str(UNINSTALL_KEY, Some("InstallLocation"))
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(local).join("Programs").join("Luna"));
         Some(Self {
-            dir: PathBuf::from(local).join("Programs").join("Luna"),
+            dir,
             shortcut: PathBuf::from(roaming)
                 .join(r"Microsoft\Windows\Start Menu\Programs")
                 .join(format!("{APP_NAME}.lnk")),
@@ -69,6 +74,27 @@ fn io(e: std::io::Error, what: &Path) -> CoreError {
     )
 }
 
+fn copy_replacing_locked(src: &Path, dst: &Path) -> Result<(), CoreError> {
+    if !dst.exists() {
+        return std::fs::copy(src, dst).map(|_| ()).map_err(|e| io(e, dst));
+    }
+    let old = dst.with_extension("old");
+    let _ = std::fs::remove_file(&old);
+    if std::fs::copy(src, dst).is_ok() {
+        return Ok(());
+    }
+    // Windows rejects in-place overwrite of a running `.exe`, but permits renaming it away first.
+    if std::fs::rename(dst, &old).is_ok() {
+        if let Err(e) = std::fs::copy(src, dst) {
+            let _ = std::fs::rename(&old, dst);
+            return Err(io(e, dst));
+        }
+        let _ = std::fs::remove_file(&old);
+        return Ok(());
+    }
+    std::fs::copy(src, dst).map(|_| ()).map_err(|e| io(e, dst))
+}
+
 /// Copies `src` and sibling helper binaries (`luna-admin.exe`, `luna-launcher.exe`) into the
 /// layout, creates the shortcut and the Apps entry. Requires COM on the calling thread.
 pub fn install(src: &Path, layout: &Layout, version: &str) -> Result<PathBuf, CoreError> {
@@ -76,14 +102,14 @@ pub fn install(src: &Path, layout: &Layout, version: &str) -> Result<PathBuf, Co
     let _ = crate::autostart::stop_resident(Some(&layout.dir));
     let exe = layout.exe();
     if !layout.is_installed_exe(src) {
-        std::fs::copy(src, &exe).map_err(|e| io(e, &exe))?;
+        copy_replacing_locked(src, &exe)?;
     }
     for helper in ["luna-admin.exe", "luna-launcher.exe"] {
         let sib = src.with_file_name(helper);
         let dst = layout.dir.join(helper);
         if sib.is_file() {
             if sib != dst {
-                std::fs::copy(&sib, &dst).map_err(|e| io(e, &dst))?;
+                copy_replacing_locked(&sib, &dst)?;
             }
         } else if !dst.is_file() {
             return Err(CoreError::NotFound(sib.to_string_lossy().into_owned()));
@@ -131,6 +157,9 @@ pub fn uninstall_with(
     crate::default_fm::disable(classes, Some(&exe_str))?;
     if layout.shortcut.exists() {
         std::fs::remove_file(&layout.shortcut).map_err(|e| io(e, &layout.shortcut))?;
+    }
+    if let Some(desk) = desktop_shortcut().filter(|p| p.exists()) {
+        let _ = std::fs::remove_file(desk);
     }
     winreg::delete_tree(&layout.uninstall_key)?;
     if let Some(data) = purge_data_dir.filter(|p| p.exists()) {
@@ -184,9 +213,32 @@ fn create_shortcut(target: &Path, lnk: &Path) -> Result<(), CoreError> {
         link.SetPath(PCWSTR(wtarget.as_ptr())).map_err(fail)?;
         link.SetWorkingDirectory(PCWSTR(wdir.as_ptr()))
             .map_err(fail)?;
+        link.SetIconLocation(PCWSTR(wtarget.as_ptr()), 0)
+            .map_err(fail)?;
         let file: IPersistFile = link.cast().map_err(fail)?;
         file.Save(PCWSTR(wlnk.as_ptr()), true).map_err(fail)
     }
+}
+
+/// Resolves the user's Desktop `.lnk` path for Luna Explorer (respects OneDrive redirection).
+pub fn desktop_shortcut() -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    // SAFETY: Standard Shell API; freed with `CoTaskMemFree`.
+    let raw = unsafe { SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None) }.ok()?;
+    // SAFETY: `SHGetKnownFolderPath` returns a NUL-terminated UTF-16 path.
+    let dir = unsafe { raw.to_string() }.ok();
+    // SAFETY: Owned pointer from `SHGetKnownFolderPath`.
+    unsafe { CoTaskMemFree(Some(raw.0 as *const _)) };
+    dir.map(|d| PathBuf::from(d).join(format!("{APP_NAME}.lnk")))
+}
+
+/// Creates a `.lnk` shortcut to `target` at `lnk` (parent directory is created if needed).
+pub fn ensure_shortcut(target: &Path, lnk: &Path) -> Result<(), CoreError> {
+    if let Some(dir) = lnk.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| io(e, dir))?;
+    }
+    create_shortcut(target, lnk)
 }
 
 #[cfg(test)]

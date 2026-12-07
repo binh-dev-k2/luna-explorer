@@ -6,6 +6,7 @@ use crate::app::extras_ctl::PIN_CMD;
 use crate::app::sidebar;
 use crate::app::App;
 use crate::popup_menu::{CustomEntry, CustomItem};
+use luna_core::path;
 use windows::core::Result;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
@@ -20,6 +21,7 @@ const EDIT_TAG: u32 = 7;
 const DELETE_TAG: u32 = 8;
 const NEW_TAG: u32 = 9;
 const MAP_DRIVE: u32 = 10;
+const REMOVE_LIST: u32 = 11;
 
 impl App {
     /// Right-click on a sidebar item: pinned reorder/unpin, Recycle Bin empty, or open in tab.
@@ -46,6 +48,7 @@ impl App {
             sidebar::ItemKind::Network => (
                 vec![
                     Some(CustomItem::action(OPEN_LINK, "Open", "\u{E8E5}")),
+                    Some(CustomItem::action(NEW_TAB, "Open in new tab", "\u{E8A7}")),
                     None,
                     Some(CustomItem::action(
                         MAP_DRIVE,
@@ -81,6 +84,27 @@ impl App {
                     },
                 )
             }
+            sidebar::ItemKind::Favorite { .. } => {
+                let mut rows = Vec::new();
+                if !side_item.missing {
+                    rows.push(Some(CustomItem::action(
+                        NEW_TAB,
+                        "Open in new tab",
+                        "\u{E8A7}",
+                    )));
+                    rows.push(None);
+                }
+                rows.push(Some(CustomItem::danger(
+                    REMOVE_LIST,
+                    if side_item.missing {
+                        "Remove from list"
+                    } else {
+                        "Remove from Favorites"
+                    },
+                    "\u{E74D}",
+                )));
+                (rows, CustomAction::SidebarFavorite { path })
+            }
             _ => match self.prefs.pins.iter().position(|p| same(p, &path)) {
                 None => (
                     vec![
@@ -91,23 +115,34 @@ impl App {
                 ),
                 Some(pos) => {
                     let n = self.prefs.pins.len();
-                    (
-                        vec![
-                            Some(CustomItem::action(NEW_TAB, "Open in new tab", "\u{E8A7}")),
-                            None,
-                            Some(
-                                CustomItem::action(MOVE_UP, "Move up", "\u{E74A}")
-                                    .with_enabled(pos > 0),
-                            ),
-                            Some(
-                                CustomItem::action(MOVE_DOWN, "Move down", "\u{E74B}")
-                                    .with_enabled(pos + 1 < n),
-                            ),
-                            None,
-                            Some(CustomItem::action(UNPIN, "Unpin from sidebar", "\u{E77A}")),
-                        ],
-                        CustomAction::SidebarPin { path, pos },
-                    )
+                    let mut rows = Vec::new();
+                    if !side_item.missing {
+                        rows.push(Some(CustomItem::action(
+                            NEW_TAB,
+                            "Open in new tab",
+                            "\u{E8A7}",
+                        )));
+                        rows.push(None);
+                        rows.push(Some(
+                            CustomItem::action(MOVE_UP, "Move up", "\u{E74A}")
+                                .with_enabled(pos > 0),
+                        ));
+                        rows.push(Some(
+                            CustomItem::action(MOVE_DOWN, "Move down", "\u{E74B}")
+                                .with_enabled(pos + 1 < n),
+                        ));
+                        rows.push(None);
+                    }
+                    rows.push(Some(CustomItem::action(
+                        UNPIN,
+                        if side_item.missing {
+                            "Remove from list"
+                        } else {
+                            "Unpin from sidebar"
+                        },
+                        "\u{E77A}",
+                    )));
+                    (rows, CustomAction::SidebarPin { path, pos })
                 }
             },
         };
@@ -146,7 +181,8 @@ impl App {
                 _ => {}
             },
             CustomAction::SidebarNetwork => match id {
-                OPEN_LINK => self.open_network_folder(),
+                OPEN_LINK => self.navigate(crate::recycle::NETWORK_SHELL.to_owned(), true),
+                NEW_TAB => self.new_tab(crate::recycle::NETWORK_SHELL.to_owned(), true)?,
                 MAP_DRIVE => self.map_network_drive(),
                 _ => {}
             },
@@ -198,7 +234,15 @@ impl App {
                     return self.open_tag_creator(ax, client_y, Vec::new());
                 }
             }
-            CustomAction::Columns => {}
+            CustomAction::SidebarFavorite { path } => match id {
+                NEW_TAB => {
+                    let parent = path::parent(&path).unwrap_or(path);
+                    self.new_tab(parent, true)?;
+                }
+                REMOVE_LIST => self.remove_from_pins_or_favs(&path),
+                _ => {}
+            },
+            CustomAction::Columns | CustomAction::SearchScope => {}
         }
         Ok(())
     }

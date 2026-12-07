@@ -170,17 +170,22 @@ fn paint_detail_row(
     let icon = 16.0 * s;
     let iy = top + (st.row_h - icon) / 2.0;
     let dest = px_rect(c.icon_x, iy, c.icon_x + icon, iy + icon);
-    match st
-        .own_icon(p, icons, e, icon)
-        .or_else(|| icons.get(p.dc, e))
-    {
-        Some(bmp) => draw(p, &bmp, dest),
-        None => crate::paint::paint_glyph(
-            p,
-            dest,
-            crate::paint::entry_glyph(e),
-            crate::paint::icon_color(e),
-        ),
+    if st.dir.eq_ignore_ascii_case(crate::recycle::NETWORK_SHELL) {
+        let glyph = if e.is_dir { "\u{E8CE}" } else { "\u{E968}" };
+        crate::paint::paint_glyph(p, dest, glyph, pal.accent);
+    } else {
+        match st
+            .own_icon(p, icons, e, icon)
+            .or_else(|| icons.get(p.dc, e))
+        {
+            Some(bmp) => draw(p, &bmp, dest),
+            None => crate::paint::paint_glyph(
+                p,
+                dest,
+                crate::paint::entry_glyph(e),
+                crate::paint::icon_color(e),
+            ),
+        }
     }
     if crate::display::opts().cloud_status {
         paint_cloud_badge(
@@ -236,7 +241,16 @@ fn paint_detail_row(
             }
             continue;
         }
-        let text = if col == Col::Size && e.is_dir {
+        let is_network = st.dir.eq_ignore_ascii_case(crate::recycle::NETWORK_SHELL);
+        let text = if col == Col::Size && is_network {
+            String::new()
+        } else if col == Col::Type && is_network {
+            if e.is_dir {
+                "Network share".to_owned()
+            } else {
+                "Network device".to_owned()
+            }
+        } else if col == Col::Size && e.is_dir {
             st.dir_sizes
                 .and_then(|m| m.get(&e.name.to_lowercase()))
                 .copied()
@@ -245,12 +259,20 @@ fn paint_detail_row(
         } else {
             col.value(e)
         };
+        if text.is_empty() {
+            continue;
+        }
         let font = if col.right_aligned() {
             &fonts.body_right
         } else {
             &fonts.body
         };
-        p.text(&text, font, px_rect(x0, top, x1, bottom), pal.text_muted);
+        let rect = px_rect(x0, top, x1, bottom);
+        if col == Col::Type {
+            p.text(&text, font, rect, pal.text_muted);
+        } else {
+            p.text_raw(&text, font, rect, pal.text_muted);
+        }
     }
 }
 

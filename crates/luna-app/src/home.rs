@@ -33,7 +33,9 @@ const TWO_COLUMN_DIP: f32 = 860.0;
 pub enum CardKind {
     Place(PlaceKind),
     Drive(DriveKind),
+    Mtp(luna_core::wpd_path::MtpKind),
     Recent { is_dir: bool },
+    Favorite { is_dir: bool },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +45,7 @@ pub struct Card {
     pub detail: String,
     pub extra: String,
     pub usage: Option<f32>,
+    pub missing: bool,
     pub path: String,
     pub rect: (f32, f32, f32, f32),
 }
@@ -58,7 +61,9 @@ pub struct Section {
 
 pub struct Input<'a> {
     pub places: &'a [Place],
+    pub favorites: &'a [(String, bool, bool)],
     pub drives: &'a [Drive],
+    pub devices: &'a [luna_core::wpd_path::MtpDevice],
     pub recent: &'a [RecentItem],
     pub now: u64,
 }
@@ -79,6 +84,7 @@ fn place_tiles(inp: &Input, x0: f32, x1: f32, y: f32, s: f32, cards: &mut Vec<Ca
             detail: String::new(),
             extra: String::new(),
             usage: None,
+            missing: false,
             path: p.path.clone(),
             rect: (tx, ty, tx + w, ty + h),
         });
@@ -106,7 +112,21 @@ fn drive_rows(inp: &Input, x0: f32, x1: f32, y: f32, s: f32, cards: &mut Vec<Car
             detail,
             extra: String::new(),
             usage: d.used_fraction(),
+            missing: false,
             path: d.root.clone(),
+            rect: (x0, ty, x1, ty + h),
+        });
+        ty += h;
+    }
+    for dev in inp.devices {
+        cards.push(Card {
+            kind: CardKind::Mtp(dev.kind),
+            label: dev.name.clone(),
+            detail: crate::i18n::ts("Portable Device").to_owned(),
+            extra: String::new(),
+            usage: None,
+            missing: false,
+            path: luna_core::wpd_path::device_root(&dev.id),
             rect: (x0, ty, x1, ty + h),
         });
         ty += h;
@@ -136,7 +156,21 @@ fn recent_rows(
             detail: folder,
             extra: format::relative(r.used, inp.now),
             usage: None,
+            missing: false,
             path: r.target.clone(),
+            rect: (x0, ty, x1, ty + h),
+        });
+        ty += h;
+    }
+    for dev in inp.devices {
+        cards.push(Card {
+            kind: CardKind::Mtp(dev.kind),
+            label: dev.name.clone(),
+            detail: crate::i18n::ts("Portable Device").to_owned(),
+            extra: String::new(),
+            usage: None,
+            missing: false,
+            path: luna_core::wpd_path::device_root(&dev.id),
             rect: (x0, ty, x1, ty + h),
         });
         ty += h;
@@ -186,7 +220,7 @@ pub fn build(inp: &Input, width: f32, height: f32, s: f32) -> (Vec<Card>, Vec<Se
     }
     let drives_top = if two { top } else { pinned_bottom + gap };
     let drives_bottom = drive_rows(inp, rx0, rx1, drives_top + title, s, &mut cards);
-    if !inp.drives.is_empty() {
+    if !inp.drives.is_empty() || !inp.devices.is_empty() {
         sections.push(Section {
             title: "Drives",
             title_y: drives_top,
@@ -194,7 +228,49 @@ pub fn build(inp: &Input, width: f32, height: f32, s: f32) -> (Vec<Card>, Vec<Se
             boxed: true,
         });
     }
-    let recent_top = pinned_bottom.max(drives_bottom) + gap;
+    let fav_top = pinned_bottom.max(drives_bottom) + gap;
+    let mut fav_bottom = fav_top;
+    if !inp.favorites.is_empty() {
+        let h = RECENT_ROW_DIP * s;
+        let mut ty = fav_top + title;
+        for (fav, is_dir, missing) in inp.favorites {
+            if ty + h > height - pad {
+                break;
+            }
+            let name = luna_core::path::segments(fav)
+                .last()
+                .map_or_else(|| fav.clone(), |(l, _)| l.clone());
+            cards.push(Card {
+                kind: CardKind::Favorite { is_dir: *is_dir },
+                label: name,
+                detail: parent_label(fav),
+                extra: if *missing {
+                    crate::i18n::ts("Missing").to_owned()
+                } else {
+                    String::new()
+                },
+                usage: None,
+                missing: *missing,
+                path: fav.clone(),
+                rect: (pad, ty, pad + usable, ty + h),
+            });
+            ty += h;
+        }
+        if ty > fav_top + title {
+            fav_bottom = ty;
+            sections.push(Section {
+                title: "Favorites",
+                title_y: fav_top,
+                rect: (pad, fav_top + title, pad + usable, fav_bottom),
+                boxed: true,
+            });
+        }
+    }
+    let recent_top = if fav_bottom > fav_top {
+        fav_bottom + gap
+    } else {
+        fav_top
+    };
     let recent_bottom = recent_rows(
         inp,
         pad,
@@ -231,89 +307,5 @@ pub fn greeting(hour: u16) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{build, greeting, hit, CardKind, Input};
-    use luna_core::places::{Drive, DriveKind, Place, PlaceKind};
-    use luna_core::recent::RecentItem;
-
-    fn input<'a>(places: &'a [Place], drives: &'a [Drive], recent: &'a [RecentItem]) -> Input<'a> {
-        Input {
-            places,
-            drives,
-            recent,
-            now: 1_000_000_000_000,
-        }
-    }
-
-    fn sample() -> (Vec<Place>, Vec<Drive>, Vec<RecentItem>) {
-        let places = (0..6)
-            .map(|i| Place {
-                kind: PlaceKind::Desktop,
-                label: "Desktop",
-                path: format!(r"C:\p{i}"),
-            })
-            .collect();
-        let drives = vec![Drive {
-            root: r"C:\".into(),
-            label: "OS".into(),
-            kind: DriveKind::Fixed,
-            total: 10,
-            free: 1,
-        }];
-        let recent = (0..30)
-            .map(|i| RecentItem {
-                name: format!("f{i}.txt"),
-                target: format!(r"D:\docs\f{i}.txt"),
-                is_dir: false,
-                used: 1,
-            })
-            .collect();
-        (places, drives, recent)
-    }
-
-    #[test]
-    fn wide_layout_puts_drives_beside_pinned_and_limits_recent_to_height() {
-        let (p, d, r) = sample();
-        let (cards, sections) = build(&input(&p, &d, &r), 1400.0, 900.0, 1.0);
-        let drive = cards
-            .iter()
-            .find(|c| matches!(c.kind, CardKind::Drive(_)))
-            .unwrap();
-        assert!(drive.rect.0 > cards[0].rect.2, "drives right of pinned");
-        let recent: Vec<_> = cards
-            .iter()
-            .filter(|c| matches!(c.kind, CardKind::Recent { .. }))
-            .collect();
-        assert!(
-            !recent.is_empty() && recent.len() < 30,
-            "recent rows clipped to the window"
-        );
-        assert!(recent.last().unwrap().rect.3 <= 900.0);
-        assert_eq!(recent[0].detail, r"D:\docs");
-        assert_eq!(sections.len(), 3);
-    }
-
-    #[test]
-    fn narrow_layout_stacks_and_hits() {
-        let (p, d, r) = sample();
-        let (cards, _) = build(&input(&p, &d, &r), 700.0, 2000.0, 1.0);
-        let drive = cards
-            .iter()
-            .position(|c| matches!(c.kind, CardKind::Drive(_)))
-            .unwrap();
-        assert!(cards[drive].rect.1 > cards[5].rect.3, "drives below pinned");
-        let c = &cards[drive];
-        assert_eq!(
-            hit(
-                &cards,
-                (c.rect.0 + c.rect.2) / 2.0,
-                (c.rect.1 + c.rect.3) / 2.0
-            ),
-            Some(drive)
-        );
-        assert_eq!(super::parent_label(r"D:\Download"), r"D:\");
-        assert_eq!(super::parent_label(r"D:\a\b.txt"), r"D:\a");
-        assert_eq!(greeting(9), "Good morning");
-        assert_eq!(greeting(20), "Good evening");
-    }
-}
+#[path = "home_tests.rs"]
+mod tests;

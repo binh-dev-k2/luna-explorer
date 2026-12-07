@@ -47,12 +47,28 @@ impl App {
         if y >= ty && y < ty + th {
             return hit_test(x, y - ty, self.scene.width as f32, s, &self.scene.crumbs);
         }
+        if self.scene.preview_w > 0
+            && x >= (self.scene.width - self.scene.preview_w) as f32
+            && y >= self.scene.content_top() as f32
+            && y < status_y
+        {
+            let px = x - (self.scene.width - self.scene.preview_w) as f32;
+            let py = y - self.scene.content_top() as f32;
+            if crate::preview_pane::close_hit(px, py, self.scene.preview_w as f32, s) {
+                return Hit::PreviewClose;
+            }
+            return Hit::Nothing;
+        }
         let lx = x - self.scene.list_x() as f32;
         if lx < 0.0 || lx >= self.scene.list_w() as f32 || y >= status_y {
             return Hit::Nothing;
         }
+        if self.miller_preview_close_hit(x, y) {
+            return Hit::PreviewClose;
+        }
         let content_y = y - self.scene.content_top() as f32 + th;
         match hit_test(lx, content_y, self.scene.list_w() as f32, s, &[]) {
+            Hit::Scrollbar if self.is_columns_view() => Hit::List,
             // Grid header and Recycle Bin use fixed headers rather than resizable folder columns.
             Hit::ColumnEdge(_) if self.view == crate::layout::View::Grid || self.is_recycle() => {
                 Hit::Nothing
@@ -71,6 +87,9 @@ impl App {
     pub(super) fn on_left_down(&mut self, x: f32, y: f32, double: bool, keys: usize) -> Result<()> {
         if self.confirm_open() {
             return self.confirm_click(x, y);
+        }
+        if self.conflict_open() {
+            return self.conflict_click(x, y);
         }
         if self.settings_open {
             return self.settings_click(x, y);
@@ -115,11 +134,18 @@ impl App {
                     let ax = self.scene.sidebar_w as f32 + 8.0 * s;
                     return self.open_tag_creator(ax, y, Vec::new());
                 }
-                if self.side_items[i].kind == sidebar::ItemKind::Network {
-                    self.open_network_folder();
-                    return Ok(());
-                }
                 self.press_pin(i);
+                if self.side_items[i].missing {
+                    self.flash = Some(crate::i18n::ts("Item no longer exists").to_owned());
+                    self.dirty_status = true;
+                    return self.render();
+                }
+                if let sidebar::ItemKind::Favorite { is_dir: false } = self.side_items[i].kind {
+                    if let Some(p) = self.side_items[i].path.clone() {
+                        self.open_default_file(&p);
+                        return Ok(());
+                    }
+                }
                 if let Some(path) = self.side_items[i].path.clone() {
                     self.navigate(path, true);
                     return self.render();
@@ -128,9 +154,10 @@ impl App {
             None => {}
         }
         let hit = self.hit(x, y);
-        self.focus_search(hit == Hit::Search);
+        self.focus_search(hit == Hit::Search || hit == Hit::SearchScope);
         match hit {
             Hit::Search => self.render(),
+            Hit::SearchScope => self.open_search_scope_menu(),
             Hit::Button(b) => {
                 self.press(b);
                 self.render()
@@ -244,6 +271,10 @@ impl App {
             }
             Hit::PreviewToggle => {
                 self.toggle_preview()?;
+                self.render()
+            }
+            Hit::PreviewClose => {
+                self.close_preview()?;
                 self.render()
             }
             Hit::ViewButton(v) => {

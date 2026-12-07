@@ -119,7 +119,10 @@ pub fn paint_tile(
             let icon = g.icon_px;
             let (ix, iy) = (x0 + (g.tile_w - icon) / 2.0, by + (bh - icon) / 2.0);
             let dest = px_rect(ix, iy, ix + icon, iy + icon);
-            if let Some(bmp) = st
+            if st.dir.eq_ignore_ascii_case(crate::recycle::NETWORK_SHELL) {
+                let glyph = if e.is_dir { "\u{E8CE}" } else { "\u{E968}" };
+                crate::paint::paint_glyph(p, dest, glyph, pal.accent);
+            } else if let Some(bmp) = st
                 .own_icon(p, icons, e, icon)
                 .or_else(|| icons.get_large(p.dc, e))
             {

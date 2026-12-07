@@ -10,13 +10,18 @@ const VK_COMMA: u16 = 0xBC;
 impl App {
     /// The shortcut reference or the settings card covers the window.
     pub(super) fn overlay_open(&self) -> bool {
-        self.shortcuts_open || self.settings_open || self.launcher_open() || self.confirm_open()
+        self.shortcuts_open
+            || self.settings_open
+            || self.launcher_open()
+            || self.confirm_open()
+            || self.conflict_open()
     }
 
     pub(super) fn toggle_settings(&mut self) {
         let anim_on = luna_ui::motion::enabled();
         if !self.settings_open {
             self.thumbs.refresh_disk_bytes();
+            self.refresh_system_display_opts();
             self.settings_open = true;
             self.motion.settings_closing = false;
             self.motion.settings_t = if anim_on { 0.05 } else { 1.0 };
@@ -250,17 +255,24 @@ impl App {
         Ok(())
     }
 
+    /// Refreshes OS-backed integration flags (`default_fm`, `installed`, `autostart`).
+    pub(super) fn refresh_system_display_opts(&self) -> bool {
+        let mut d = display::opts();
+        let old = (d.default_fm, d.installed, d.autostart);
+        d.default_fm = super::system_ctl::default_fm_on();
+        d.installed = super::system_ctl::installed_here();
+        d.autostart = super::system_ctl::autostart_on();
+        display::set(d);
+        old != (d.default_fm, d.installed, d.autostart)
+    }
+
     /// Draws whichever overlay is open (or hides it).
     pub(super) fn paint_overlay(&mut self) -> Result<()> {
-        if self.settings_open {
-            // System state can change outside Luna; read it each time the card paints.
-            let mut d = display::opts();
-            d.default_fm = super::system_ctl::default_fm_on();
-            d.installed = super::system_ctl::installed_here();
-            d.autostart = super::system_ctl::autostart_on();
-            display::set(d);
+        if self.settings_open && self.refresh_system_display_opts() {
+            // System state can change outside Luna; keep spring targets in sync.
+            self.sync_settings_springs(false);
         }
-        if self.paint_confirm()? {
+        if self.paint_confirm()? || self.paint_conflict()? {
             return Ok(());
         }
         if self.paint_launcher()? {

@@ -70,7 +70,10 @@ pub(super) fn glyph(kind: &ItemKind) -> &'static str {
         ItemKind::Home => "\u{E80F}",
         ItemKind::Place(k) => crate::paint::place_glyph(*k),
         ItemKind::Pinned => "\u{E718}",
+        ItemKind::Favorite { is_dir: true } => "\u{E735}",
+        ItemKind::Favorite { is_dir: false } => "\u{E734}",
         ItemKind::Drive(k) => crate::paint::drive_glyph(*k),
+        ItemKind::Mtp(k) => crate::paint::mtp_glyph(*k),
         ItemKind::RecycleBin => "\u{E74D}",
         ItemKind::Network => "\u{E968}",
         ItemKind::Linux => "\u{E756}",
@@ -81,7 +84,7 @@ pub(super) fn glyph(kind: &ItemKind) -> &'static str {
 
 pub(super) fn append_pinned(
     places: &[luna_core::places::Place],
-    pins: &[String],
+    pins: &[(String, bool)],
     s: f32,
     collapsed: bool,
     section_collapsed: bool,
@@ -96,6 +99,7 @@ pub(super) fn append_pinned(
             path: None,
             detail: String::new(),
             usage: None,
+            missing: false,
             top: *y,
             bottom: *y + section_dip * s,
         });
@@ -111,12 +115,13 @@ pub(super) fn append_pinned(
             path: Some(p.path.clone()),
             detail: String::new(),
             usage: None,
+            missing: false,
             top: *y,
             bottom: *y + place_dip * s,
         });
         *y += place_dip * s;
     }
-    for pin in pins {
+    for (pin, missing) in pins {
         let label = luna_core::path::segments(pin)
             .last()
             .map_or_else(|| pin.clone(), |(l, _)| l.clone());
@@ -126,6 +131,53 @@ pub(super) fn append_pinned(
             path: Some(pin.clone()),
             detail: String::new(),
             usage: None,
+            missing: *missing,
+            top: *y,
+            bottom: *y + place_dip * s,
+        });
+        *y += place_dip * s;
+    }
+}
+
+pub(super) fn append_favorites(
+    favorites: &[(String, bool, bool)],
+    s: f32,
+    collapsed: bool,
+    section_collapsed: bool,
+    y: &mut f32,
+    items: &mut Vec<Item>,
+) {
+    if favorites.is_empty() {
+        return;
+    }
+    let (place_dip, section_dip, _) = sidebar_dips(crate::display::opts().density);
+    if !collapsed {
+        items.push(Item {
+            kind: ItemKind::Section(super::Section::Favorites, section_collapsed),
+            label: "Favorites".into(),
+            path: None,
+            detail: String::new(),
+            usage: None,
+            missing: false,
+            top: *y,
+            bottom: *y + section_dip * s,
+        });
+        *y += section_dip * s;
+    }
+    if section_collapsed {
+        return;
+    }
+    for (fav, is_dir, missing) in favorites {
+        let label = luna_core::path::segments(fav)
+            .last()
+            .map_or_else(|| fav.clone(), |(l, _)| l.clone());
+        items.push(Item {
+            kind: ItemKind::Favorite { is_dir: *is_dir },
+            label,
+            path: Some(fav.clone()),
+            detail: String::new(),
+            usage: None,
+            missing: *missing,
             top: *y,
             bottom: *y + place_dip * s,
         });
@@ -149,6 +201,7 @@ pub(super) fn append_drives(
             path: None,
             detail: String::new(),
             usage: None,
+            missing: false,
             top: *y,
             bottom: *y + section_dip * s,
         });
@@ -178,6 +231,7 @@ pub(super) fn append_drives(
             path: Some(d.root.clone()),
             detail,
             usage: (!collapsed).then(|| d.used_fraction()).flatten(),
+            missing: false,
             top: *y,
             bottom: *y + h * s,
         });
@@ -200,6 +254,7 @@ pub(super) fn append(
             path,
             detail: String::new(),
             usage: None,
+            missing: false,
             top: *y,
             bottom: *y + h * s,
         });

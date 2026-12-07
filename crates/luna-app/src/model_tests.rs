@@ -82,7 +82,11 @@ fn lists_sorts_and_drops_stale_generations() {
     m.set_filter("B1");
     assert_eq!(m.entries.len(), 1);
     assert_eq!((m.entries[0].name.as_str(), m.total()), ("b10.txt", 4));
+    m.set_filter("re:(unclosed");
+    assert!(m.filter_error.is_some());
+    assert!(m.entries.is_empty(), "invalid regex clears stale entries");
     m.set_filter("");
+    assert!(m.filter_error.is_none());
     assert_eq!(m.entries.len(), 4);
     m.set_sort(luna_core::sort::SortKey::Name);
     assert!(m.descending);

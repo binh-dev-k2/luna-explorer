@@ -173,6 +173,12 @@ impl App {
                     reveal: true,
                 });
             }
+            Typed::Shell(target) if target.eq_ignore_ascii_case(crate::recycle::NETWORK_SHELL) => {
+                self.navigate(target, true);
+            }
+            Typed::Shell(target) if target.eq_ignore_ascii_case(crate::recycle::NETWORK_SHELL) => {
+                self.navigate(target, true);
+            }
             Typed::Shell(target) if is_shell_folder(&target) => {
                 self.open_shell_folder(
                     &target,

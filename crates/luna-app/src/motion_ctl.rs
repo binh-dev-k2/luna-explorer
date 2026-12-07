@@ -155,7 +155,7 @@ impl App {
         }
     }
 
-    pub(super) fn step_motion(&mut self, dt: f32) -> Result<()> {
+    pub(super) fn step_motion(&mut self, dt: f32) -> Result<bool> {
         let mut need_settings = false;
         if self.settings_open {
             if !enabled() {
@@ -213,9 +213,45 @@ impl App {
         if need_settings {
             self.paint_overlay()?;
         }
+        let mut sidebar_moved = false;
         if self.motion.sidebar_y.step(dt, 24.0, 0.86) {
             self.paint_sidebar()?;
+            sidebar_moved = true;
         }
-        Ok(())
+        Ok(need_settings || sidebar_moved)
+    }
+
+    pub(super) fn tick_frame(&mut self) -> Result<()> {
+        let now = Instant::now();
+        // The first frame after idle has no real previous frame: a stale `last_tick` would make
+        // one huge step and fling springs past their target.
+        let dt = self
+            .last_tick
+            .map(|t| (now - t).as_secs_f32())
+            .filter(|&d| d <= 0.1)
+            .unwrap_or(1.0 / 120.0);
+        self.last_tick = Some(now);
+        let prev_off = self.vp.offset.round();
+        let was_anim = self.vp.is_animating();
+        self.vp.step(dt);
+        let motion = self.step_motion(dt)?;
+        let settled = was_anim && !self.vp.is_animating();
+        let moved = self.vp.offset.round() != prev_off;
+        if moved
+            || settled
+            || motion
+            || self.view2.miller.scroll_dirty
+            || self.dirty_list
+            || self.dirty_chrome
+            || self.dirty_status
+            || self.dirty_preview
+            || self.dirty_toolbar
+            || self.dirty_header
+            || self.dirty_tabs
+        {
+            self.render()
+        } else {
+            Ok(())
+        }
     }
 }

@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::path::to_wide_z;
 use windows::core::PCWSTR;
@@ -21,7 +21,7 @@ use windows::Win32::UI::Shell::{
 };
 
 /// Requests beyond this many are dropped, oldest first (they scrolled away long ago).
-const MAX_QUEUE: usize = 400;
+const MAX_QUEUE: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Want {
@@ -204,6 +204,8 @@ fn run(
     get: &mut dyn FnMut(&Request) -> Option<Image>,
 ) {
     let mut queue = VecDeque::new();
+    let mut pending_notify = 0usize;
+    let mut last_notify = Instant::now();
     loop {
         // Block only while idle; otherwise just pick up whatever arrived meanwhile.
         let wait = if queue.is_empty() {
@@ -222,6 +224,8 @@ fn run(
                         let _ = out.send((r.key, Outcome::Dropped));
                     }
                     notify();
+                    pending_notify = 0;
+                    last_notify = Instant::now();
                 }
             }
             Err(RecvTimeoutError::Disconnected) => return,
@@ -232,12 +236,25 @@ fn run(
         if out.send((r.key, outcome)).is_err() {
             return;
         }
-        notify();
+        pending_notify += 1;
+        if queue.is_empty()
+            || pending_notify >= 6
+            || last_notify.elapsed() >= Duration::from_millis(25)
+        {
+            notify();
+            pending_notify = 0;
+            last_notify = Instant::now();
+        }
     }
 }
 
 /// Asks the shell (or in-proc WIC for raster images under Low IL) for the image; `None` when missing.
 pub fn fetch(path: &str, px: u32, want: Want) -> Option<Image> {
+    if crate::wpd_path::is_mtp_path(path) {
+        return (want == Want::Thumb)
+            .then(|| crate::wpd::fetch_thumbnail_by_path(path, px))
+            .flatten();
+    }
     if want == Want::Thumb {
         let ext = std::path::Path::new(path)
             .extension()

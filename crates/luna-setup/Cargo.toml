@@ -1,0 +1,18 @@
+[package]
+name = "luna-setup"
+description = "Standalone per-user Windows GUI installer for Luna Explorer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "luna-setup"
+path = "src/main.rs"
+
+[dependencies]
+luna-core = { path = "../luna-core" }
+windows.workspace = true
+windows-core.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -49,17 +49,22 @@ fn path_key(path: &str) -> String {
     format!("path:{}", path.to_lowercase())
 }
 
-/// Cache key for an entry's icon.
-pub fn icon_key(entry: &FileEntry) -> String {
+/// Cache key for an entry's icon without heap allocation for folders/plain files.
+fn icon_key_cow(entry: &FileEntry) -> std::borrow::Cow<'static, str> {
     if entry.is_dir {
-        return "<dir>".to_owned();
+        return std::borrow::Cow::Borrowed("<dir>");
     }
     let ext = entry.ext();
     if ext.is_empty() {
-        "<file>".to_owned()
+        std::borrow::Cow::Borrowed("<file>")
     } else {
-        ext
+        std::borrow::Cow::Owned(ext)
     }
+}
+
+/// Cache key for an entry's icon.
+pub fn icon_key(entry: &FileEntry) -> String {
+    icon_key_cow(entry).into_owned()
 }
 
 /// Pseudo file name handed to the shell for a key (only the extension matters).
@@ -233,22 +238,24 @@ impl IconCache {
 
     /// Small (32 px at 96 DPI) shell icon by type; `None` while pending (queued on first ask).
     pub fn get(&self, dc: &ID2D1DeviceContext, entry: &FileEntry) -> Option<ID2D1Bitmap1> {
-        let key = icon_key(entry);
-        let req_key = key.clone();
-        self.lookup_or_queue(dc, key, || IconReq::SmallType {
-            cache_key: req_key.clone(),
-            probe: probe_name(&req_key),
+        let key = icon_key_cow(entry);
+        self.lookup_or_queue(dc, &key, || IconReq::SmallType {
+            cache_key: key.to_string(),
+            probe: probe_name(&key),
             is_dir: entry.is_dir,
         })
     }
 
     /// Extra-large (48 px at 96 DPI) type icon for the grid view.
     pub fn get_large(&self, dc: &ID2D1DeviceContext, entry: &FileEntry) -> Option<ID2D1Bitmap1> {
-        let type_key = icon_key(entry);
-        let cache_key = format!("xl:{type_key}");
-        let req_key = cache_key.clone();
-        self.lookup_or_queue(dc, cache_key, || IconReq::LargeType {
-            cache_key: req_key,
+        let type_key = icon_key_cow(entry);
+        let cache_key: std::borrow::Cow<'static, str> = match type_key.as_ref() {
+            "<dir>" => std::borrow::Cow::Borrowed("xl:<dir>"),
+            "<file>" => std::borrow::Cow::Borrowed("xl:<file>"),
+            ext => std::borrow::Cow::Owned(format!("xl:{ext}")),
+        };
+        self.lookup_or_queue(dc, &cache_key, || IconReq::LargeType {
+            cache_key: cache_key.to_string(),
             probe: probe_name(&type_key),
             is_dir: entry.is_dir,
         })
@@ -258,7 +265,7 @@ impl IconCache {
     pub fn get_for_path(&self, dc: &ID2D1DeviceContext, path: &str) -> Option<ID2D1Bitmap1> {
         let cache_key = path_key(path);
         let req_key = cache_key.clone();
-        self.lookup_or_queue(dc, cache_key, || IconReq::RealPath {
+        self.lookup_or_queue(dc, &cache_key, || IconReq::RealPath {
             cache_key: req_key,
             path: path.to_owned(),
         })
@@ -280,25 +287,25 @@ impl IconCache {
     fn lookup_or_queue<F>(
         &self,
         dc: &ID2D1DeviceContext,
-        cache_key: String,
+        cache_key: &str,
         make_req: F,
     ) -> Option<ID2D1Bitmap1>
     where
         F: FnOnce() -> IconReq,
     {
         let mut slots = self.slots.borrow_mut();
-        match slots.get(&cache_key) {
+        match slots.get(cache_key) {
             Some(Slot::Bitmap(b)) => return Some(b.clone()),
             Some(Slot::Pending | Slot::Missing) => return None,
             Some(Slot::Pixels(img)) => {
                 let made = crate::thumb_store::bitmap(dc, img);
                 let slot = made.clone().map_or(Slot::Missing, Slot::Bitmap);
-                slots.insert(cache_key, slot);
+                slots.insert(cache_key.to_owned(), slot);
                 return made;
             }
             None => {}
         }
-        slots.insert(cache_key, Slot::Pending);
+        slots.insert(cache_key.to_owned(), Slot::Pending);
         drop(slots);
         self.wants.borrow_mut().push(make_req());
         None

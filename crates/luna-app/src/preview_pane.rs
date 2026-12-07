@@ -23,6 +23,24 @@ const PAD_DIP: f32 = 20.0;
 pub struct PaneInfo<'a> {
     pub entry: Option<&'a FileEntry>,
     pub preview: &'a Preview,
+    pub is_network: bool,
+    pub close_hot: bool,
+}
+
+/// Top-right close button bounds `(x0, y0, x1, y1)` inside the preview pane surface.
+pub fn close_rect(w: f32, s: f32) -> (f32, f32, f32, f32) {
+    let size = 26.0 * s;
+    let margin = 8.0 * s;
+    (w - margin - size, margin, w - margin, margin + size)
+}
+
+/// True when `(x, y)` in preview-pane coordinates hits the top-right close button.
+pub fn close_hit(x: f32, y: f32, w: f32, s: f32) -> bool {
+    if w < 44.0 * s {
+        return false;
+    }
+    let (x0, y0, x1, y1) = close_rect(w, s);
+    x >= x0 && x < x1 && y >= y0 && y < y1
 }
 
 fn draw_pixels(
@@ -107,17 +125,34 @@ pub fn paint(p: &mut Painter, icons: &IconCache, info: &PaneInfo, w: f32, h: f32
     p.fill(px_rect(0.0, 0.0, w, h), pal.surface);
     p.fill(px_rect(0.0, 0.0, 1.0, h), pal.divider);
     let pad = PAD_DIP * s;
+    let (cx0, cy0, cx1, cy1) = close_rect(w, s);
+    if w >= 44.0 * s {
+        if info.close_hot {
+            p.fill_round(px_rect(cx0, cy0, cx1, cy1), 4.0 * s, pal.card_hover);
+        }
+        p.text(
+            "\u{E711}",
+            &fonts.icons,
+            px_rect(cx0, cy0, cx1, cy1),
+            if info.close_hot {
+                pal.text
+            } else {
+                pal.text_muted
+            },
+        );
+    }
     let Some(e) = info.entry else {
         p.text(
             "Select a file to preview",
             &fonts.body,
-            px_rect(pad, pad, w - pad, pad + 24.0 * s),
+            px_rect(pad, pad, (w - 42.0 * s).max(pad), pad + 24.0 * s),
             pal.text_muted,
         );
         return;
     };
+    let media_top = (PAD_DIP + 16.0) * s;
     let media_bottom = (h * 0.55).max(160.0 * s);
-    let area = (pad, pad, w - pad, media_bottom);
+    let area = (pad, media_top, w - pad, media_bottom);
     match info.preview {
         Preview::Image {
             width,
@@ -151,7 +186,10 @@ pub fn paint(p: &mut Painter, icons: &IconCache, info: &PaneInfo, w: f32, h: f32
             let icon = 96.0 * s;
             let x = (w - icon) / 2.0;
             let y = pad + (media_bottom - pad - icon) / 2.0;
-            if let Some(bmp) = icons.get_large(p.dc, e) {
+            if info.is_network {
+                let glyph = if e.is_dir { "\u{E8CE}" } else { "\u{E968}" };
+                crate::paint::paint_glyph(p, px_rect(x, y, x + icon, y + icon), glyph, pal.accent);
+            } else if let Some(bmp) = icons.get_large(p.dc, e) {
                 let dest = px_rect(x, y, x + icon, y + icon);
                 // SAFETY: Bitmap created on this context's device; `dest` is a local.
                 unsafe {
@@ -175,7 +213,17 @@ pub fn paint(p: &mut Painter, icons: &IconCache, info: &PaneInfo, w: f32, h: f32
         pal.text,
     );
     y += 48.0 * s;
-    for (label, value) in details(e, info.preview) {
+    let rows = if info.is_network {
+        let kind = if e.is_dir {
+            "Network share"
+        } else {
+            "Network device"
+        };
+        vec![("Type", kind.to_owned())]
+    } else {
+        details(e, info.preview)
+    };
+    for (label, value) in rows {
         p.text(
             label,
             &fonts.header,
@@ -222,5 +270,12 @@ mod tests {
         let rows = details(&d, &counted);
         assert_eq!(rows[1], ("Size", "2.0 KB".to_owned()));
         assert_eq!(rows[2], ("Contains", "3 files, 1 folder".to_owned()));
+    }
+
+    #[test]
+    fn close_button_hits_top_right_corner() {
+        assert!(super::close_hit(245.0, 18.0, 260.0, 1.0));
+        assert!(!super::close_hit(200.0, 18.0, 260.0, 1.0));
+        assert!(!super::close_hit(245.0, 60.0, 260.0, 1.0));
     }
 }

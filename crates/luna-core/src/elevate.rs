@@ -42,7 +42,8 @@ pub fn is_access_denied(err: &CoreError) -> bool {
         | CoreError::NotFound(_)
         | CoreError::NotADirectory(_)
         | CoreError::AuthFailed(_)
-        | CoreError::NetworkUnavailable(_) => false,
+        | CoreError::NetworkUnavailable(_)
+        | CoreError::WslUnavailable(_) => false,
     }
 }
 

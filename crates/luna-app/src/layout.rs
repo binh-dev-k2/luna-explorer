@@ -179,6 +179,12 @@ pub fn search_box_x(width: f32, s: f32) -> (f32, f32) {
     ((right - 260.0 * s).max(crumbs_x(s) + 120.0 * s), right)
 }
 
+/// `(left, right)` of the scope picker button inside the right edge of the search box.
+pub fn search_scope_x(width: f32, s: f32) -> (f32, f32) {
+    let (_, sb) = search_box_x(width, s);
+    (sb - 28.0 * s, sb)
+}
+
 /// `(left, right)` of the address bar (breadcrumb or typed path).
 pub fn address_bar_x(width: f32, s: f32) -> (f32, f32) {
     (crumbs_x(s) - 10.0 * s, search_box_x(width, s).0 - 10.0 * s)
@@ -238,6 +244,8 @@ pub enum Hit {
     List,
     /// The search box in the toolbar.
     Search,
+    /// The scope dropdown inside the search box.
+    SearchScope,
     ViewButton(View),
     /// Tab strip: a tab, its close button or the new-tab button.
     Tab(crate::tabstrip::TabHit),
@@ -247,6 +255,8 @@ pub enum Hit {
     ThumbSlider,
     /// Status bar toggle for the preview pane.
     PreviewToggle,
+    /// Close button in the top-right corner of the preview pane.
+    PreviewClose,
     /// Status bar toggle for split view.
     SplitToggle,
     Nothing,
@@ -273,6 +283,10 @@ pub fn hit_test(x: f32, y: f32, width: f32, s: f32, crumbs: &[(f32, f32)]) -> Hi
             return Hit::Button(Button::Help);
         }
         let (sa, sb) = search_box_x(width, s);
+        let (sca, scb) = search_scope_x(width, s);
+        if x >= sca && x < scb {
+            return Hit::SearchScope;
+        }
         if x >= sa && x < sb {
             return Hit::Search;
         }

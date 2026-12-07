@@ -4,7 +4,7 @@ use super::*;
 
 fn draw_icon(p: &mut Painter, icons: &IconCache, c: &Card, x: f32, y: f32, size: f32) {
     let bmp = match &c.kind {
-        CardKind::Recent { is_dir } => {
+        CardKind::Recent { is_dir } | CardKind::Favorite { is_dir } => {
             let e = FileEntry {
                 name: c.label.clone(),
                 is_dir: *is_dir,
@@ -24,7 +24,7 @@ fn draw_icon(p: &mut Painter, icons: &IconCache, c: &Card, x: f32, y: f32, size:
             p.dc.DrawBitmap(
                 &bmp,
                 Some(&raw const dest),
-                1.0,
+                if c.missing { 0.45 } else { 1.0 },
                 D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
                 None,
                 None,
@@ -35,7 +35,8 @@ fn draw_icon(p: &mut Painter, icons: &IconCache, c: &Card, x: f32, y: f32, size:
         let (glyph, color) = match &c.kind {
             CardKind::Place(k) => (crate::paint::place_glyph(*k), pal.accent),
             CardKind::Drive(k) => (crate::paint::drive_glyph(*k), pal.accent),
-            CardKind::Recent { is_dir } => {
+            CardKind::Mtp(k) => (crate::paint::mtp_glyph(*k), pal.accent),
+            CardKind::Recent { is_dir } | CardKind::Favorite { is_dir } => {
                 let e = FileEntry {
                     name: c.label.clone(),
                     is_dir: *is_dir,
@@ -67,7 +68,7 @@ fn paint_card(p: &mut Painter, icons: &IconCache, c: &Card) {
                 pal.text,
             );
         }
-        CardKind::Drive(_) => {
+        CardKind::Drive(_) | CardKind::Mtp(_) => {
             let icon = 32.0 * s;
             draw_icon(p, icons, c, x0 + 16.0 * s, (y0 + y1 - icon) / 2.0, icon);
             let tx = x0 + 60.0 * s;
@@ -92,18 +93,30 @@ fn paint_card(p: &mut Painter, icons: &IconCache, c: &Card) {
                     px_rect(tx, by + 7.0 * s, bx1, y1 - 2.0 * s),
                     pal.text_muted,
                 );
+            } else if !c.detail.is_empty() {
+                p.text_raw(
+                    &c.detail,
+                    &fonts.header,
+                    px_rect(tx, y0 + 34.0 * s, x1 - 16.0 * s, y1 - 2.0 * s),
+                    pal.text_muted,
+                );
             }
         }
-        CardKind::Recent { .. } => {
+        CardKind::Recent { .. } | CardKind::Favorite { .. } => {
             let icon = 20.0 * s;
             draw_icon(p, icons, c, x0 + 14.0 * s, (y0 + y1 - icon) / 2.0, icon);
             let w = x1 - x0;
             let name_end = x0 + w * 0.42;
+            let fg = if c.missing {
+                pal.text_disabled
+            } else {
+                pal.text
+            };
             p.text_raw(
                 &c.label,
                 &fonts.body,
                 px_rect(x0 + 46.0 * s, y0, name_end, y1),
-                pal.text,
+                fg,
             );
             p.text_raw(
                 &c.detail,

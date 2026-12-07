@@ -123,3 +123,71 @@ fn undoing_50_moved_files_uses_one_copy_engine_operation() {
     assert!(out.error.is_none() && out.remaining.is_empty() && out.done.len() == 50);
     assert!((0..50).all(|i| dir.path().join(format!("f_{i:02}.txt")).exists()));
 }
+
+#[test]
+fn group_selection_into_folder_and_bulk_rename_undo_redo_and_stale_guard() {
+    com();
+    let dir = tempfile::tempdir().unwrap();
+    let p_a = dir.path().join("a.txt");
+    let p_b = dir.path().join("b.txt");
+    fs::write(&p_a, b"alpha").unwrap();
+    fs::write(&p_b, b"beta").unwrap();
+
+    // 1. Group selection into a new folder, then verify Undo only removes the folder if empty.
+    let (fname, (out, ch)) =
+        crate::ops::create_folder_with_selection(&s(dir.path()), &[s(&p_a), s(&p_b)], None, false)
+            .unwrap();
+    assert_eq!(out, OpOutcome::Done);
+    let created_dir = dir.path().join(&fname);
+    assert!(created_dir.join("a.txt").exists() && created_dir.join("b.txt").exists());
+    // Put an extra file inside so Undo moves a.txt & b.txt back but leaves the non-empty folder.
+    let extra = created_dir.join("extra.txt");
+    fs::write(&extra, b"keep").unwrap();
+    let undo_non_empty = apply_inverse(&ch, None, false);
+    assert!(undo_non_empty.error.is_none() && p_a.exists() && p_b.exists() && created_dir.exists());
+    fs::remove_file(&extra).unwrap();
+    // Recreate empty grouping to test clean empty folder removal on Undo.
+    let (fname2, (_, ch2)) =
+        crate::ops::create_folder_with_selection(&s(dir.path()), &[s(&p_a), s(&p_b)], None, false)
+            .unwrap();
+    let created_dir2 = dir.path().join(&fname2);
+    let undo_empty = apply_inverse(&ch2, None, false);
+    assert!(undo_empty.error.is_none() && p_a.exists() && p_b.exists() && !created_dir2.exists());
+
+    // 2. Bulk rename batch undoes & redoes cleanly, and rejects externally modified targets.
+    let (_, r1) = rename_tracked(&s(&p_a), "a_v2.txt", None, false).unwrap();
+    let (_, r2) = rename_tracked(&s(&p_b), "b_v2.txt", None, false).unwrap();
+    let bulk: Vec<Change> = r1.into_iter().chain(r2).collect();
+    let stamps = crate::ops::capture_stamps(&bulk);
+    // Modify a_v2.txt externally -> undo must refuse without touching b_v2.txt.
+    fs::write(dir.path().join("a_v2.txt"), b"alpha modified externally!").unwrap();
+    let err = crate::ops::apply_inverse_checked(&bulk, &stamps, None, false).unwrap_err();
+    assert_eq!(err, "a_v2.txt");
+    assert!(
+        dir.path().join("b_v2.txt").exists(),
+        "b_v2.txt must remain untouched"
+    );
+
+    // Recapture stamps after external edit -> undo + redo both succeed cleanly.
+    let stamps2 = crate::ops::capture_stamps(&bulk);
+    let (undo_bulk, redo_stamps) =
+        crate::ops::apply_inverse_checked(&bulk, &stamps2, None, false).unwrap();
+    assert!(undo_bulk.error.is_none() && p_a.exists() && p_b.exists());
+    let (redo_bulk, _) =
+        crate::ops::apply_inverse_checked(&undo_bulk.done, &redo_stamps, None, false).unwrap();
+    assert!(redo_bulk.error.is_none() && dir.path().join("a_v2.txt").exists());
+}
+
+#[test]
+fn new_file_and_copy_can_undo() {
+    com();
+    let dir = tempfile::tempdir().unwrap();
+    let nf = crate::ops::new_file(&s(dir.path())).unwrap();
+    assert_eq!(nf, "New file.txt");
+    let ch = vec![Change::Created {
+        path: s(&dir.path().join(&nf)),
+    }];
+    let stamps = crate::ops::capture_stamps(&ch);
+    let (out, _) = crate::ops::apply_inverse_checked(&ch, &stamps, None, false).unwrap();
+    assert!(out.error.is_none() && !dir.path().join(&nf).exists());
+}

@@ -19,7 +19,10 @@ pub(super) enum ConfirmAction {
     DeleteFiles(Vec<String>),
     DeleteRecycle(Vec<RecycleItem>),
     EmptyRecycleBin,
-    Elevate(luna_core::elevate::AdminJob),
+    DeleteMtp {
+        dev_id: String,
+        items: Vec<Vec<String>>,
+    },
     RepairHelpers,
 }
 
@@ -129,17 +132,6 @@ impl App {
         );
     }
 
-    pub(super) fn open_confirm_elevate(&mut self, job: luna_core::elevate::AdminJob) {
-        self.open_confirm(
-            "Administrator permission required",
-            ConfirmMsg::Key("Run this action as administrator?"),
-            "Windows UAC will ask for your approval.",
-            "Continue",
-            ConfirmAction::Elevate(job),
-            ConfirmBtn::Confirm,
-        );
-    }
-
     pub(super) fn open_confirm_repair(&mut self, missing: &[&str]) {
         self.open_confirm(
             "Missing helper files",
@@ -148,6 +140,22 @@ impl App {
             "Download",
             ConfirmAction::RepairHelpers,
             ConfirmBtn::Confirm,
+        );
+    }
+
+    pub(super) fn open_confirm_delete_mtp(
+        &mut self,
+        dev_id: String,
+        items: Vec<Vec<String>>,
+        names: Vec<String>,
+    ) {
+        self.open_confirm(
+            "Delete permanently from device",
+            ConfirmMsg::Raw(confirm_delete_permanent(&names)),
+            "This action cannot be undone.",
+            "Delete",
+            ConfirmAction::DeleteMtp { dev_id, items },
+            ConfirmBtn::Cancel,
         );
     }
 
@@ -166,7 +174,7 @@ impl App {
             ConfirmAction::DeleteFiles(paths) => self.exec_delete_files(paths),
             ConfirmAction::DeleteRecycle(items) => self.exec_delete_recycle(items),
             ConfirmAction::EmptyRecycleBin => self.exec_empty_recycle(),
-            ConfirmAction::Elevate(job) => self.exec_elevate(job),
+            ConfirmAction::DeleteMtp { dev_id, items } => self.exec_delete_mtp(dev_id, items),
             ConfirmAction::RepairHelpers => self.repair_helpers_clicked(),
         }
         Ok(())

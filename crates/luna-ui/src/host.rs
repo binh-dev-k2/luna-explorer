@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 #[path = "host_trace.rs"]
 mod host_trace;
-use host_trace::{trace_error, trace_msg};
+use host_trace::{exe_icon, trace_error, trace_msg};
 
 /// `WM_MOUSELEAVE` (winuser.h), not exported by the `windows` crate.
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -167,6 +167,8 @@ fn create_window(class: PCWSTR, title: PCWSTR) -> Result<HWND> {
             style: CS_DBLCLKS,
             lpfnWndProc: Some(wndproc),
             hInstance: instance.into(),
+            hIcon: exe_icon(instance.into(), false),
+            hIconSm: exe_icon(instance.into(), true),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             lpszClassName: class,
             ..Default::default()

@@ -3,7 +3,8 @@
 use std::collections::HashSet;
 
 use crate::grid::GridGeom;
-use luna_core::group::{partition, GroupBy};
+use luna_core::group::{partition, GroupBy, GroupSection};
+use luna_core::search_query::{partition_search_groups, SearchQuery};
 use luna_core::FileEntry;
 use luna_render::px_rect;
 use luna_ui::theme::palette;
@@ -57,9 +58,36 @@ pub fn build(
     grid_cols: Option<usize>,
     today_start_ft: u64,
 ) -> GroupLayout {
-    let sections = partition(entries, by, today_start_ft);
+    build_from_sections(
+        partition(entries, by, today_start_ft),
+        entries.len(),
+        collapsed,
+        grid_cols,
+    )
+}
+
+pub fn build_search(
+    entries: &[FileEntry],
+    query: &SearchQuery,
+    collapsed: &HashSet<String>,
+    grid_cols: Option<usize>,
+) -> GroupLayout {
+    build_from_sections(
+        partition_search_groups(entries, query),
+        entries.len(),
+        collapsed,
+        grid_cols,
+    )
+}
+
+fn build_from_sections(
+    sections: Vec<GroupSection>,
+    entry_len: usize,
+    collapsed: &HashSet<String>,
+    grid_cols: Option<usize>,
+) -> GroupLayout {
     let mut rows = Vec::new();
-    let mut entry_to_vrow = vec![None; entries.len()];
+    let mut entry_to_vrow = vec![None; entry_len];
     for sec in sections {
         let is_collapsed = collapsed.contains(&sec.key);
         let count = sec.indices.len();

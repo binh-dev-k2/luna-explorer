@@ -71,10 +71,13 @@ impl App {
             }
             Choice::SearchIndex(on) => {
                 self.set_search_index(on);
+                self.sync_settings_springs(false);
                 return self.render();
             }
             Choice::Autostart(on) => {
                 self.set_autostart(on);
+                self.refresh_system_display_opts();
+                self.sync_settings_springs(false);
                 return self.render();
             }
             Choice::DefaultFm(on) => {

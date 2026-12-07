@@ -8,11 +8,39 @@ use luna_core::FileEntry;
 impl App {
     /// Space / Alt+P / status-bar button.
     pub(super) fn toggle_preview(&mut self) -> Result<()> {
+        if self.is_columns_view() {
+            self.view2.miller.show_preview = !self.view2.miller.show_preview;
+            self.preview_close_hot = false;
+            self.preview_for = None;
+            self.scroll_miller_visible();
+            self.update_preview();
+            self.dirty_list = true;
+            self.dirty_status = true;
+            return Ok(());
+        }
         self.preview_open = !self.preview_open;
+        self.preview_close_hot = false;
         self.preview_for = None;
         self.apply_preview_layout()?;
         self.update_preview();
         Ok(())
+    }
+
+    /// Closes the right preview pane (both standalone preview and Miller preview column).
+    pub(super) fn close_preview(&mut self) -> Result<()> {
+        self.preview_close_hot = false;
+        self.preview_for = None;
+        self.preview_open = false;
+        if self.is_columns_view() {
+            if self.view2.miller.show_preview {
+                self.view2.miller.show_preview = false;
+                self.scroll_miller_visible();
+                self.dirty_list = true;
+                self.dirty_status = true;
+            }
+            return Ok(());
+        }
+        self.apply_preview_layout()
     }
 
     /// Re-lays out the content area for the pane (hidden on Home, Recycle Bin, and Miller columns).
@@ -68,10 +96,8 @@ impl App {
 
     /// Starts loading the target if it changed. Details show immediately; media arrives later.
     pub(super) fn update_preview(&mut self) {
-        if (!self.scene.preview_open && !self.is_columns_view())
-            || self.is_recycle()
-            || self.is_home()
-        {
+        let miller_preview = self.is_columns_view() && self.view2.miller.show_preview;
+        if (!self.scene.preview_open && !miller_preview) || self.is_recycle() || self.is_home() {
             return;
         }
         let pair = self.preview_target_and_path();
@@ -203,6 +229,11 @@ impl App {
         let info = PaneInfo {
             entry,
             preview: &self.preview,
+            is_network: self
+                .model
+                .path
+                .eq_ignore_ascii_case(crate::recycle::NETWORK_SHELL),
+            close_hot: self.preview_close_hot,
         };
         self.scene
             .paint_preview(&self.gpu, &self.fonts, &self.icons, &info)

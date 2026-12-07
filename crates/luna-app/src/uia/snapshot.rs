@@ -324,7 +324,7 @@ impl App {
             return out;
         };
         let s = self.scene.scale;
-        let col_w = (crate::miller::COL_W_DIP * s).round();
+        let col_w = crate::miller::col_width(m.cols.len(), bounds.2 - lx, s, m.show_preview);
         let row_h = row_height_px(crate::display::opts().density, s);
         let cx0 = lx + m.active as f32 * col_w - m.h_scroll;
         let first = (col.scroll / row_h).floor().max(0.0) as usize;

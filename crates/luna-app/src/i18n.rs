@@ -76,7 +76,7 @@ const DRIVES: [(&str, &str); 5] = [
 ];
 
 /// Prefix error labels as `(English, Vietnamese)`.
-const ERRORS: [(&str, &str); 6] = [
+const ERRORS: [(&str, &str); 7] = [
     ("Invalid path: ", "Đường dẫn không hợp lệ: "),
     ("Not found: ", "Không tìm thấy: "),
     ("Not a folder: ", "Không phải thư mục: "),
@@ -85,6 +85,10 @@ const ERRORS: [(&str, &str); 6] = [
     (
         "Network path unreachable: ",
         "Không thể kết nối đường dẫn mạng: ",
+    ),
+    (
+        "WSL distribution is stopped or unavailable: ",
+        "Bản phân phối WSL đang tắt hoặc chưa sẵn sàng: ",
     ),
 ];
 
@@ -164,6 +168,15 @@ mod tests {
         assert_eq!(
             translate(r"Network path unreachable: \\srv\sh").as_deref(),
             Some(r"Không thể kết nối đường dẫn mạng: \\srv\sh")
+        );
+        assert_eq!(
+            translate(r"WSL distribution is stopped or unavailable: \\wsl.localhost\Ubuntu")
+                .as_deref(),
+            Some(r"Bản phân phối WSL đang tắt hoặc chưa sẵn sàng: \\wsl.localhost\Ubuntu")
+        );
+        assert_eq!(
+            translate("Network device").as_deref(),
+            Some("Thiết bị mạng")
         );
         assert_eq!(translate("Recycle Bin").as_deref(), Some("Thùng rác"));
     }

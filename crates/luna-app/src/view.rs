@@ -87,24 +87,36 @@ impl App {
         });
     }
 
+    pub(super) fn open_default_file(&self, file_path: &str) {
+        let wide = path::to_wide_z(file_path);
+        // SAFETY: `wide` is NUL-terminated; ShellExecute launches the default handler.
+        unsafe {
+            ShellExecuteW(
+                Some(self.hwnd),
+                w!("open"),
+                PCWSTR(wide.as_ptr()),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            )
+        };
+    }
+
     /// Opens a Home card: folders navigate, files launch with their default app.
     pub(super) fn open_card(&mut self, i: usize) {
         let Some(card) = self.home_cards.get(i).cloned() else {
             return;
         };
-        if let home::CardKind::Recent { is_dir: false } = card.kind {
-            let wide = path::to_wide_z(&card.path);
-            // SAFETY: `wide` is NUL-terminated; ShellExecute launches the default handler.
-            unsafe {
-                ShellExecuteW(
-                    Some(self.hwnd),
-                    w!("open"),
-                    PCWSTR(wide.as_ptr()),
-                    None,
-                    None,
-                    SW_SHOWNORMAL,
-                )
-            };
+        if card.missing {
+            self.flash = Some(crate::i18n::ts("Item no longer exists").to_owned());
+            self.dirty_status = true;
+            return;
+        }
+        if matches!(
+            card.kind,
+            home::CardKind::Recent { is_dir: false } | home::CardKind::Favorite { is_dir: false }
+        ) {
+            self.open_default_file(&card.path);
             return;
         }
         self.navigate(card.path, true);
@@ -227,7 +239,11 @@ impl App {
                 text: &text,
                 view: self.view,
                 hot: self.status_hot,
-                preview_open: self.scene.preview_open,
+                preview_open: if self.is_columns_view() {
+                    self.view2.miller.show_preview
+                } else {
+                    self.scene.preview_open
+                },
                 preview_hot: self.preview_hot,
                 split_open: self.scene.split,
                 split_hot: self.split_hot,
@@ -278,7 +294,8 @@ impl App {
             self.edit.rename_view(),
             &self.model.path,
             recycle,
-            self.view2.active_groups(self.view, special),
+            self.view2
+                .active_groups(self.view, special, self.model.searching.is_some()),
             (!self.is_recycle()).then_some(&self.view2.dirsize.current),
             (!self.is_recycle()).then_some(&self.view2.tags.entry_tags),
         );

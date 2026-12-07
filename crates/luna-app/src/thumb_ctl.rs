@@ -108,14 +108,34 @@ impl App {
         if names.is_empty() {
             return Ok(());
         }
-        let rows: Vec<usize> = self
-            .model
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| names.contains(&e.name))
-            .map(|(i, _)| i)
-            .collect();
+        let rows: Vec<usize> = if !self.is_columns_view()
+            && !self.is_home()
+            && self.view2.group_by == luna_core::group::GroupBy::None
+        {
+            let valid = self.scene.valid_rows();
+            let cols = if self.view == crate::layout::View::Grid {
+                self.grid().cols.max(1)
+            } else {
+                1
+            };
+            let len = self.model.entries.len();
+            let end = valid.end.saturating_mul(cols).min(len);
+            let start = valid.start.saturating_mul(cols).min(end);
+            (start..end)
+                .filter(|&i| names.contains(&self.model.entries[i].name))
+                .collect()
+        } else {
+            self.model
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| names.contains(&e.name))
+                .map(|(i, _)| i)
+                .collect()
+        };
+        if rows.is_empty() {
+            return Ok(());
+        }
         self.repaint_rows(&rows)?;
         self.render()
     }

@@ -50,6 +50,10 @@ pub fn parent(path: &str) -> Option<String> {
         return Some(format!("{head}\\"));
     }
     if head.starts_with(r"\\") && head.trim_start_matches('\\').split('\\').count() < 2 {
+        let unc_root = head.trim_matches('\\');
+        if unc_root.eq_ignore_ascii_case("wsl$") || unc_root.eq_ignore_ascii_case("wsl.localhost") {
+            return Some(head.to_owned());
+        }
         return None;
     }
     Some(head.to_owned())
@@ -175,6 +179,8 @@ mod tests {
         assert_eq!(parent(r"C:\Users"), Some(r"C:\".into()));
         assert_eq!(parent(r"C:\"), None);
         assert_eq!(parent(r"\\srv\share"), None);
+        assert_eq!(parent(r"\\wsl$\Ubuntu"), Some(r"\\wsl$".into()));
+        assert_eq!(parent(r"\\wsl$"), None);
         assert_eq!(join(r"C:\", "a"), r"C:\a");
         assert_eq!(join(r"C:\a", "b"), r"C:\a\b");
     }

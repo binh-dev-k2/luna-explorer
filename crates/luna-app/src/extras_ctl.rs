@@ -4,6 +4,7 @@
 use super::*;
 use crate::i18n::ts;
 use luna_core::{clipboard, shellmenu};
+use luna_ui::host::{set_msg_hook, MsgHook};
 
 /// Context-menu item ids (below the shell's range).
 pub(super) const PIN_CMD: u32 = 1;
@@ -166,18 +167,23 @@ impl App {
         let hwnd = self.hwnd.0 as usize;
         std::thread::spawn(move || {
             let msg = match work() {
-                Ok((path, select)) => OpResult::Normal {
-                    label: Some(label),
-                    result: Ok((
-                        luna_core::ops::OpOutcome::Done,
-                        vec![luna_core::ops_track::Change::Created { path }],
-                    )),
-                    select: Some(select),
-                },
+                Ok((path, select)) => {
+                    let changes = vec![luna_core::ops_track::Change::Created { path }];
+                    let stamps = luna_core::ops::capture_stamps(&changes);
+                    OpResult::Normal {
+                        label: Some(label),
+                        result: Ok((luna_core::ops::OpOutcome::Done, changes)),
+                        stamps,
+                        select: Some(select),
+                        start_rename: None,
+                    }
+                }
                 Err(e) => OpResult::Normal {
                     label: None,
                     result: Err(e),
+                    stamps: Vec::new(),
                     select: None,
+                    start_rename: None,
                 },
             };
             // A closed receiver only means the window is gone.
@@ -213,5 +219,55 @@ impl App {
             self.dirty_status = true;
         }
         self.render()
+    }
+
+    /// Shows the native shell menu at screen point `at` for the selection, or the folder
+    /// background when `on_items` is false. `extended` adds Shift-only verbs.
+    pub(super) fn context_menu(&mut self, at: POINT, on_items: bool, extended: bool) {
+        if self.is_home() || self.is_recycle() || !crate::display::opts().shell_extensions {
+            return;
+        }
+        let names = if on_items {
+            self.selected_names()
+        } else {
+            Vec::new()
+        };
+        let dir = self.model.path.clone();
+        let extra = self.menu_extras(&names);
+        let menu = if names.is_empty() {
+            shellmenu::for_background(self.hwnd, &dir)
+        } else {
+            shellmenu::for_items(self.hwnd, &dir, &names)
+        };
+        let result = menu.and_then(|m| {
+            shellmenu::show(self.hwnd, &m, at, extended, &extra, |active| {
+                set_msg_hook(active.map(|m| {
+                    let m = m.clone();
+                    Box::new(move |msg, w, l| shellmenu::handle_menu_msg(&m, msg, w, l)) as MsgHook
+                }))
+            })
+        });
+        match result {
+            Ok(out) => {
+                match out.picked {
+                    // Shell verbs (rename, delete, new, paste, …) may change the folder.
+                    shellmenu::Picked::Shell => self.reload(None),
+                    shellmenu::Picked::Extra(id) => self.on_menu_extra(id, &names),
+                    shellmenu::Picked::Nothing => {}
+                }
+                if let Some(ms) = out.slow_query_ms {
+                    self.flash = Some(format!(
+                        "{} ({ms} ms)",
+                        crate::i18n::ts("Slow shell menu extension")
+                    ));
+                    self.dirty_status = true;
+                    self.dirty_chrome = true;
+                }
+            }
+            Err(e) => {
+                self.flash = Some(e.to_string());
+                self.dirty_chrome = true;
+            }
+        }
     }
 }

@@ -16,13 +16,36 @@ impl App {
             self.wait_initial_icons();
         }
         let _rspan = crate::bench_span("render_total");
-        self.sync_watchers();
+        let sync_watch = self.dirty_list || self.dirty_chrome;
+        let sync_uia_now = sync_watch || !self.vp.is_animating();
+        if self.is_columns_view()
+            && self.view2.miller.scroll_dirty
+            && !self.dirty_list
+            && !self.dirty_chrome
+            && !self.dirty_toolbar
+            && !self.dirty_header
+            && !self.dirty_status
+            && !self.dirty_preview
+            && !self.dirty_tabs
+        {
+            let only = self.view2.miller.dirty_col;
+            self.view2.miller.scroll_dirty = false;
+            self.view2.miller.dirty_col = None;
+            self.paint_miller_list(only)?;
+            // SAFETY: Commits this thread's pending composition changes.
+            return unsafe { self.gpu.dcomp.Commit() };
+        }
+        if sync_watch {
+            self.sync_watchers();
+        }
         if self.dirty_list {
             let _s = crate::bench_span("invalidate_list");
             self.vp.row_h = self.row_height();
             self.vp.count = self.virtual_rows();
             self.vp.reclamp();
-            self.scene.invalidate_list(self.vp.content_height())?;
+            if !self.is_columns_view() {
+                self.scene.invalidate_list(self.vp.content_height())?;
+            }
             self.dirty_list = false;
         }
         if self.dirty_chrome {
@@ -81,33 +104,40 @@ impl App {
         self.dirty_preview = false;
         self.dirty_tabs = false;
         if self.is_columns_view() {
-            self.paint_miller_list()?;
+            self.view2.miller.scroll_dirty = false;
+            self.view2.miller.dirty_col = None;
+            self.paint_miller_list(None)?;
             let zero_vp = Viewport::new(self.vp.row_h, 0, self.vp.height);
             self.scene.sync_thumb(&self.gpu, &self.fonts, &zero_vp)?;
             // SAFETY: Commits this thread's pending composition changes.
             let res = unsafe { self.gpu.dcomp.Commit() };
-            self.after_dcomp_commit();
+            self.after_dcomp_commit(sync_uia_now);
             return res;
         }
-        let recycle = (self.model.path == crate::recycle::RECYCLE_BIN)
-            .then_some(self.recycle.visible.as_slice());
-        let special = self.is_home() || self.is_recycle();
-        let style = row_style(
-            &self.sel,
-            self.view,
-            self.grid(),
-            self.vp.row_h,
-            self.scene.list_w(),
-            self.hover,
-            self.drag.drop_row,
-            self.edit.rename_view(),
-            &self.model.path,
-            recycle,
-            self.view2.active_groups(self.view, special),
-            (!self.is_recycle()).then_some(&self.view2.dirsize.current),
-            (!self.is_recycle()).then_some(&self.view2.tags.entry_tags),
-        );
-        {
+        let grid_view = self.view == crate::layout::View::Grid && !self.is_recycle();
+        let painted = if !sync_watch && self.scene.covers_scroll(&self.vp, grid_view) {
+            self.scene.scroll_offset_only(self.vp.offset)?;
+            0
+        } else {
+            let recycle = (self.model.path == crate::recycle::RECYCLE_BIN)
+                .then_some(self.recycle.visible.as_slice());
+            let special = self.is_home() || self.is_recycle();
+            let style = row_style(
+                &self.sel,
+                self.view,
+                self.grid(),
+                self.vp.row_h,
+                self.scene.list_w(),
+                self.hover,
+                self.drag.drop_row,
+                self.edit.rename_view(),
+                &self.model.path,
+                recycle,
+                self.view2
+                    .active_groups(self.view, special, self.model.searching.is_some()),
+                (!self.is_recycle()).then_some(&self.view2.dirsize.current),
+                (!self.is_recycle()).then_some(&self.view2.tags.entry_tags),
+            );
             let _s = crate::bench_span("sync_list");
             self.scene.sync_list(
                 &self.fonts,
@@ -115,13 +145,13 @@ impl App {
                 &self.model.entries,
                 &self.vp,
                 &style,
-            )?;
-        }
+            )?
+        };
         {
             let _s = crate::bench_span("sync_thumb");
             self.scene.sync_thumb(&self.gpu, &self.fonts, &self.vp)?;
         }
-        if self.first_frame_done {
+        if self.first_frame_done && painted > 0 {
             self.send_thumb_requests();
             self.icons.flush_requests();
         }
@@ -130,11 +160,11 @@ impl App {
             let _s = crate::bench_span("dcomp_commit");
             unsafe { self.gpu.dcomp.Commit() }
         };
-        self.after_dcomp_commit();
+        self.after_dcomp_commit(sync_uia_now);
         res
     }
 
-    fn after_dcomp_commit(&mut self) {
+    fn after_dcomp_commit(&mut self, sync_uia_now: bool) {
         if !self.first_frame_done {
             crate::bench_note(
                 "first_frame_glyphs",
@@ -161,7 +191,9 @@ impl App {
             let _ =
                 unsafe { PostMessageW(Some(self.hwnd), WM_POST_FIRST_FRAME, WPARAM(0), LPARAM(0)) };
         }
-        self.sync_uia();
+        if sync_uia_now {
+            self.sync_uia();
+        }
     }
 
     pub(super) fn paint_toolbar(&mut self) -> Result<()> {
@@ -172,6 +204,20 @@ impl App {
             true,
         ];
         let cur = self.model.path.clone();
+        let query = self
+            .model
+            .searching
+            .as_deref()
+            .unwrap_or(self.model.filter());
+        if self.view2.search_field.text() != query {
+            self.view2.search_field.set_text(query);
+        }
+        let (sc0, _) = crate::layout::search_scope_x(self.scene.width as f32, self.scene.scale);
+        let (sx0, _) = crate::layout::search_box_x(self.scene.width as f32, self.scene.scale);
+        let avail = (sc0 - sx0 - 42.0 * self.scene.scale).max(20.0);
+        let sf_view = self.view2.search_field.view(avail, |t| {
+            luna_ui::measure(&self.gpu.dwrite, &self.fonts.body, t).unwrap_or(0.0)
+        });
         let tag_label = cur
             .strip_prefix(luna_core::tags::TAG_PREFIX)
             .and_then(|id| self.view2.tags.tag_display_name(id));
@@ -181,15 +227,16 @@ impl App {
             &cur,
             enabled,
             (
-                self.model
-                    .searching
-                    .as_deref()
-                    .unwrap_or(self.model.filter()),
+                query,
                 self.search_active,
+                &sf_view,
+                self.model.search_scope,
+                self.model.filter_error.is_some(),
             ),
             self.hot,
             self.edit.address_view(),
             tag_label.as_deref(),
+            &self.mtp.devices,
         )
     }
 
@@ -269,6 +316,11 @@ impl App {
             self.preview_hot = preview_hot;
             self.dirty_status = true;
         }
+        let preview_close_hot = hit == Hit::PreviewClose;
+        if !self.is_columns_view() && preview_close_hot != self.preview_close_hot {
+            self.preview_close_hot = preview_close_hot;
+            self.dirty_preview = true;
+        }
         let action_hot = match hit {
             Hit::ActionBar(a) if !self.is_home() => Some(a),
             _ => None,
@@ -295,7 +347,12 @@ impl App {
             self.header_hot = header;
             self.dirty_header = true;
         }
-        if self.dirty_toolbar || self.dirty_header || self.dirty_status || self.dirty_tabs {
+        if self.dirty_toolbar
+            || self.dirty_header
+            || self.dirty_status
+            || self.dirty_tabs
+            || self.dirty_preview
+        {
             self.render()?;
         }
         Ok(())

@@ -3,11 +3,9 @@
 use super::*;
 
 /// Longer gaps between frames mean the animation was idle, not that a frame took that long.
-const MAX_FRAME_GAP_S: f32 = 0.1;
-
 impl HostApp for App {
     fn wants_frames(&self) -> bool {
-        self.vp.is_animating() || self.motion_active()
+        self.vp.is_animating() || self.motion_active() || self.view2.miller.scroll_dirty
     }
 
     fn initial_placement(&self) -> Option<(i32, i32, i32, i32, bool)> {
@@ -15,18 +13,7 @@ impl HostApp for App {
     }
 
     fn tick(&mut self) -> Result<()> {
-        let now = Instant::now();
-        // The first frame after idle has no real previous frame: a stale `last_tick` would make
-        // one huge step and fling springs past their target.
-        let dt = self
-            .last_tick
-            .map(|t| (now - t).as_secs_f32())
-            .filter(|&d| d <= MAX_FRAME_GAP_S)
-            .unwrap_or(1.0 / 120.0);
-        self.last_tick = Some(now);
-        self.vp.step(dt);
-        self.step_motion(dt)?;
-        self.render()
+        self.tick_frame()
     }
 
     fn resize(&mut self, width: u32, height: u32, scale: f32) -> Result<()> {
@@ -74,8 +61,9 @@ impl HostApp for App {
                 return Ok(false);
             }
             WM_DEVICECHANGE => {
-                // Drive plugged/unplugged or media changed: refresh This PC.
+                // Drive plugged/unplugged or media changed: refresh This PC & MTP devices.
                 self.drives = places::drives();
+                self.mtp_refresh_devices();
                 self.rebuild_sidebar();
                 self.paint_sidebar()?;
                 self.render()?;
@@ -105,6 +93,7 @@ impl HostApp for App {
                 self.on_ops_done();
                 self.render()?;
             }
+            conflict_ctl::WM_CONFLICT => self.on_conflict_request()?,
             WM_LISTING => {
                 let _wl = crate::bench_span("listing_wm");
                 let was_busy = self.model.is_busy();
@@ -201,10 +190,60 @@ impl HostApp for App {
                 self.vp
                     .scroll_by(-f32::from(delta) / 120.0 * WHEEL_ROWS * self.vp.row_h);
             }
-            WM_KEYDOWN => return self.on_key(VIRTUAL_KEY(wparam.0 as u16), false),
+            WM_KEYDOWN => {
+                let vk = VIRTUAL_KEY(wparam.0 as u16);
+                let is_ctrl = vk == VK_CONTROL
+                    || vk == windows::Win32::UI::Input::KeyboardAndMouse::VK_LCONTROL
+                    || vk == windows::Win32::UI::Input::KeyboardAndMouse::VK_RCONTROL;
+                if is_ctrl {
+                    let repeat = (lparam.0 & (1 << 30)) != 0;
+                    // SAFETY: Reads synchronous modifier state to ensure Ctrl is pressed alone.
+                    let other_mod = unsafe {
+                        GetKeyState(i32::from(VK_SHIFT.0)) < 0
+                            || GetKeyState(i32::from(
+                                windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU.0,
+                            )) < 0
+                    };
+                    if !repeat && !other_mod {
+                        self.ctrl_alone = true;
+                    } else if other_mod {
+                        self.ctrl_alone = false;
+                        self.last_ctrl_tap = None;
+                    }
+                    return Ok(false);
+                }
+                self.ctrl_alone = false;
+                self.last_ctrl_tap = None;
+                return self.on_key(vk, false);
+            }
+            windows::Win32::UI::WindowsAndMessaging::WM_KEYUP => {
+                let vk = VIRTUAL_KEY(wparam.0 as u16);
+                let is_ctrl = vk == VK_CONTROL
+                    || vk == windows::Win32::UI::Input::KeyboardAndMouse::VK_LCONTROL
+                    || vk == windows::Win32::UI::Input::KeyboardAndMouse::VK_RCONTROL;
+                if is_ctrl && self.ctrl_alone {
+                    self.ctrl_alone = false;
+                    let quick = self
+                        .last_ctrl_tap
+                        .take()
+                        .is_some_and(|t| t.elapsed() < Duration::from_millis(400));
+                    if quick && !self.overlay_open() && !self.edit.is_active() && !self.is_home() {
+                        self.focus_search(true);
+                        self.render()?;
+                        return Ok(true);
+                    }
+                    if !quick {
+                        self.last_ctrl_tap = Some(Instant::now());
+                    }
+                } else {
+                    self.ctrl_alone = false;
+                }
+                return Ok(false);
+            }
             WM_SYSKEYDOWN => return self.on_key(VIRTUAL_KEY(wparam.0 as u16), true),
             WM_CHAR => return self.on_char(char::from_u32(wparam.0 as u32).unwrap_or('\0')),
             WM_MOUSEMOVE if self.confirm_open() => self.confirm_hover(x, y)?,
+            WM_MOUSEMOVE if self.conflict_open() => self.conflict_hover(x, y)?,
             WM_MOUSEMOVE if self.settings_open => self.settings_hover(x, y)?,
             WM_MOUSEMOVE
                 if self.menu_hover(x, y)?
@@ -212,6 +251,10 @@ impl HostApp for App {
                     || self.tag_popup_hover(x, y)? => {}
             launcher_ctl::WM_HOTKEY | launcher_ctl::WM_WAKE_LAUNCHER => self.on_hotkey()?,
             index_ctl::WM_INDEX => self.on_index_ready()?,
+            prefs_ctl::WM_PIN_STATUS => self.on_pin_status()?,
+            mtp_ctl::WM_MTP_DEVICES => self.on_mtp_devices()?,
+            mtp_ctl::WM_MTP_PROGRESS => self.on_mtp_progress()?,
+            mtp_ctl::WM_MTP_OPEN_READY => self.on_mtp_open_ready()?,
             session_ctl::WM_SESSION_PRUNE => self.on_session_prune()?,
             system_ctl::WM_UPDATE => self.on_update()?,
             recycle_ctl::WM_RECYCLE_LOADED => self.on_recycle_loaded()?,
@@ -290,6 +333,7 @@ impl HostApp for App {
                     let _ = self.render();
                 }
                 self.cancel_rubber()?;
+                self.drag.mtp_drag = None;
                 return Ok(false);
             }
             WM_LBUTTONUP => {
@@ -312,7 +356,7 @@ impl HostApp for App {
                 {
                     return Ok(true);
                 }
-                self.release_row()?;
+                self.release_row_at(x, y)?;
                 if self.hot.pressed {
                     self.hot.pressed = false;
                     self.dirty_toolbar = true;

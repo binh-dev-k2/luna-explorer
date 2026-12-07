@@ -102,6 +102,8 @@ impl App {
             nav_hold: None,
             typed: String::new(),
             typed_at: Instant::now(),
+            last_ctrl_tap: None,
+            ctrl_alone: false,
             dirty_list: true,
             dirty_chrome: true,
             dirty_toolbar: false,
@@ -129,6 +131,7 @@ impl App {
             titlebar: titlebar::TitlebarState::default(),
             preview_open: false,
             preview_hot: false,
+            preview_close_hot: false,
             split_hot: false,
             preview: luna_core::preview::Preview::None,
             preview_for: None,
@@ -154,6 +157,7 @@ impl App {
             home_sections: Vec::new(),
             home_hover: None,
             recycle: recycle_ctl::RecycleState::new(),
+            mtp: mtp_ctl::MtpState::new(),
             view2: view2::View2State::new(),
             motion: motion_ctl::MotionState::default(),
             uia: uia::UiaTracker::default(),
@@ -225,6 +229,8 @@ impl App {
                 {
                     let _s = crate::bench_span("post_load_recent");
                     self.load_recent();
+                    self.check_pin_availability();
+                    self.mtp_refresh_devices();
                 }
                 if self.open_launcher_arg {
                     let _ = self.open_launcher();
@@ -313,7 +319,8 @@ impl App {
         let d = crate::display::opts();
         let special_target = target == HOME
             || target == crate::recycle::RECYCLE_BIN
-            || target.starts_with(luna_core::tags::TAG_PREFIX);
+            || target.starts_with(luna_core::tags::TAG_PREFIX)
+            || luna_core::shell_ns::is_shell_ns(&target);
         if !special_target {
             let pref = self.folder_prefs.get(&target);
             if d.per_folder_sort {

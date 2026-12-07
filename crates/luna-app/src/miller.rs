@@ -20,9 +20,25 @@ pub struct ColView<'a> {
     pub active: bool,
     pub hover: Option<usize>,
     pub loading: bool,
+    pub is_network: bool,
 }
 
-pub fn preview_width(col_count: usize, col_w: f32, list_w: f32, s: f32) -> f32 {
+pub fn col_width(col_count: usize, list_w: f32, s: f32, show_preview: bool) -> f32 {
+    let base = (COL_W_DIP * s).round();
+    if show_preview || col_count == 0 {
+        return base;
+    }
+    if (col_count as f32 * base) < list_w {
+        (list_w / col_count as f32).floor().max(base)
+    } else {
+        base
+    }
+}
+
+pub fn preview_width(col_count: usize, col_w: f32, list_w: f32, s: f32, show_preview: bool) -> f32 {
+    if !show_preview {
+        return 0.0;
+    }
     let min_pw = (PREVIEW_MIN_DIP * s).round();
     (list_w - col_count as f32 * col_w).max(min_pw)
 }
@@ -75,23 +91,53 @@ pub fn hit_at(
     Some((col, (row < n).then_some(row)))
 }
 
+/// Horizontal `(x0, x1)` bounds of Miller column `ci`.
+pub fn col_bounds(
+    ci: usize,
+    col_count: usize,
+    width: f32,
+    s: f32,
+    h_scroll: f32,
+    show_preview: bool,
+) -> (f32, f32) {
+    let col_w = col_width(col_count, width, s, show_preview);
+    let base_total = col_count as f32 * (COL_W_DIP * s).round();
+    let x0 = ci as f32 * col_w - h_scroll;
+    let x1 = if !show_preview && ci + 1 == col_count && base_total < width {
+        width
+    } else {
+        x0 + col_w
+    };
+    (x0, x1)
+}
+
 pub fn paint(
     p: &mut Painter,
     icons: &IconCache,
     cols: &[ColView],
     h_scroll: f32,
-    preview: &PaneInfo,
-    width: f32,
-    height: f32,
+    preview: Option<&PaneInfo>,
+    only_col: Option<usize>,
+    (width, height): (f32, f32),
 ) {
     let (s, pal, fonts) = (p.scale, palette(), p.fonts);
-    let col_w = (COL_W_DIP * s).round();
+    let col_w = col_width(cols.len(), width, s, preview.is_some());
     let row_h = row_height_px(crate::display::opts().density, s);
-    let pw = preview_width(cols.len(), col_w, width, s);
-    p.fill(px_rect(0.0, 0.0, width, height), pal.base);
+    let pw = preview_width(cols.len(), col_w, width, s, preview.is_some());
+    let base_total = cols.len() as f32 * (COL_W_DIP * s).round();
+    if only_col.is_none() {
+        p.fill(px_rect(0.0, 0.0, width, height), pal.base);
+    }
     for (ci, col) in cols.iter().enumerate() {
+        if only_col.is_some_and(|target| target != ci) {
+            continue;
+        }
         let x0 = ci as f32 * col_w - h_scroll;
-        let x1 = x0 + col_w;
+        let x1 = if preview.is_none() && ci + 1 == cols.len() && base_total < width {
+            width
+        } else {
+            x0 + col_w
+        };
         if x1 <= 0.0 || x0 >= width {
             continue;
         }
@@ -136,14 +182,19 @@ pub fn paint(
                 let icon = 16.0 * s;
                 let iy = top + (row_h - icon) / 2.0;
                 let dest = px_rect(x0 + 10.0 * s, iy, x0 + 10.0 * s + icon, iy + icon);
-                match icons.get(p.dc, e) {
-                    Some(bmp) => draw(p, &bmp, dest),
-                    None => crate::paint::paint_glyph(
-                        p,
-                        dest,
-                        crate::paint::entry_glyph(e),
-                        crate::paint::icon_color(e),
-                    ),
+                if col.is_network {
+                    let glyph = if e.is_dir { "\u{E8CE}" } else { "\u{E968}" };
+                    crate::paint::paint_glyph(p, dest, glyph, pal.accent);
+                } else {
+                    match icons.get(p.dc, e) {
+                        Some(bmp) => draw(p, &bmp, dest),
+                        None => crate::paint::paint_glyph(
+                            p,
+                            dest,
+                            crate::paint::entry_glyph(e),
+                            crate::paint::icon_color(e),
+                        ),
+                    }
                 }
                 let text_right = if e.is_dir {
                     x1 - 24.0 * s
@@ -171,15 +222,22 @@ pub fn paint(
             }
         }
         p.pop_clip();
-        p.fill(px_rect(x1 - 1.0, 0.0, x1, height), pal.divider);
+        if preview.is_some() || ci + 1 < cols.len() || x1 < width - 1.0 {
+            p.fill(px_rect(x1 - 1.0, 0.0, x1, height), pal.divider);
+        }
     }
-    let px = cols.len() as f32 * col_w - h_scroll;
-    if px < width {
-        let orig = push_offset_x(p.dc, px);
-        p.push_clip(px_rect(0.0, 0.0, (width - px).max(0.0), height));
-        crate::preview_pane::paint(p, icons, preview, pw, height);
-        p.pop_clip();
-        restore_transform(p.dc, orig);
+    if only_col.is_none() {
+        if let Some(info) = preview {
+            let px = cols.len() as f32 * col_w - h_scroll;
+            if px < width {
+                let pane_w = pw.min((width - px).max(0.0));
+                let orig = push_offset_x(p.dc, px);
+                p.push_clip(px_rect(0.0, 0.0, pane_w, height));
+                crate::preview_pane::paint(p, icons, info, pane_w, height);
+                p.pop_clip();
+                restore_transform(p.dc, orig);
+            }
+        }
     }
 }
 
@@ -213,5 +271,10 @@ mod tests {
         let s = ensure_col_visible(2, 3, 220.0, 260.0, 700.0, 0.0);
         assert!(s >= 220.0);
         assert_eq!(ensure_col_visible(0, 3, 220.0, 260.0, 700.0, s), 0.0);
+        assert_eq!(super::preview_width(3, 220.0, 900.0, 1.0, false), 0.0);
+        assert_eq!(ensure_col_visible(2, 3, 220.0, 0.0, 700.0, s), 0.0);
+        assert_eq!(super::col_width(3, 980.0, 1.0, true), 220.0);
+        assert_eq!(super::col_width(3, 980.0, 1.0, false), 326.0);
+        assert_eq!(super::col_width(5, 980.0, 1.0, false), 220.0);
     }
 }

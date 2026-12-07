@@ -58,10 +58,10 @@ impl App {
                 .home_cards
                 .iter()
                 .map(|c| match c.kind {
-                    home::CardKind::Place(_) | home::CardKind::Drive(_) => {
-                        self.icons.prefetch_path(&c.path)
-                    }
-                    home::CardKind::Recent { is_dir } => {
+                    home::CardKind::Place(_)
+                    | home::CardKind::Drive(_)
+                    | home::CardKind::Mtp(_) => self.icons.prefetch_path(&c.path),
+                    home::CardKind::Recent { is_dir } | home::CardKind::Favorite { is_dir } => {
                         let e = luna_core::FileEntry {
                             name: c.label.clone(),
                             is_dir,

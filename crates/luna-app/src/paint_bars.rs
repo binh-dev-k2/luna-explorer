@@ -197,15 +197,17 @@ pub(super) fn search_box(p: &mut Painter, width: f32, top: f32, bottom: f32, sb:
     let pal = palette();
     let fonts = p.fonts;
     let (x0, x1) = crate::layout::search_box_x(width, s);
+    let (sc0, sc1) = crate::layout::search_scope_x(width, s);
     let r = px_rect(x0, top, x1, bottom);
     let bg = if sb.active { pal.card_hover } else { pal.card };
-    p.draw_card(r, 6.0 * s, bg, pal.stroke);
+    let border = if sb.has_error { pal.danger } else { pal.stroke };
+    p.draw_card(r, 6.0 * s, bg, border);
     if sb.active {
         // Accent underline marks keyboard focus (Fluent text box style).
         p.fill_round(
             px_rect(x0 + 2.0 * s, bottom - 2.0 * s, x1 - 2.0 * s, bottom),
             1.0 * s,
-            pal.accent,
+            if sb.has_error { pal.danger } else { pal.accent },
         );
     }
     p.text(
@@ -219,28 +221,65 @@ pub(super) fn search_box(p: &mut Painter, width: f32, top: f32, bottom: f32, sb:
         },
     );
     let tx = x0 + 36.0 * s;
+    let text_right = sc0 - 6.0 * s;
     if sb.query.is_empty() {
         p.text(
-            "Search this folder",
+            sb.scope.label(),
             &fonts.body,
-            px_rect(tx, top, x1 - 8.0 * s, bottom),
+            px_rect(tx, top, text_right, bottom),
             pal.text_muted,
         );
+        if sb.active {
+            p.fill(
+                px_rect(tx, top + 8.0 * s, tx + 1.0 * s, bottom - 8.0 * s),
+                pal.text,
+            );
+        }
     } else {
+        p.push_clip(px_rect(tx - 1.0 * s, top, text_right + 1.0 * s, bottom));
+        let draw_x = tx - sb.view.shift;
+        if sb.active {
+            if let Some((a, b)) = sb.view.sel {
+                let band = Color {
+                    a: 0.45,
+                    ..pal.accent
+                };
+                p.fill(
+                    px_rect(draw_x + a, top + 6.0 * s, draw_x + b, bottom - 6.0 * s),
+                    band,
+                );
+            }
+        }
         p.text_raw(
             sb.query,
             &fonts.body,
-            px_rect(tx, top, x1 - 8.0 * s, bottom),
+            px_rect(draw_x, top, draw_x + 100_000.0, bottom),
             pal.text,
         );
+        if sb.active {
+            let cx = draw_x + sb.view.caret_x;
+            p.fill(
+                px_rect(cx, top + 8.0 * s, cx + 1.0 * s, bottom - 8.0 * s),
+                pal.text,
+            );
+        }
+        p.pop_clip();
     }
-    if sb.active {
-        let cx = (tx + sb.caret).min(x1 - 8.0 * s);
-        p.fill(
-            px_rect(cx, top + 8.0 * s, cx + 1.0 * s, bottom - 8.0 * s),
-            pal.text,
-        );
-    }
+    p.fill(
+        px_rect(sc0, top + 6.0 * s, sc0 + 1.0, bottom - 6.0 * s),
+        pal.divider,
+    );
+    let sc_glyph = match sb.scope {
+        luna_core::search_query::SearchScope::CurrentFolder => "\u{E70D}",
+        luna_core::search_query::SearchScope::Subfolders => "\u{E8F4}",
+        luna_core::search_query::SearchScope::Everywhere => "\u{E774}",
+    };
+    p.text(
+        sc_glyph,
+        &fonts.icons,
+        px_rect(sc0 + 2.0 * s, top, sc1 - 2.0 * s, bottom),
+        pal.text_muted,
+    );
 }
 
 /// Placeholder icon color by kind until shell icons arrive (M1b).
@@ -275,30 +314,6 @@ pub fn entry_glyph(e: &FileEntry) -> &'static str {
             "\u{E943}"
         }
         _ => "\u{E8A5}",
-    }
-}
-
-/// Segoe Fluent glyph for a standard shell place.
-pub fn place_glyph(kind: luna_core::places::PlaceKind) -> &'static str {
-    use luna_core::places::PlaceKind;
-    match kind {
-        PlaceKind::Desktop => "\u{E7F4}",
-        PlaceKind::Downloads => "\u{E896}",
-        PlaceKind::Documents => "\u{E8A5}",
-        PlaceKind::Pictures => "\u{E91B}",
-        PlaceKind::Music => "\u{EC4F}",
-        PlaceKind::Videos => "\u{E714}",
-    }
-}
-
-/// Segoe Fluent glyph for a drive kind.
-pub fn drive_glyph(kind: luna_core::places::DriveKind) -> &'static str {
-    use luna_core::places::DriveKind;
-    match kind {
-        DriveKind::Removable => "\u{E88E}",
-        DriveKind::Network => "\u{E8CE}",
-        DriveKind::Optical => "\u{E958}",
-        DriveKind::Fixed | DriveKind::Other => "\u{EDA2}",
     }
 }
 

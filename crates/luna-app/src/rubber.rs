@@ -170,9 +170,10 @@ impl App {
             r.last_x = x;
             r.last_y = y;
             let rect = (r.x0.min(cx), r.y0.min(cy), r.x0.max(cx), r.y0.max(cy));
+            let searching = self.model.searching.is_some();
             let vrows = self
                 .view2
-                .active_groups(view, special)
+                .active_groups(view, special, searching)
                 .map(|g| g.rows.as_slice());
             let hits = items_in(view, grid, row_h, n, vrows, rect);
             let wanted = combine_selection(&r.base, &hits, r.ctrl);

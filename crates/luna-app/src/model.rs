@@ -1,13 +1,17 @@
 //! Current folder state. Listing and sorting run on a worker thread; results are tagged with a
 //! generation so stale batches from a folder the user already left are dropped.
 
+#[path = "model_search.rs"]
+mod search_ext;
 #[path = "model_worker.rs"]
 mod worker;
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
+use luna_core::search_query::{SearchQuery, SearchScope};
 use luna_core::sort::{sort_entries, SortKey};
 use luna_core::{CancelToken, CoreError, FileEntry};
 
@@ -32,6 +36,12 @@ pub(super) enum Payload {
         sort: SortKey,
         descending: bool,
     },
+    Namespace {
+        entries: Vec<FileEntry>,
+        targets: HashMap<String, String>,
+        sort: SortKey,
+        descending: bool,
+    },
     SearchBatch(Vec<FileEntry>, bool),
     Error(CoreError),
 }
@@ -47,8 +57,12 @@ pub struct DirModel {
     pub entries: Vec<FileEntry>,
     /// Full sorted listing kept only while `filter` is non-empty (avoids cloning 100k entries).
     all: Option<Vec<FileEntry>>,
+    /// Virtual display-name -> shell target path for namespace views (`Network`, `\\wsl$`).
+    pub targets: HashMap<String, String>,
     /// Case-insensitive name filter from the search box (empty = no filter).
     filter: String,
+    pub filter_error: Option<String>,
+    pub search_scope: SearchScope,
     pub state: LoadState,
     pub sort: SortKey,
     pub descending: bool,
@@ -70,7 +84,10 @@ impl DirModel {
             path: String::new(),
             entries: Vec::new(),
             all: None,
+            targets: HashMap::new(),
             filter: String::new(),
+            filter_error: None,
+            search_scope: SearchScope::CurrentFolder,
             state: LoadState::Ready,
             sort: SortKey::Name,
             descending: false,
@@ -92,39 +109,13 @@ impl DirModel {
         self.path = path.clone();
         self.entries.clear();
         self.all = None;
+        self.targets.clear();
         self.filter.clear();
+        self.filter_error = None;
         self.searching = None;
         self.refreshing = false;
         self.state = LoadState::Loading;
         self.spawn_listing(path, notify);
-    }
-
-    /// Replaces the listing with a recursive search below the current folder.
-    pub fn search<N>(&mut self, query: &str, notify: N)
-    where
-        N: Fn() + Send + 'static,
-    {
-        self.entries.clear();
-        self.all = None;
-        self.refreshing = false;
-        self.filter.clear();
-        self.searching = Some(query.to_owned());
-        self.state = LoadState::Loading;
-        if let Some(old) = self.cancel.take() {
-            old.cancel();
-        }
-        self.generation += 1;
-        let token = CancelToken::default();
-        self.cancel = Some(token.clone());
-        worker::spawn_search(
-            self.path.clone(),
-            query.to_owned(),
-            crate::display::opts().hidden,
-            self.generation,
-            token,
-            self.tx.clone(),
-            notify,
-        );
     }
 
     /// Re-lists the current folder in the background, keeping entries, filter and sort on
@@ -180,6 +171,7 @@ impl DirModel {
         self.searching = None;
         self.entries.clear();
         self.all = None;
+        self.targets.clear();
         self.filter.clear();
         self.state = state;
     }
@@ -221,6 +213,18 @@ impl DirModel {
                     self.refreshing = false;
                     self.state = LoadState::Ready;
                     self.cancel = None;
+                    self.apply_sorted_listing(entries, sort, descending);
+                }
+                Payload::Namespace {
+                    entries,
+                    targets,
+                    sort,
+                    descending,
+                } => {
+                    self.refreshing = false;
+                    self.state = LoadState::Ready;
+                    self.cancel = None;
+                    self.targets = targets;
                     self.apply_sorted_listing(entries, sort, descending);
                 }
                 Payload::SearchBatch(batch, done) => self.apply_search_batch(batch, done),
@@ -283,6 +287,7 @@ impl DirModel {
     pub fn set_filter(&mut self, query: &str) {
         self.filter = query.to_owned();
         if self.filter.is_empty() {
+            self.filter_error = None;
             if let Some(full) = self.all.take() {
                 self.entries = full;
             }
@@ -304,15 +309,23 @@ impl DirModel {
     }
 
     fn refilter(&mut self) {
-        let needle = self.filter.to_lowercase();
         let Some(all) = self.all.as_ref() else {
             return;
         };
-        self.entries = all
-            .iter()
-            .filter(|e| matches(e, &needle))
-            .cloned()
-            .collect();
+        match SearchQuery::parse(&self.filter) {
+            Ok(parsed) => {
+                self.filter_error = None;
+                self.entries = all
+                    .iter()
+                    .filter(|e| parsed.matches_name(&e.name))
+                    .cloned()
+                    .collect();
+            }
+            Err(err) => {
+                self.filter_error = Some(err);
+                self.entries.clear();
+            }
+        }
     }
 
     /// Clicking the same column flips direction; another column sorts ascending.
@@ -336,7 +349,7 @@ impl DirModel {
     }
 }
 
-/// Name contains `needle` (already lowercase); an empty needle matches everything.
+#[allow(dead_code)]
 fn matches(e: &FileEntry, needle: &str) -> bool {
     needle.is_empty() || e.name.to_lowercase().contains(needle)
 }

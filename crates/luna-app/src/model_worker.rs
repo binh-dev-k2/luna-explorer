@@ -51,6 +51,39 @@ where
                 notify();
             }
         };
+        if luna_core::shell_ns::is_shell_ns(&path) {
+            match luna_core::shell_ns::list_namespace(&path, &token) {
+                Ok((mut entries, targets)) => {
+                    entries.retain(|e| show_hidden || !e.is_hidden());
+                    sort_entries(&mut entries, sort, descending);
+                    push(Payload::Namespace {
+                        entries,
+                        targets,
+                        sort,
+                        descending,
+                    });
+                }
+                Err(e) if !token.is_cancelled() => push(Payload::Error(e)),
+                Err(_) => {}
+            }
+            return;
+        }
+        if let Some((dev_id, segs)) = luna_core::wpd_path::parse_mtp_path(&path) {
+            match luna_core::wpd::list_folder(&dev_id, &segs, &token) {
+                Ok(mut entries) => {
+                    entries.retain(|e| show_hidden || !e.is_hidden());
+                    sort_entries(&mut entries, sort, descending);
+                    push(Payload::Complete {
+                        entries,
+                        sort,
+                        descending,
+                    });
+                }
+                Err(e) if !token.is_cancelled() => push(Payload::Error(e)),
+                Err(_) => {}
+            }
+            return;
+        }
         if let Some((zip_path, inner)) = split_zip_path(&path) {
             match list_dir(&zip_path, &inner) {
                 Ok(mut entries) => {
@@ -124,5 +157,34 @@ pub(super) fn spawn_search<N>(
                 send(Payload::Error(e));
             }
         }
+    });
+}
+
+pub(super) fn spawn_index_search<N>(
+    index: luna_core::ntfs_store::SearchIndex,
+    query: luna_core::search_query::SearchQuery,
+    hidden: bool,
+    generation: u64,
+    token: CancelToken,
+    tx: Sender<Event>,
+    notify: N,
+) where
+    N: Fn() + Send + 'static,
+{
+    std::thread::spawn(move || {
+        luna_core::search_query::search_index_entries(
+            &index,
+            &query,
+            hidden,
+            SEARCH_MAX,
+            &token,
+            |batch, done| {
+                let _ = tx.send(Event {
+                    generation,
+                    payload: Payload::SearchBatch(batch, done),
+                });
+                notify();
+            },
+        );
     });
 }

@@ -7,14 +7,21 @@ const VK_BACKTICK: u16 = 0xC0;
 
 impl App {
     pub(super) fn on_key(&mut self, vk: VIRTUAL_KEY, alt: bool) -> Result<bool> {
-        // SAFETY: Reads the current keyboard state of this thread.
-        let (ctrl, shift) = unsafe {
+        // SAFETY: Reads the current modifier state of this thread (Ctrl+Alt may arrive on WM_KEYDOWN).
+        let (ctrl, shift, alt_held) = unsafe {
             (
                 GetKeyState(i32::from(VK_CONTROL.0)) < 0,
                 GetKeyState(i32::from(VK_SHIFT.0)) < 0,
+                GetKeyState(i32::from(
+                    windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU.0,
+                )) < 0,
             )
         };
+        let alt = alt || alt_held;
         if let Some(r) = self.confirm_key(vk) {
+            return r;
+        }
+        if let Some(r) = self.conflict_key(vk) {
             return r;
         }
         if let Some(r) = self.menu_key(vk) {
@@ -39,24 +46,22 @@ impl App {
             self.dismiss_tag_popup()?;
             return self.render().map(|()| true);
         }
-        if alt {
-            let button = match vk {
-                VK_RETURN => {
-                    return self.show_properties().map(|()| true);
+        if let Some(action) =
+            classify_alt_key(vk, ctrl, alt, self.overlay_open(), self.search_active)
+        {
+            return match action {
+                AltKeyAction::GroupWithSelection => self.act(App::create_folder_with_selection),
+                AltKeyAction::Properties => self.show_properties().map(|()| true),
+                AltKeyAction::Preview => self
+                    .toggle_preview()
+                    .and_then(|()| self.render())
+                    .map(|()| true),
+                AltKeyAction::Nav(button) => {
+                    self.press(button);
+                    self.render().map(|()| true)
                 }
-                VK_LEFT => Button::Back,
-                VK_RIGHT => Button::Forward,
-                VK_UP => Button::Up,
-                _ if vk.0 == u16::from(b'P') => {
-                    return self
-                        .toggle_preview()
-                        .and_then(|()| self.render())
-                        .map(|()| true)
-                }
-                _ => return Ok(false),
+                AltKeyAction::PassToSystem => Ok(false),
             };
-            self.press(button);
-            return self.render().map(|()| true);
         }
         if vk == VK_F1 || (self.shortcuts_open && vk == VK_ESCAPE) {
             self.toggle_shortcuts();
@@ -68,6 +73,9 @@ impl App {
         if self.search_active {
             // While typing, file shortcuts (Delete, Ctrl+C, …) must not act on the selection.
             return self.search_key(vk, ctrl).unwrap_or(Ok(false));
+        }
+        if vk == VK_ESCAPE && self.mtp_cancel_transfer() {
+            return self.render().map(|()| true);
         }
         if vk == VK_ESCAPE && self.model.searching.is_some() {
             // Esc in the result list also leaves the recursive search.
@@ -97,6 +105,9 @@ impl App {
         }
         if let Some(r) = self.tab_key(vk, ctrl) {
             return r;
+        }
+        if ctrl && shift && vk.0 == u16::from(b'F') {
+            return self.start_subfolder_search().map(|()| true);
         }
         if ctrl && (vk.0 == u16::from(b'F') || vk.0 == u16::from(b'E')) {
             self.focus_search(true);
@@ -181,7 +192,7 @@ impl App {
     }
 
     pub(super) fn on_char(&mut self, ch: char) -> Result<bool> {
-        if self.confirm_open() {
+        if self.confirm_open() || self.conflict_open() {
             return Ok(true);
         }
         if let Some(r) = self.launcher_char(ch) {
@@ -220,5 +231,62 @@ impl App {
                 .map(|()| true),
             None => Ok(true),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AltKeyAction {
+    GroupWithSelection,
+    Properties,
+    Preview,
+    Nav(Button),
+    PassToSystem,
+}
+
+fn classify_alt_key(
+    vk: VIRTUAL_KEY,
+    ctrl: bool,
+    alt: bool,
+    overlay: bool,
+    search_active: bool,
+) -> Option<AltKeyAction> {
+    if !alt {
+        return None;
+    }
+    if ctrl && vk.0 == u16::from(b'N') && !overlay && !search_active {
+        return Some(AltKeyAction::GroupWithSelection);
+    }
+    Some(match vk {
+        VK_RETURN => AltKeyAction::Properties,
+        VK_LEFT => AltKeyAction::Nav(Button::Back),
+        VK_RIGHT => AltKeyAction::Nav(Button::Forward),
+        VK_UP => AltKeyAction::Nav(Button::Up),
+        _ if vk.0 == u16::from(b'P') => AltKeyAction::Preview,
+        _ => AltKeyAction::PassToSystem,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{classify_alt_key, AltKeyAction};
+    use crate::layout::Button;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_F4, VK_LEFT};
+
+    #[test]
+    fn ctrl_alt_n_and_alt_system_keys_route_cleanly() {
+        let vk_n = VIRTUAL_KEY(u16::from(b'N'));
+        assert_eq!(
+            classify_alt_key(vk_n, true, true, false, false),
+            Some(AltKeyAction::GroupWithSelection)
+        );
+        assert_eq!(
+            classify_alt_key(VK_LEFT, false, true, false, false),
+            Some(AltKeyAction::Nav(Button::Back))
+        );
+        assert_eq!(
+            classify_alt_key(VK_F4, false, true, false, false),
+            Some(AltKeyAction::PassToSystem)
+        );
+        assert_eq!(classify_alt_key(vk_n, true, false, false, false), None);
     }
 }

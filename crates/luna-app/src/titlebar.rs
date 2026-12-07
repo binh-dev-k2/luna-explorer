@@ -146,6 +146,7 @@ fn track_nc_leave(hwnd: HWND) -> bool {
 impl App {
     pub(super) fn modal_overlay_open(&self) -> bool {
         self.confirm_open()
+            || self.conflict_open()
             || self.settings_open
             || self.shortcuts_open
             || self.menu.is_some()

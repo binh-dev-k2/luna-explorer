@@ -2,100 +2,16 @@
 //! (Ctrl+L, Alt+D, F4 or a click on its empty part). Both share [`TextField`].
 
 use super::*;
-use crate::textfield::{stem_len, FieldKey, FieldView, Key, TextField};
+use crate::textfield::{stem_len, FieldKey, TextField};
 use luna_core::{clipboard, ops};
 use luna_ui::measure;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F2, VK_F4};
 
-pub(super) enum Target {
-    /// `ext` is the hidden extension appended on commit (empty when extensions show).
-    Rename {
-        name: String,
-        index: usize,
-        ext: String,
-    },
-    Address,
-}
-
-/// Tab completion of the last path segment, cycling through matching subfolders.
-struct Completion {
-    dir: String,
-    matches: Vec<String>,
-    /// Match shown last (`None` before the first Tab).
-    current: Option<usize>,
-}
-
-#[derive(Default)]
-pub(super) struct EditState {
-    active: Option<(Target, TextField)>,
-    /// Geometry of the active field for painting.
-    view: FieldView,
-    complete: Option<Completion>,
-    /// New name to select once a rename finished and the folder reloaded.
-    pub after_rename: Option<String>,
-    /// Start renaming this entry once the listing has it (New folder).
-    pub rename_when_listed: Option<String>,
-    /// Mouse is selecting text inside the field.
-    pub dragging: bool,
-    /// Address-bar suggestions and the highlighted one.
-    pub suggest: Vec<String>,
-    pub pick: Option<usize>,
-}
-
-impl EditState {
-    /// The row being renamed, for row painting.
-    pub fn rename_view(&self) -> Option<(usize, &FieldView)> {
-        match &self.active {
-            Some((Target::Rename { index, .. }, _)) => Some((*index, &self.view)),
-            _ => None,
-        }
-    }
-
-    pub fn address_view(&self) -> Option<&FieldView> {
-        matches!(self.active, Some((Target::Address, _))).then_some(&self.view)
-    }
-
-    pub fn address_text(&self) -> Option<&str> {
-        match &self.active {
-            Some((Target::Address, field)) => Some(field.text()),
-            _ => None,
-        }
-    }
-
-    /// Drops any edit without repainting (navigation repaints everything anyway).
-    pub fn reset(&mut self) {
-        self.dragging = false;
-        self.suggest.clear();
-        self.pick = None;
-        self.active = None;
-        self.complete = None;
-    }
-
-    pub fn is_active(&self) -> bool {
-        self.active.is_some()
-    }
-}
-
-pub(super) fn key_of(vk: VIRTUAL_KEY, ctrl: bool) -> Option<Key> {
-    let letter = |c: u8| ctrl && vk.0 == u16::from(c);
-    Some(match vk {
-        VK_LEFT => Key::Left,
-        VK_RIGHT => Key::Right,
-        VK_HOME => Key::Home,
-        VK_END => Key::End,
-        VK_BACK => Key::Back,
-        VK_DELETE => Key::Delete,
-        VK_RETURN => Key::Enter,
-        VK_ESCAPE => Key::Escape,
-        VK_TAB => Key::Tab,
-        _ if letter(b'A') => Key::SelectAll,
-        _ if letter(b'C') => Key::Copy,
-        _ if letter(b'X') => Key::Cut,
-        _ if letter(b'V') => Key::Paste,
-        _ => return None,
-    })
-}
+#[path = "edit_state.rs"]
+mod state;
+pub(super) use state::{key_of, EditState};
+use state::{Completion, Target};
 
 impl App {
     /// Keys while editing, plus the keys that start editing. `None` = not an edit key.
@@ -109,7 +25,7 @@ impl App {
         if !self.edit.is_active() {
             let address = (ctrl && vk.0 == u16::from(b'L'))
                 || (alt && vk.0 == u16::from(b'D'))
-                || vk == VK_F4;
+                || (!alt && !ctrl && vk == VK_F4);
             return match () {
                 () if vk == VK_F2 && !ctrl && !alt => Some(self.start_rename().map(|()| true)),
                 () if address => Some(self.start_address().map(|()| true)),
@@ -330,6 +246,10 @@ impl App {
     /// Renames on an STA worker (the copy engine may show conflict dialogs); the result comes
     /// back like any other file operation.
     fn rename_in_background(&mut self, full: String, new: String) {
+        if luna_core::wpd_path::is_mtp_path(&full) {
+            self.mtp_rename_bg(full, new);
+            return;
+        }
         self.edit.after_rename = Some(new.clone());
         let tx = self.ops_tx.clone();
         let hwnd = self.hwnd.0 as usize;
@@ -345,11 +265,19 @@ impl App {
                     },
                     error: e.to_string(),
                 },
-                result => OpResult::Normal {
-                    label: None,
-                    result,
-                    select: None,
-                },
+                result => {
+                    let stamps = result
+                        .as_ref()
+                        .map(|(_, c)| ops::capture_stamps(c))
+                        .unwrap_or_default();
+                    OpResult::Normal {
+                        label: None,
+                        result,
+                        stamps,
+                        select: None,
+                        start_rename: None,
+                    }
+                }
             };
             // A closed receiver only means the window is gone.
             let _ = tx.send(msg);

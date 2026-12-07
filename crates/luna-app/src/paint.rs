@@ -45,8 +45,9 @@ pub struct ToolbarState<'a> {
 pub struct SearchBox<'a> {
     pub query: &'a str,
     pub active: bool,
-    /// Caret x offset from the start of the query text (pixels).
-    pub caret: f32,
+    pub view: &'a crate::textfield::FieldView,
+    pub scope: luna_core::search_query::SearchScope,
+    pub has_error: bool,
 }
 
 pub fn toolbar(p: &mut Painter, width: f32, height: f32, st: &ToolbarState) {
@@ -154,10 +155,34 @@ pub fn toolbar(p: &mut Painter, width: f32, height: f32, st: &ToolbarState) {
 #[path = "paint_bars.rs"]
 mod bars;
 pub use crate::paint_rows::{row_band, rows, RowStyle};
-pub use bars::{drive_glyph, entry_glyph, icon_color, paint_glyph, place_glyph};
+pub use bars::{entry_glyph, icon_color, paint_glyph};
 pub use bars::{field, FIELD_PAD_DIP};
 use bars::{search_box, sort_chips};
 pub use bars::{status, StatusBar};
+
+/// Segoe Fluent glyph for a standard shell place.
+pub fn place_glyph(kind: luna_core::places::PlaceKind) -> &'static str {
+    use luna_core::places::PlaceKind;
+    match kind {
+        PlaceKind::Desktop => "\u{E7F4}",
+        PlaceKind::Downloads => "\u{E896}",
+        PlaceKind::Documents => "\u{E8A5}",
+        PlaceKind::Pictures => "\u{E91B}",
+        PlaceKind::Music => "\u{EC4F}",
+        PlaceKind::Videos => "\u{E714}",
+    }
+}
+
+/// Segoe Fluent glyph for a drive kind.
+pub fn drive_glyph(kind: luna_core::places::DriveKind) -> &'static str {
+    use luna_core::places::DriveKind;
+    match kind {
+        DriveKind::Removable => "\u{E88E}",
+        DriveKind::Network => "\u{E8CE}",
+        DriveKind::Optical => "\u{E958}",
+        DriveKind::Fixed | DriveKind::Other => "\u{EDA2}",
+    }
+}
 
 pub struct Summary {
     /// Grid view: show "Sort by" chips instead of columns.
@@ -227,6 +252,16 @@ pub fn header(
             palette().text_muted
         };
         p.text(&label, &fonts.header, px_rect(x0, top, x1, height), color);
+    }
+}
+
+/// Segoe Fluent icon glyph for an MTP/WPD portable device kind.
+pub fn mtp_glyph(kind: luna_core::wpd_path::MtpKind) -> &'static str {
+    use luna_core::wpd_path::MtpKind;
+    match kind {
+        MtpKind::Phone => "\u{E8EA}",
+        MtpKind::Camera => "\u{E722}",
+        MtpKind::Media => "\u{E8D6}",
     }
 }
 

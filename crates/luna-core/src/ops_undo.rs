@@ -5,12 +5,15 @@ use std::collections::{HashMap, HashSet};
 
 #[path = "ops_undo_plan.rs"]
 mod plan;
+#[path = "ops_undo_stamp.rs"]
+mod stamp;
 
 use crate::ops::{execute_tracked_partial, flags, shell_item, win_err, OpKind, OpOutcome};
 use crate::ops_track::Change;
 use crate::path::to_wide_z;
 use crate::CoreError;
 use plan::{batch_changes, bin_info_file, plan_batches, Batch};
+pub use stamp::{capture_stamps, verify_stamps, ItemStamp};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
@@ -138,7 +141,17 @@ fn run_move_or_recycle(
         Err(e) => return failed_batch(orig_list(), e),
     };
     let (mut error, mut queued) = (None, 0);
-    for (_, src) in items {
+    let mut queued_srcs: Vec<String> = Vec::new();
+    for (orig, src) in items {
+        // When undoing folder creation (`Change::Created`), never delete non-empty folders.
+        if kind == OpKind::Recycle
+            && matches!(orig, Change::Created { .. })
+            && std::path::Path::new(src).is_dir()
+            && std::fs::read_dir(src).is_ok_and(|mut d| d.next().is_some())
+        {
+            continue;
+        }
+        queued_srcs.push(src.to_lowercase());
         let res = shell_item(src).and_then(|item| {
             // SAFETY: Queueing MoveItem/DeleteItem on our live IFileOperation.
             unsafe {
@@ -165,7 +178,10 @@ fn run_move_or_recycle(
         .collect();
     let remaining = items
         .iter()
-        .filter(|(_, src)| !ok_from.contains(&src.to_lowercase()))
+        .filter(|(_, src)| {
+            let low = src.to_lowercase();
+            queued_srcs.contains(&low) && !ok_from.contains(&low)
+        })
         .map(|(orig, _)| orig.clone())
         .collect();
     UndoOutcome {
@@ -314,6 +330,19 @@ fn apply_inverse_counted(
 pub fn apply_inverse(changes: &[Change], owner: Option<HWND>, interactive: bool) -> UndoOutcome {
     let mut ops_created = 0;
     apply_inverse_counted(changes, owner, interactive, &mut ops_created)
+}
+
+/// Verifies `stamps` before executing inverse steps; rejects externally modified/deleted targets.
+pub fn apply_inverse_checked(
+    changes: &[Change],
+    stamps: &[ItemStamp],
+    owner: Option<HWND>,
+    interactive: bool,
+) -> Result<(UndoOutcome, Vec<ItemStamp>), String> {
+    verify_stamps(changes, stamps)?;
+    let out = apply_inverse(changes, owner, interactive);
+    let next_stamps = capture_stamps(&out.done);
+    Ok((out, next_stamps))
 }
 
 #[cfg(test)]

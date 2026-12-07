@@ -14,12 +14,20 @@ impl Scene {
         fonts: &Fonts,
         current: &str,
         enabled: [bool; 4],
-        search: (&str, bool),
+        search: (
+            &str,
+            bool,
+            &crate::textfield::FieldView,
+            luna_core::search_query::SearchScope,
+            bool,
+        ),
         hot: paint::Hot,
         address: Option<&crate::textfield::FieldView>,
         tag_label: Option<&str>,
+        mtp_devices: &[luna_core::wpd_path::MtpDevice],
     ) -> Result<()> {
-        let (crumbs, truncated) = self.layout_crumbs(gpu, fonts, current, tag_label)?;
+        let (crumbs, truncated) =
+            self.layout_crumbs(gpu, fonts, current, tag_label, mtp_devices)?;
         self.crumbs = crumbs.iter().map(|c| (c.x0, c.x1)).collect();
         let (w, h) = (self.width, self.toolbar_row_h());
         let surface = new_surface(gpu, w, h)?;
@@ -31,7 +39,9 @@ impl Scene {
             search: paint::SearchBox {
                 query: search.0,
                 active: search.1,
-                caret: measure(&gpu.dwrite, &fonts.body, search.0)?,
+                view: search.2,
+                scope: search.3,
+                has_error: search.4,
             },
             address,
         };
@@ -51,24 +61,36 @@ impl Scene {
         fonts: &Fonts,
         current: &str,
         tag_label: Option<&str>,
+        mtp_devices: &[luna_core::wpd_path::MtpDevice],
     ) -> Result<(Vec<Crumb>, bool)> {
         let s = self.scale;
-        let segs = if current == crate::home::HOME {
+        let mut segs = if current == crate::home::HOME {
             vec![("Home".to_owned(), current.to_owned())]
         } else if current == crate::recycle::RECYCLE_BIN {
             vec![("Recycle Bin".to_owned(), current.to_owned())]
+        } else if current.eq_ignore_ascii_case(crate::recycle::NETWORK_SHELL) {
+            vec![("Network".to_owned(), current.to_owned())]
+        } else if luna_core::shell_ns::is_wsl_root(current) {
+            vec![("Linux".to_owned(), current.to_owned())]
         } else if current.starts_with(luna_core::tags::TAG_PREFIX) {
             let label = tag_label.map_or_else(
                 || current.to_owned(),
                 |name| format!("{}: {name}", crate::i18n::ts("Tags")),
             );
             vec![(label, current.to_owned())]
+        } else if let Some(mtp_segs) = luna_core::wpd_path::display_crumbs(current, mtp_devices) {
+            mtp_segs
         } else {
             path::segments(current)
         };
+        if let Some((label, _)) = segs.first_mut() {
+            if luna_core::shell_ns::is_wsl_root(label) {
+                "Linux".clone_into(label);
+            }
+        }
         let widths: Vec<f32> = segs
             .iter()
-            .map(|(l, _)| measure(&gpu.dwrite, &fonts.title, l))
+            .map(|(l, _)| measure(&gpu.dwrite, &fonts.title, &crate::i18n::tr_owned(l)))
             .collect::<Result<_>>()?;
         let gap = 22.0 * s;
         let avail = crate::layout::search_box_x(self.width as f32, s).0 - crumbs_x(s) - 34.0 * s;
@@ -334,35 +356,5 @@ impl Scene {
         })?;
         // SAFETY: Attaching a surface from the same device.
         unsafe { self.pane.header.SetContent(&surface) }
-    }
-
-    /// Repaints the entire list viewport directly (used by Miller columns).
-    pub fn paint_custom_list<F>(&mut self, fonts: &Fonts, draw: F) -> Result<()>
-    where
-        F: FnOnce(&mut Painter, f32, f32),
-    {
-        self.pane.valid = 0..0;
-        let w = self.list_w();
-        let h = (self.list_height().round() as u32).max(1);
-        // SAFETY: Resizing and resetting offset on our own list surface/visual.
-        unsafe {
-            self.pane.surface.Resize(w, h)?;
-            self.pane.content.SetOffsetY2(0.0)?;
-        }
-        draw_surface(
-            &self.pane.surface,
-            DrawArea {
-                left: 0,
-                top: 0,
-                right: w as i32,
-                bottom: h as i32,
-            },
-            palette().base,
-            |dc| {
-                let mut p = Painter::new(dc, fonts, self.scale)?;
-                draw(&mut p, w as f32, h as f32);
-                Ok(())
-            },
-        )
     }
 }

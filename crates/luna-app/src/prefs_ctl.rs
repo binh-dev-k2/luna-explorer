@@ -3,8 +3,11 @@
 use super::*;
 use crate::columns::{self, ColCfg};
 use luna_core::settings::{self, Settings};
+use std::collections::HashMap;
 
 use super::extras_ctl::PIN_CMD;
+
+pub(super) const WM_PIN_STATUS: u32 = WM_APP + 25;
 
 #[path = "sidebar_menu.rs"]
 mod sidebar_menu;
@@ -12,6 +15,11 @@ mod sidebar_menu;
 pub(super) struct Prefs {
     path: Option<std::path::PathBuf>,
     pub pins: Vec<String>,
+    pub favorites: Vec<String>,
+    /// Availability cache `(exists, is_dir)` checked off-thread (lowercase path -> state).
+    pub pin_status: HashMap<String, (bool, bool)>,
+    pub pin_status_rx: std::sync::mpsc::Receiver<Vec<(String, bool, bool)>>,
+    pub pin_status_tx: std::sync::mpsc::Sender<Vec<(String, bool, bool)>>,
     /// Paths typed into the address bar, newest first.
     pub typed: Vec<String>,
     /// Past recursive search queries, newest first.
@@ -31,9 +39,14 @@ impl Prefs {
         let mut d = crate::display::Display::load(&s);
         d.wsl_available = luna_core::places::which_wsl();
         super::settings_ctl::apply_loaded(d);
+        let (pin_status_tx, pin_status_rx) = std::sync::mpsc::channel();
         Self {
             path,
             pins: s.all("pin"),
+            favorites: s.all("favorite"),
+            pin_status: HashMap::new(),
+            pin_status_rx,
+            pin_status_tx,
             typed: s.all("typed"),
             search_hist: s.all("search_hist"),
             index_excludes: s.all("index_exclude"),
@@ -53,6 +66,7 @@ impl Prefs {
         let mut s = Settings::load(&path);
         f(&mut s);
         self.pins = s.all("pin");
+        self.favorites = s.all("favorite");
         self.typed = s.all("typed");
         self.search_hist = s.all("search_hist");
         self.index_excludes = s.all("index_exclude");
@@ -176,8 +190,115 @@ impl App {
         if let Err(e) = self.prefs.update(|s| s.set_all("pin", &pins)) {
             self.flash = Some(format!("Couldn't save settings: {}", e.message()));
         }
+        self.check_pin_availability();
         self.rebuild_sidebar();
         self.dirty_chrome = true;
+    }
+
+    pub(super) fn is_favorited(&self, path: &str) -> bool {
+        self.prefs.favorites.iter().any(|f| same(f, path))
+    }
+
+    pub(super) fn toggle_favorite(&mut self, target: &str) {
+        let mut favs = self.prefs.favorites.clone();
+        let removed = match favs.iter().position(|f| same(f, target)) {
+            Some(i) => {
+                favs.remove(i);
+                true
+            }
+            None => {
+                favs.push(target.to_owned());
+                false
+            }
+        };
+        if let Err(e) = self.prefs.update(|s| s.set_all("favorite", &favs)) {
+            self.flash = Some(format!("Couldn't save settings: {}", e.message()));
+        } else {
+            self.flash = Some(
+                crate::i18n::ts(if removed {
+                    "Removed from Favorites"
+                } else {
+                    "Added to Favorites"
+                })
+                .to_owned(),
+            );
+        }
+        self.check_pin_availability();
+        self.rebuild_sidebar();
+        self.dirty_status = true;
+        self.dirty_chrome = true;
+    }
+
+    pub(super) fn remove_from_pins_or_favs(&mut self, target: &str) {
+        let mut changed = false;
+        if let Some(i) = self.prefs.pins.iter().position(|p| same(p, target)) {
+            let mut pins = self.prefs.pins.clone();
+            pins.remove(i);
+            let _ = self.prefs.update(|s| s.set_all("pin", &pins));
+            changed = true;
+        }
+        if let Some(i) = self.prefs.favorites.iter().position(|f| same(f, target)) {
+            let mut favs = self.prefs.favorites.clone();
+            favs.remove(i);
+            let _ = self.prefs.update(|s| s.set_all("favorite", &favs));
+            changed = true;
+        }
+        if changed {
+            self.flash = Some(crate::i18n::ts("Removed from list").to_owned());
+            self.rebuild_sidebar();
+            self.dirty_status = true;
+            self.dirty_chrome = true;
+        }
+    }
+
+    pub(super) fn check_pin_availability(&self) {
+        let mut paths = self.prefs.pins.clone();
+        paths.extend(self.prefs.favorites.iter().cloned());
+        if paths.is_empty() {
+            return;
+        }
+        let tx = self.prefs.pin_status_tx.clone();
+        let hwnd = self.hwnd.0 as usize;
+        std::thread::spawn(move || {
+            let out: Vec<(String, bool, bool)> = paths
+                .into_iter()
+                .map(|p| {
+                    let meta = std::fs::symlink_metadata(&p);
+                    let (exists, is_dir) = match meta {
+                        Ok(m) => (true, m.is_dir()),
+                        Err(_) => (false, std::path::Path::new(&p).extension().is_none()),
+                    };
+                    (p.to_lowercase(), exists, is_dir)
+                })
+                .collect();
+            let _ = tx.send(out);
+            // SAFETY: Wakes UI thread when background pin/favorite existence scan finishes.
+            let _ = unsafe {
+                PostMessageW(
+                    Some(HWND(hwnd as *mut std::ffi::c_void)),
+                    WM_PIN_STATUS,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
+        });
+    }
+
+    pub(super) fn on_pin_status(&mut self) -> Result<()> {
+        let mut latest = None;
+        while let Ok(v) = self.prefs.pin_status_rx.try_recv() {
+            latest = Some(v);
+        }
+        if let Some(rows) = latest {
+            self.prefs.pin_status.clear();
+            for (k, ex, dir) in rows {
+                self.prefs.pin_status.insert(k, (ex, dir));
+            }
+            self.rebuild_sidebar();
+            self.paint_sidebar()?;
+            self.render()?;
+        }
+        Ok(())
     }
 
     /// Sidebar point (window coordinates) where a drop pins folders.
@@ -191,9 +312,15 @@ impl App {
             && sidebar::is_pin_zone(&self.side_items, y - top)
     }
 
-    /// `WM_PINDROP`: pin every dropped folder not pinned yet.
+    /// `WM_PINDROP`: pin every dropped folder not pinned yet (or upload to MTP drop target).
     pub(super) fn on_pin_drop(&mut self) -> Result<()> {
         let dropped: Vec<String> = self.drag.pin_drop.borrow_mut().drain(..).collect();
+        if let Some(dest) = dropped
+            .first()
+            .and_then(|s| s.strip_prefix(luna_core::dnd::MTP_DROP_PREFIX))
+        {
+            return self.mtp_drop_upload(dest.to_owned(), dropped[1..].to_vec());
+        }
         let mut pins = self.prefs.pins.clone();
         let before = pins.len();
         for p in dropped {

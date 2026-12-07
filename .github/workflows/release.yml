@@ -53,6 +53,7 @@ jobs:
           draft: true
           prerelease: false
           files: |
+            dist/LunaSetup.exe
             dist/luna.exe
             dist/luna-*.zip
             dist/latest.json

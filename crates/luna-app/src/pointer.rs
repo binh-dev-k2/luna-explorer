@@ -11,6 +11,11 @@ impl App {
     }
 
     pub(super) fn on_mouse_move(&mut self, x: f32, y: f32) -> Result<()> {
+        if self.drag.mtp_drag.is_some() {
+            let (_, row) = self.drop_destination(x, y)?;
+            self.set_drop_row(row)?;
+            return Ok(());
+        }
         if self.maybe_start_drag(x, y) {
             return Ok(());
         }

@@ -228,6 +228,9 @@ impl<'a> Painter<'a> {
 
     /// Draws a UI label, translated into the current language.
     pub fn text(&mut self, s: &str, format: &IDWriteTextFormat, rect: D2D_RECT_F, color: Color) {
+        if s.is_empty() || rect.right <= rect.left {
+            return;
+        }
         match TRANSLATE.with(std::cell::Cell::get).and_then(|t| t(s)) {
             Some(local) => self.text_raw(&local, format, rect, color),
             None => self.text_raw(s, format, rect, color),

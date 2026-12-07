@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 windows.workspace = true
 windows-core.workspace = true
+regex.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

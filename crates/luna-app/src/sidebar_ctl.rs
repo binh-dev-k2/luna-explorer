@@ -24,10 +24,39 @@ impl App {
     pub(super) fn rebuild_sidebar(&mut self) {
         let tags = self.view2.tags.sidebar_tags();
         let sections_collapsed = crate::display::opts().sidebar_sections_collapsed;
-        let items = sidebar::build_with_tags(
+        let pin_rows: Vec<(String, bool)> = self
+            .prefs
+            .pins
+            .iter()
+            .map(|p| {
+                let missing = self
+                    .prefs
+                    .pin_status
+                    .get(&p.to_lowercase())
+                    .is_some_and(|&(ex, _)| !ex);
+                (p.clone(), missing)
+            })
+            .collect();
+        let fav_rows: Vec<(String, bool, bool)> = self
+            .prefs
+            .favorites
+            .iter()
+            .map(|f| {
+                let (exists, is_dir) = self
+                    .prefs
+                    .pin_status
+                    .get(&f.to_lowercase())
+                    .copied()
+                    .unwrap_or_else(|| (true, std::path::Path::new(f).extension().is_none()));
+                (f.clone(), is_dir, !exists)
+            })
+            .collect();
+        let items = sidebar::build_with_all(
             &self.places,
-            &self.prefs.pins,
+            &pin_rows,
+            &fav_rows,
             &self.drives,
+            &self.mtp.devices,
             &tags,
             self.scene.scale,
             self.scene.sidebar_collapsed,
@@ -45,7 +74,9 @@ impl App {
         };
         let input = home::Input {
             places: &self.places,
+            favorites: &fav_rows,
             drives: &self.drives,
+            devices: &self.mtp.devices,
             recent: recent_slice,
             now: luna_core::format::now_filetime(),
         };

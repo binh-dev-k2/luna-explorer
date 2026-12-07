@@ -24,6 +24,8 @@ use windows::Win32::UI::Shell::{CLSID_DragDropHelper, IDropTargetHelper, SHDoDra
 
 /// What a [`Resolver`] returns for "pin the dragged folders" instead of a folder path.
 pub const PIN_TARGET: &str = "\u{1}pin";
+/// Prefix passed through the drop notification callback for an MTP upload target.
+pub const MTP_DROP_PREFIX: &str = "\u{1}mtp:";
 
 /// File system paths carried by a data object (`CF_HDROP`), empty when it has none.
 fn paths_of(data: &IDataObject) -> Vec<String> {
@@ -121,6 +123,8 @@ struct State {
     current: Option<(String, IDropTarget)>,
     /// Pointer is over the pin zone: a drop pins folders instead of moving files.
     pin: bool,
+    /// Virtual MTP destination when hovering PC files over a portable device folder.
+    mtp_dest: Option<String>,
     /// Optional shell drag-image helper, created lazily on first `DragEnter`.
     helper: Option<IDropTargetHelper>,
     helper_init: bool,
@@ -188,6 +192,26 @@ impl Target {
             unsafe { *effect = out };
             return;
         }
+        let mtp = dest
+            .as_ref()
+            .filter(|d| crate::wpd_path::is_mtp_path(d))
+            .cloned();
+        if let Some(d) = mtp {
+            self.leave_current();
+            {
+                let mut st = self.state.borrow_mut();
+                st.mtp_dest = Some(d);
+            }
+            let out = if allowed & DROPEFFECT_COPY != DROPEFFECT_NONE {
+                DROPEFFECT_COPY
+            } else {
+                DROPEFFECT_NONE
+            };
+            // SAFETY: Writing the result back through OLE's pointer.
+            unsafe { *effect = out };
+            return;
+        }
+        self.state.borrow_mut().mtp_dest = None;
         let same = {
             let st = self.state.borrow();
             match (&st.current, &dest) {
@@ -228,6 +252,7 @@ impl Target {
     fn reset(&self) {
         self.leave_current();
         self.state.borrow_mut().pin = false;
+        self.state.borrow_mut().mtp_dest = None;
         self.state.borrow_mut().data = None;
         (self.resolve)(None);
     }
@@ -298,6 +323,19 @@ impl IDropTarget_Impl for Target_Impl {
             // SAFETY: Writing the result back through OLE's pointer.
             unsafe { *pdweffect = DROPEFFECT_LINK };
             (self.pinned)(paths);
+            return Ok(());
+        }
+        if let Some(dest) = self.state.borrow_mut().mtp_dest.take() {
+            let mut paths = paths_of(&data);
+            self.reset();
+            // SAFETY: Writing the result back through OLE's pointer.
+            unsafe { *pdweffect = DROPEFFECT_COPY };
+            if !paths.is_empty() {
+                let mut msg = Vec::with_capacity(paths.len() + 1);
+                msg.push(format!("{MTP_DROP_PREFIX}{dest}"));
+                msg.append(&mut paths);
+                (self.pinned)(msg);
+            }
             return Ok(());
         }
         let current = self.state.borrow_mut().current.take();
