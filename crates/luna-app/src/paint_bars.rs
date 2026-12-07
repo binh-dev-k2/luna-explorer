@@ -260,6 +260,65 @@ pub fn icon_color(e: &FileEntry) -> Color {
     }
 }
 
+/// Segoe Fluent glyph for a folder or file type until its real shell icon finishes decoding.
+pub fn entry_glyph(e: &FileEntry) -> &'static str {
+    if e.is_dir {
+        return "\u{E8B7}";
+    }
+    match e.ext().as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "heic" | "avif" => "\u{EB9F}",
+        "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" => "\u{E714}",
+        "mp3" | "wav" | "flac" | "m4a" | "ogg" => "\u{E8D6}",
+        "zip" | "rar" | "7z" | "tar" | "gz" => "\u{F012}",
+        "exe" | "msi" | "bat" | "cmd" | "ps1" => "\u{E756}",
+        "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "json" | "toml" | "yaml" | "yml" | "md" => {
+            "\u{E943}"
+        }
+        _ => "\u{E8A5}",
+    }
+}
+
+/// Segoe Fluent glyph for a standard shell place.
+pub fn place_glyph(kind: luna_core::places::PlaceKind) -> &'static str {
+    use luna_core::places::PlaceKind;
+    match kind {
+        PlaceKind::Desktop => "\u{E7F4}",
+        PlaceKind::Downloads => "\u{E896}",
+        PlaceKind::Documents => "\u{E8A5}",
+        PlaceKind::Pictures => "\u{E91B}",
+        PlaceKind::Music => "\u{EC4F}",
+        PlaceKind::Videos => "\u{E714}",
+    }
+}
+
+/// Segoe Fluent glyph for a drive kind.
+pub fn drive_glyph(kind: luna_core::places::DriveKind) -> &'static str {
+    use luna_core::places::DriveKind;
+    match kind {
+        DriveKind::Removable => "\u{E88E}",
+        DriveKind::Network => "\u{E8CE}",
+        DriveKind::Optical => "\u{E958}",
+        DriveKind::Fixed | DriveKind::Other => "\u{EDA2}",
+    }
+}
+
+/// Draws a Segoe Fluent icon glyph scaled smoothly to fit `dest`.
+pub fn paint_glyph(p: &mut Painter, dest: luna_render::RectF, glyph: &str, color: Color) {
+    crate::bench_first_glyph();
+    let fonts = p.fonts;
+    let box_h = dest.bottom - dest.top;
+    let ratio = (box_h / (16.0 * p.scale).max(1.0)).clamp(0.75, 4.0);
+    if (ratio - 1.0).abs() < 0.05 {
+        p.text_raw(glyph, &fonts.icons, dest, color);
+        return;
+    }
+    let cx = (dest.left + dest.right) * 0.5;
+    let cy = (dest.top + dest.bottom) * 0.5;
+    let saved = luna_render::push_scale_center(p.dc, cx, cy, ratio, 0.0, 0.0);
+    p.text_raw(glyph, &fonts.icons, dest, color);
+    luna_render::restore_transform(p.dc, saved);
+}
+
 /// Horizontal padding inside a text field.
 pub const FIELD_PAD_DIP: f32 = 6.0;
 

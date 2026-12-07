@@ -1,0 +1,128 @@
+//! Background worker threads for folder streaming/sorting and recursive subtree search.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+
+use super::{Event, Payload, SEARCH_MAX};
+use luna_core::search::search_tree;
+use luna_core::sort::{sort_entries, SortKey};
+use luna_core::zip_vfs::{list_dir, split_zip_path};
+use luna_core::{stream_dir, CancelToken};
+
+const FIRST_BATCH: usize = 512;
+
+pub(super) struct ListJob<N> {
+    pub path: String,
+    pub generation: u64,
+    pub token: CancelToken,
+    pub tx: Sender<Event>,
+    pub wake: Arc<AtomicBool>,
+    pub sort: SortKey,
+    pub descending: bool,
+    pub show_hidden: bool,
+    pub is_refresh: bool,
+    pub notify: N,
+}
+
+pub(super) fn spawn_list<N>(job: ListJob<N>)
+where
+    N: Fn() + Send + 'static,
+{
+    std::thread::spawn(move || {
+        let ListJob {
+            path,
+            generation,
+            token,
+            tx,
+            wake,
+            sort,
+            descending,
+            show_hidden,
+            is_refresh,
+            notify,
+        } = job;
+        let push = |payload: Payload| {
+            let _ = tx.send(Event {
+                generation,
+                payload,
+            });
+            if !wake.swap(true, Ordering::AcqRel) {
+                notify();
+            }
+        };
+        if let Some((zip_path, inner)) = split_zip_path(&path) {
+            match list_dir(&zip_path, &inner) {
+                Ok(mut entries) => {
+                    entries.retain(|e| show_hidden || !e.is_hidden());
+                    sort_entries(&mut entries, sort, descending);
+                    push(Payload::Complete {
+                        entries,
+                        sort,
+                        descending,
+                    });
+                }
+                Err(e) if !token.is_cancelled() => push(Payload::Error(e)),
+                Err(_) => {}
+            }
+            return;
+        }
+        let mut full = Vec::new();
+        let mut sent_first = false;
+        let result = stream_dir(&path, FIRST_BATCH, &token, |batch, done| {
+            full.extend(batch.into_iter().filter(|e| show_hidden || !e.is_hidden()));
+            if !done && !is_refresh && !sent_first && !full.is_empty() {
+                sent_first = true;
+                let mut first = full.clone();
+                sort_entries(&mut first, sort, descending);
+                push(Payload::First {
+                    entries: first,
+                    sort,
+                    descending,
+                });
+            }
+        });
+        match result {
+            Ok(()) if !token.is_cancelled() => {
+                sort_entries(&mut full, sort, descending);
+                push(Payload::Complete {
+                    entries: full,
+                    sort,
+                    descending,
+                });
+            }
+            Err(e) if !token.is_cancelled() => push(Payload::Error(e)),
+            _ => {}
+        }
+    });
+}
+
+pub(super) fn spawn_search<N>(
+    root: String,
+    query: String,
+    hidden: bool,
+    generation: u64,
+    token: CancelToken,
+    tx: Sender<Event>,
+    notify: N,
+) where
+    N: Fn() + Send + 'static,
+{
+    std::thread::spawn(move || {
+        let send = |payload| {
+            let _ = tx.send(Event {
+                generation,
+                payload,
+            });
+            notify();
+        };
+        let result = search_tree(&root, &query, hidden, SEARCH_MAX, &token, |batch, done| {
+            send(Payload::SearchBatch(batch, done))
+        });
+        if let Err(e) = result {
+            if !token.is_cancelled() {
+                send(Payload::Error(e));
+            }
+        }
+    });
+}

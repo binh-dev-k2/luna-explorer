@@ -138,7 +138,12 @@ pub fn paint(
                 let dest = px_rect(x0 + 10.0 * s, iy, x0 + 10.0 * s + icon, iy + icon);
                 match icons.get(p.dc, e) {
                     Some(bmp) => draw(p, &bmp, dest),
-                    None => p.fill_round(dest, 2.5 * s, crate::paint::icon_color(e)),
+                    None => crate::paint::paint_glyph(
+                        p,
+                        dest,
+                        crate::paint::entry_glyph(e),
+                        crate::paint::icon_color(e),
+                    ),
                 }
                 let text_right = if e.is_dir {
                     x1 - 24.0 * s

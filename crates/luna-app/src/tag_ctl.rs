@@ -44,6 +44,9 @@ impl TagState {
 
     pub fn sync_folder(&mut self, dir: &str, entries: &[luna_core::FileEntry]) {
         self.entry_tags.clear();
+        if self.store.is_empty() {
+            return;
+        }
         if dir.starts_with(TAG_PREFIX) {
             for (e, full) in entries.iter().zip(&self.virtual_paths) {
                 let c = self.store.colors_for(full);
@@ -56,13 +59,7 @@ impl TagState {
         if dir.is_empty() || dir == HOME || dir == crate::recycle::RECYCLE_BIN {
             return;
         }
-        for e in entries {
-            let full = path::join(dir, &e.name);
-            let c = self.store.colors_for(&full);
-            if !c.is_empty() {
-                self.entry_tags.insert(e.name.to_lowercase(), c);
-            }
-        }
+        self.entry_tags = self.store.colors_in_dir(dir);
     }
 
     pub fn sidebar_tags(&self) -> Vec<crate::sidebar::SidebarTag> {

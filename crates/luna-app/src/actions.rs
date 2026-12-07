@@ -90,22 +90,9 @@ impl App {
     /// Applies a pending [`Restore`] once the reloaded listing is complete.
     pub(super) fn apply_restore(&mut self) {
         let Some(r) = self.restore.take() else { return };
-        self.sel.reset(self.model.entries.len());
-        let find = |name: &str| {
-            self.model
-                .entries
-                .iter()
-                .position(|e| e.name.eq_ignore_ascii_case(name))
-        };
-        let hits: Vec<usize> = r.names.iter().filter_map(|n| find(n)).collect();
-        let focus = r.focus.as_deref().and_then(find);
-        for i in hits {
-            self.sel.toggle(i);
-        }
-        if let Some(f) = focus {
-            self.sel.focus = Some(f);
-            self.sel.anchor = Some(f);
-        }
+        let focus = self
+            .sel
+            .restore_named(&self.model.entries, &r.names, r.focus.as_deref());
         self.vp.row_h = self.row_height();
         self.vp.count = self.virtual_rows();
         self.vp.jump_to(r.offset);

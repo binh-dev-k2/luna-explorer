@@ -117,6 +117,48 @@ impl Selection {
             .filter_map(|(i, &m)| m.then_some(i))
             .collect()
     }
+
+    /// Captures the currently selected and focused entry names before a listing reload/complete.
+    pub fn snapshot_names(
+        &self,
+        entries: &[luna_core::FileEntry],
+    ) -> (Vec<String>, Option<String>) {
+        let names = self
+            .indices()
+            .into_iter()
+            .filter_map(|i| entries.get(i).map(|e| e.name.clone()))
+            .collect();
+        let focus = self
+            .focus
+            .and_then(|i| entries.get(i).map(|e| e.name.clone()));
+        (names, focus)
+    }
+
+    /// Restores selection and focus by matching item names against `entries`.
+    pub fn restore_named(
+        &mut self,
+        entries: &[luna_core::FileEntry],
+        names: &[String],
+        focus: Option<&str>,
+    ) -> Option<usize> {
+        self.reset(entries.len());
+        let find = |name: &str| {
+            entries
+                .iter()
+                .position(|e| e.name.eq_ignore_ascii_case(name))
+        };
+        for n in names {
+            if let Some(i) = find(n) {
+                self.toggle(i);
+            }
+        }
+        let focus_idx = focus.and_then(find);
+        if let Some(f) = focus_idx {
+            self.focus = Some(f);
+            self.anchor = Some(f);
+        }
+        focus_idx
+    }
 }
 
 #[cfg(test)]

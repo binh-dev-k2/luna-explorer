@@ -40,25 +40,89 @@ use std::time::Instant;
 use windows::core::w;
 use windows::Win32::System::Ole::OleInitialize;
 
+/// Ask hybrid-GPU drivers (NVIDIA Optimus / AMD PowerXpress) not to wake the discrete GPU.
+#[no_mangle]
+pub static NvOptimusEnablement: u32 = 0;
+#[no_mangle]
+pub static AmdPowerXpressRequestHighPerformance: i32 = 0;
+
 static BENCH_START: OnceLock<(Instant, String)> = OnceLock::new();
 static FIRST_COMMIT_LOGGED: AtomicBool = AtomicBool::new(false);
+static ICONS_READY_LOGGED: AtomicBool = AtomicBool::new(false);
+static BENCH_FIRST_GLYPHS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-pub(crate) fn bench_mark(label: &str) {
-    let Some((t0, path)) = BENCH_START.get() else {
+pub(crate) fn bench_first_glyph() {
+    if BENCH_START.get().is_some() && !FIRST_COMMIT_LOGGED.load(Ordering::Relaxed) {
+        BENCH_FIRST_GLYPHS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn bench_take_first_glyphs() -> usize {
+    BENCH_FIRST_GLYPHS.swap(0, Ordering::Relaxed)
+}
+
+fn bench_write(line: &str) {
+    let Some((_, path)) = BENCH_START.get() else {
         return;
     };
-    if label == "first_commit" && FIRST_COMMIT_LOGGED.swap(true, Ordering::Relaxed) {
-        return;
-    }
-    let ms = t0.elapsed().as_secs_f64() * 1000.0;
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
     {
         use std::io::Write;
-        let _ = writeln!(f, "{label}={ms:.2}ms");
+        let _ = writeln!(f, "{line}");
     }
+}
+
+pub(crate) fn bench_mark(label: &str) {
+    let Some((t0, _)) = BENCH_START.get() else {
+        return;
+    };
+    if (label == "first_commit" && FIRST_COMMIT_LOGGED.swap(true, Ordering::Relaxed))
+        || (label == "icons_ready" && ICONS_READY_LOGGED.swap(true, Ordering::Relaxed))
+    {
+        return;
+    }
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    bench_write(&format!("{label}={ms:.2}ms"));
+}
+
+pub(crate) fn bench_note(label: &str, value: &str) {
+    let Some((t0, _)) = BENCH_START.get() else {
+        return;
+    };
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    bench_write(&format!("{label}={value} @{ms:.2}ms"));
+}
+
+pub(crate) struct BenchSpan {
+    label: &'static str,
+    started: Option<Instant>,
+}
+
+impl Drop for BenchSpan {
+    fn drop(&mut self) {
+        let Some(s) = self.started else { return };
+        let Some((t0, _)) = BENCH_START.get() else {
+            return;
+        };
+        let dur = s.elapsed().as_secs_f64() * 1000.0;
+        let at = t0.elapsed().as_secs_f64() * 1000.0;
+        bench_write(&format!("span_{}={dur:.2}ms @{at:.2}ms", self.label));
+    }
+}
+
+pub(crate) fn bench_span(label: &'static str) -> BenchSpan {
+    let started = BENCH_START
+        .get()
+        .filter(|_| {
+            !FIRST_COMMIT_LOGGED.load(Ordering::Relaxed)
+                || label.starts_with("listing_")
+                || label.starts_with("post_")
+        })
+        .map(|_| Instant::now());
+    BenchSpan { label, started }
 }
 
 fn main() {
@@ -69,12 +133,16 @@ fn main() {
         luna_core::thumb_proc::serve();
         return;
     }
-    // SAFETY: Initializes OLE (COM STA plus drag and drop/clipboard) once on the UI thread.
-    let _ = unsafe { OleInitialize(None) };
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(code) = setup::run(&args) {
         std::process::exit(code);
     }
+    // Start low-power DXGI/D3D11 and shell-icon prewarming in parallel with COM init,
+    // window creation and prefs loading.
+    let mut d3d_job = Some(luna_render::spawn_d3d());
+    let mut icon_job = Some(icons::spawn_early());
+    // SAFETY: Initializes OLE (COM STA plus drag and drop/clipboard) once on the UI thread.
+    let _ = unsafe { OleInitialize(None) };
     if let Ok(exe) = std::env::current_exe() {
         luna_core::update::cleanup(&exe);
     }
@@ -89,7 +157,20 @@ fn main() {
         w!("LunaExplorerMain"),
         w!("Luna Explorer"),
         (1200.0, 780.0),
-        |hwnd, dpi| app::App::new(hwnd, dpi, start, at, open_launcher, select),
+        move |hwnd, dpi| {
+            app::App::new(
+                hwnd,
+                dpi,
+                app::LaunchArgs {
+                    start,
+                    at,
+                    open_launcher,
+                    select,
+                    d3d_job: d3d_job.take(),
+                    icon_job: icon_job.take(),
+                },
+            )
+        },
     );
     if let Err(e) = result {
         eprintln!("luna failed: {e}");

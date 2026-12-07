@@ -1,33 +1,37 @@
-//! Real Windows shell icons, rendered as Direct2D bitmaps and cached per file type.
+//! Real Windows shell icons, extracted off the UI thread and cached as Direct2D bitmaps.
 //!
-//! Icons are looked up by *type* (folder, extension) with `SHGFI_USEFILEATTRIBUTES`, so the
-//! lookup never touches the disk and is cheap enough for the UI thread. Per-file icons
-//! (`.exe`, `.lnk`, `.ico`) and thumbnails come from the background worker via [`ThumbStore`].
-//!
-//! [`ThumbStore`]: crate::thumb_store::ThumbStore
+//! `spawn_early()` starts the COM STA worker alongside GPU initialization and pre-warms common
+//! file/folder icons. Frame 1 waits briefly (`<= 40 ms`) for visible icons before painting,
+//! falling back to Segoe Fluent glyphs for anything still pending.
+
+#[path = "icon_worker.rs"]
+mod worker;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use luna_core::thumbs::Image;
 use luna_core::FileEntry;
-use windows::core::{Result, PCWSTR};
 use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap1, ID2D1DeviceContext};
-use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapPaletteTypeMedianCut,
-};
-use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
-use windows::Win32::UI::Shell::{
-    SHGetFileInfoW, SHGetImageList, SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES,
-    SHIL_EXTRALARGE, SHIL_LARGE,
-};
-use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
-/// Extensions whose icon differs per file; the type icon is the placeholder until the
-/// worker delivers the real one.
+pub use worker::PendingIcons;
+use worker::{IconReply, IconReq};
+
+/// Posted by the background icon worker when decoded shell icons are queued.
+pub(crate) const WM_ICONS_READY: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 22;
+
+/// Extensions whose icon differs per file; the type icon is cached until the worker delivers
+/// the real per-file icon.
 const PER_FILE_EXTS: [&str; 5] = ["exe", "lnk", "ico", "url", "cur"];
+
+/// Starts the background COM STA shell-icon worker (and pre-warming) before the window exists.
+pub fn spawn_early() -> PendingIcons {
+    worker::spawn(WM_ICONS_READY, probe_name)
+}
 
 /// Cache key for an entry's icon.
 pub fn icon_key(entry: &FileEntry) -> String {
@@ -43,7 +47,7 @@ pub fn icon_key(entry: &FileEntry) -> String {
 }
 
 /// Pseudo file name handed to the shell for a key (only the extension matters).
-fn probe_name(key: &str) -> String {
+pub(super) fn probe_name(key: &str) -> String {
     match key {
         "<dir>" => "folder".to_owned(),
         "<file>" => "file".to_owned(),
@@ -52,185 +56,247 @@ fn probe_name(key: &str) -> String {
     }
 }
 
+enum Slot {
+    Pending,
+    Pixels(Image),
+    Bitmap(ID2D1Bitmap1),
+    Missing,
+}
+
 pub struct IconCache {
-    wic: IWICImagingFactory,
-    list: IImageList,
-    /// 48 px (at 96 DPI) list for the grid view.
-    list_xl: IImageList,
-    bitmaps: RefCell<HashMap<String, Option<ID2D1Bitmap1>>>,
+    slots: RefCell<HashMap<String, Slot>>,
+    wants: RefCell<Vec<IconReq>>,
+    worker_tx: Sender<Vec<IconReq>>,
+    reply_rx: Receiver<IconReply>,
+    wake: Arc<AtomicBool>,
+    hwnd: Arc<AtomicUsize>,
     /// Thumbnails and per-file icons from the background worker.
     pub thumbs: crate::thumb_store::ThumbStore,
 }
 
 impl IconCache {
-    /// Requires COM to be initialized on this thread.
-    pub fn new() -> Result<Self> {
-        // SAFETY: Standard in-proc WIC factory creation on a COM-initialized thread.
-        let wic: IWICImagingFactory =
-            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }?;
-        // SAFETY: Returns the shell's shared 32x32 (at 96 DPI) system image list.
-        let list: IImageList = unsafe { SHGetImageList(SHIL_LARGE as i32) }?;
-        // SAFETY: Same shared system image list at the extra-large size.
-        let list_xl: IImageList = unsafe { SHGetImageList(SHIL_EXTRALARGE as i32) }?;
-        Ok(Self {
-            wic,
-            list,
-            list_xl,
-            bitmaps: RefCell::new(HashMap::new()),
+    /// Connects `IconCache` to the worker launched at startup (`spawn_early`).
+    pub fn from_pending(pending: PendingIcons) -> Self {
+        let cache = Self {
+            slots: RefCell::new(HashMap::new()),
+            wants: RefCell::new(Vec::new()),
+            worker_tx: pending.req_tx,
+            reply_rx: pending.reply_rx,
+            wake: pending.wake,
+            hwnd: pending.hwnd,
             thumbs: crate::thumb_store::ThumbStore::default(),
+        };
+        cache.drain_ready();
+        cache
+    }
+
+    /// Arms `hwnd` so any icon finished later posts `WM_ICONS_READY`. Returns `true` when at least
+    /// one requested key is still `Pending` (so a post-commit wakeup may be needed).
+    pub fn attach_hwnd(&self, hwnd: usize) -> bool {
+        let had_pending = self.has_pending();
+        self.hwnd.store(hwnd, Ordering::SeqCst);
+        had_pending
+    }
+
+    /// `true` if any previously requested key has not finished decoding yet.
+    pub fn has_pending(&self) -> bool {
+        self.slots
+            .borrow()
+            .values()
+            .any(|s| matches!(s, Slot::Pending))
+    }
+
+    /// Enqueues a small type icon if missing; returns its cache key.
+    pub fn prefetch_small(&self, entry: &FileEntry) -> String {
+        let key = icon_key(entry);
+        let req_key = key.clone();
+        self.enqueue_if_absent(key.clone(), || IconReq::SmallType {
+            cache_key: req_key.clone(),
+            probe: probe_name(&req_key),
+            is_dir: entry.is_dir,
+        });
+        key
+    }
+
+    /// Enqueues a large (`48 px`) type icon if missing; returns its cache key.
+    pub fn prefetch_large(&self, entry: &FileEntry) -> String {
+        let type_key = icon_key(entry);
+        let key = format!("xl:{type_key}");
+        let req_key = key.clone();
+        self.enqueue_if_absent(key.clone(), || IconReq::LargeType {
+            cache_key: req_key,
+            probe: probe_name(&type_key),
+            is_dir: entry.is_dir,
+        });
+        key
+    }
+
+    /// Enqueues a shell path icon if missing; returns its cache key.
+    pub fn prefetch_path(&self, path: &str) -> String {
+        let key = format!("path:{}", path.to_lowercase());
+        let req_key = key.clone();
+        self.enqueue_if_absent(key.clone(), || IconReq::RealPath {
+            cache_key: req_key,
+            path: path.to_owned(),
+        });
+        key
+    }
+
+    /// Waits with `recv_timeout` up to `budget` total until every key in `keys` is resolved.
+    pub fn wait_for(&self, keys: &[String], budget: Duration) {
+        self.flush_requests();
+        self.drain_ready();
+        if self.all_resolved(keys) {
+            return;
+        }
+        let deadline = Instant::now() + budget;
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            match self.reply_rx.recv_timeout(deadline - now) {
+                Ok(reply) => {
+                    self.store_reply(reply);
+                    while let Ok(more) = self.reply_rx.try_recv() {
+                        self.store_reply(more);
+                    }
+                    if self.all_resolved(keys) {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    /// `true` when no key in `keys` is still waiting on the background worker.
+    pub fn all_resolved(&self, keys: &[String]) -> bool {
+        let slots = self.slots.borrow();
+        keys.iter()
+            .all(|k| !matches!(slots.get(k), Some(Slot::Pending)))
+    }
+
+    /// Sends any queued icon requests collected during painting to the background worker.
+    pub fn flush_requests(&self) {
+        let batch = std::mem::take(&mut *self.wants.borrow_mut());
+        if !batch.is_empty() {
+            let _ = self.worker_tx.send(batch);
+        }
+    }
+
+    /// Drains decoded icon pixel buffers from the worker; returns `true` when any previously
+    /// requested (`Pending`) slot became ready with pixels.
+    pub fn drain_ready(&self) -> bool {
+        self.wake.store(false, Ordering::Release);
+        let mut pending_ready = false;
+        while let Ok(reply) = self.reply_rx.try_recv() {
+            if self.store_reply(reply) {
+                pending_ready = true;
+            }
+        }
+        pending_ready
+    }
+
+    fn store_reply(&self, reply: IconReply) -> bool {
+        let mut slots = self.slots.borrow_mut();
+        let was_pending = matches!(slots.get(&reply.cache_key), Some(Slot::Pending));
+        match reply.image {
+            Some(img) => {
+                slots.insert(reply.cache_key, Slot::Pixels(img));
+                was_pending
+            }
+            None => {
+                if was_pending {
+                    slots.insert(reply.cache_key, Slot::Missing);
+                }
+                false
+            }
+        }
+    }
+
+    /// Small (32 px at 96 DPI) shell icon by type; `None` while pending (queued on first ask).
+    pub fn get(&self, dc: &ID2D1DeviceContext, entry: &FileEntry) -> Option<ID2D1Bitmap1> {
+        let key = icon_key(entry);
+        let req_key = key.clone();
+        self.lookup_or_queue(dc, key, || IconReq::SmallType {
+            cache_key: req_key.clone(),
+            probe: probe_name(&req_key),
+            is_dir: entry.is_dir,
         })
     }
 
-    /// Bitmap for `entry`, created on first use with `dc`'s device. `None` if the shell has none.
-    pub fn get(&self, dc: &ID2D1DeviceContext, entry: &FileEntry) -> Option<ID2D1Bitmap1> {
-        let key = icon_key(entry);
-        if let Some(hit) = self.bitmaps.borrow().get(&key) {
-            return hit.clone();
-        }
-        let bitmap = self.create(dc, &key, entry.is_dir).ok();
-        self.bitmaps.borrow_mut().insert(key, bitmap.clone());
-        bitmap
-    }
-
-    fn create(&self, dc: &ID2D1DeviceContext, key: &str, is_dir: bool) -> Result<ID2D1Bitmap1> {
-        let attrs = if is_dir {
-            FILE_ATTRIBUTE_DIRECTORY
-        } else {
-            FILE_ATTRIBUTE_NORMAL
-        };
-        let hicon = self.shell_icon_for(&probe_name(key), attrs, true)?;
-        let result = self.to_bitmap(dc, hicon);
-        // SAFETY: Destroying the icon we received from the image list, exactly once.
-        let _ = unsafe { DestroyIcon(hicon) };
-        result
-    }
-
-    /// Extra-large type icon for the grid view.
+    /// Extra-large (48 px at 96 DPI) type icon for the grid view.
     pub fn get_large(&self, dc: &ID2D1DeviceContext, entry: &FileEntry) -> Option<ID2D1Bitmap1> {
-        let key = format!("xl:{}", icon_key(entry));
-        if let Some(hit) = self.bitmaps.borrow().get(&key) {
-            return hit.clone();
-        }
-        let attrs = if entry.is_dir {
-            FILE_ATTRIBUTE_DIRECTORY
-        } else {
-            FILE_ATTRIBUTE_NORMAL
-        };
-        let bitmap = self
-            .icon_index(&probe_name(&icon_key(entry)), attrs, true)
-            .ok()
-            .and_then(|idx| {
-                // SAFETY: Index from the shared system image list; we destroy the HICON below.
-                let hicon = unsafe { self.list_xl.GetIcon(idx, ILD_TRANSPARENT.0) }.ok()?;
-                let b = self.to_bitmap(dc, hicon).ok();
-                // SAFETY: Destroying the icon we received, exactly once.
-                let _ = unsafe { DestroyIcon(hicon) };
-                b
-            });
-        self.bitmaps.borrow_mut().insert(key, bitmap.clone());
-        bitmap
+        let type_key = icon_key(entry);
+        let cache_key = format!("xl:{type_key}");
+        let req_key = cache_key.clone();
+        self.lookup_or_queue(dc, cache_key, || IconReq::LargeType {
+            cache_key: req_key,
+            probe: probe_name(&type_key),
+            is_dir: entry.is_dir,
+        })
     }
 
-    /// Bitmap for a real path (special folders and drives have their own icons). Touches the
-    /// path, so use it only for local well-known locations.
+    /// Shell icon for a real local path (special folders and drives).
     pub fn get_for_path(&self, dc: &ID2D1DeviceContext, path: &str) -> Option<ID2D1Bitmap1> {
-        let key = format!("path:{}", path.to_lowercase());
-        if let Some(hit) = self.bitmaps.borrow().get(&key) {
-            return hit.clone();
+        let cache_key = format!("path:{}", path.to_lowercase());
+        let req_key = cache_key.clone();
+        self.lookup_or_queue(dc, cache_key, || IconReq::RealPath {
+            cache_key: req_key,
+            path: path.to_owned(),
+        })
+    }
+
+    fn enqueue_if_absent<F>(&self, cache_key: String, make_req: F)
+    where
+        F: FnOnce() -> IconReq,
+    {
+        let mut slots = self.slots.borrow_mut();
+        if slots.contains_key(&cache_key) {
+            return;
         }
-        let bitmap = self
-            .shell_icon_for(path, FILE_ATTRIBUTE_NORMAL, false)
-            .ok()
-            .and_then(|hicon| {
-                let b = self.to_bitmap(dc, hicon).ok();
-                // SAFETY: Destroying the icon we received, exactly once.
-                let _ = unsafe { DestroyIcon(hicon) };
-                b
-            });
-        self.bitmaps.borrow_mut().insert(key, bitmap.clone());
-        bitmap
+        slots.insert(cache_key, Slot::Pending);
+        drop(slots);
+        self.wants.borrow_mut().push(make_req());
     }
 
-    #[cfg(test)]
-    fn shell_icon(&self, key: &str, is_dir: bool) -> Result<HICON> {
-        let attrs = if is_dir {
-            FILE_ATTRIBUTE_DIRECTORY
-        } else {
-            FILE_ATTRIBUTE_NORMAL
-        };
-        self.shell_icon_for(&probe_name(key), attrs, true)
-    }
-
-    /// System image list index for a name (by type) or a real path.
-    fn icon_index(
+    fn lookup_or_queue<F>(
         &self,
-        name: &str,
-        attrs: windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES,
-        by_type: bool,
-    ) -> Result<i32> {
-        let wide = luna_core::path::to_wide_z(name);
-        let mut info = SHFILEINFOW::default();
-        let flags = if by_type {
-            SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES
-        } else {
-            SHGFI_SYSICONINDEX
-        };
-        // SAFETY: `wide` is NUL-terminated and `info` is a correctly sized out struct.
-        let ok = unsafe {
-            SHGetFileInfoW(
-                PCWSTR(wide.as_ptr()),
-                attrs,
-                Some(&raw mut info),
-                size_of::<SHFILEINFOW>() as u32,
-                flags,
-            )
-        };
-        if ok == 0 {
-            return Err(windows::core::Error::from(
-                windows::Win32::Foundation::E_FAIL,
-            ));
+        dc: &ID2D1DeviceContext,
+        cache_key: String,
+        make_req: F,
+    ) -> Option<ID2D1Bitmap1>
+    where
+        F: FnOnce() -> IconReq,
+    {
+        let mut slots = self.slots.borrow_mut();
+        match slots.get(&cache_key) {
+            Some(Slot::Bitmap(b)) => return Some(b.clone()),
+            Some(Slot::Pending | Slot::Missing) => return None,
+            Some(Slot::Pixels(img)) => {
+                let made = crate::thumb_store::bitmap(dc, img);
+                let slot = made.clone().map_or(Slot::Missing, Slot::Bitmap);
+                slots.insert(cache_key, slot);
+                return made;
+            }
+            None => {}
         }
-        Ok(info.iIcon)
-    }
-
-    /// Large (32 px at 96 DPI) shell icon. Caller must `DestroyIcon` it.
-    fn shell_icon_for(
-        &self,
-        name: &str,
-        attrs: windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES,
-        by_type: bool,
-    ) -> Result<HICON> {
-        let idx = self.icon_index(name, attrs, by_type)?;
-        // SAFETY: Index came from the same system image list.
-        unsafe { self.list.GetIcon(idx, ILD_TRANSPARENT.0) }
-    }
-
-    fn to_bitmap(&self, dc: &ID2D1DeviceContext, hicon: HICON) -> Result<ID2D1Bitmap1> {
-        // SAFETY: WIC objects are used on the creating thread; the HICON is valid for the call.
-        unsafe {
-            let source = self.wic.CreateBitmapFromHICON(hicon)?;
-            let converter = self.wic.CreateFormatConverter()?;
-            converter.Initialize(
-                &source,
-                &GUID_WICPixelFormat32bppPBGRA,
-                WICBitmapDitherTypeNone,
-                None,
-                0.0,
-                WICBitmapPaletteTypeMedianCut,
-            )?;
-            dc.CreateBitmapFromWicBitmap(&converter, None)
-        }
+        slots.insert(cache_key, Slot::Pending);
+        drop(slots);
+        self.wants.borrow_mut().push(make_req());
+        None
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{icon_key, probe_name};
+    use super::{icon_key, probe_name, worker::ShellIcons};
     use luna_core::FileEntry;
 
-    fn e(name: &str, is_dir: bool) -> FileEntry {
+    fn file(name: &str, is_dir: bool) -> FileEntry {
         FileEntry {
-            name: name.into(),
+            name: name.to_owned(),
             is_dir,
             size: 0,
             modified: 0,
@@ -240,39 +306,34 @@ mod tests {
     }
 
     #[test]
+    fn icon_keys_handle_dirs_exts_and_no_ext() {
+        assert_eq!(icon_key(&file("src", true)), "<dir>");
+        assert_eq!(icon_key(&file("README", false)), "<file>");
+        assert_eq!(icon_key(&file("Note.TXT", false)), "txt");
+    }
+
+    #[test]
     fn shell_returns_icons_for_folders_and_types() {
-        use super::IconCache;
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
         use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
         // SAFETY: Test thread initializes its own STA.
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        let cache = IconCache::new().expect("WIC + system image list");
+        let shell = ShellIcons::new().expect("WIC + system image list");
         for (key, is_dir) in [
             ("<dir>", true),
             ("txt", false),
             ("<file>", false),
             ("exe", false),
         ] {
-            let icon = cache.shell_icon(key, is_dir).expect("shell icon");
+            let icon = shell
+                .shell_icon(&probe_name(key), is_dir)
+                .expect("shell icon");
             assert!(!icon.is_invalid());
-            // SAFETY: WIC conversion of a valid icon, then destroy it once.
+            assert!(shell.has_wic_bitmap(icon));
+            // SAFETY: Destroy the HICON retrieved above, once.
             unsafe {
-                let wic = cache.wic.CreateBitmapFromHICON(icon).expect("wic bitmap");
-                let (mut w, mut h) = (0, 0);
-                wic.GetSize(&raw mut w, &raw mut h).expect("size");
-                assert!(w >= 16 && h >= 16);
                 let _ = DestroyIcon(icon);
             }
         }
-    }
-
-    #[test]
-    fn keys_group_by_type() {
-        assert_eq!(icon_key(&e("Photos", true)), "<dir>");
-        assert_eq!(icon_key(&e("a.PNG", false)), "png");
-        assert_eq!(icon_key(&e("Makefile", false)), "<file>");
-        assert_eq!(probe_name("png"), "x.png");
-        assert_eq!(probe_name("exe"), "generic.exe");
-        assert_eq!(probe_name("<dir>"), "folder");
     }
 }

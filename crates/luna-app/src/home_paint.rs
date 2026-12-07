@@ -17,8 +17,8 @@ fn draw_icon(p: &mut Painter, icons: &IconCache, c: &Card, x: f32, y: f32, size:
         }
         _ => icons.get_for_path(p.dc, &c.path),
     };
+    let dest = px_rect(x, y, x + size, y + size);
     if let Some(bmp) = bmp {
-        let dest = px_rect(x, y, x + size, y + size);
         // SAFETY: Bitmap belongs to this context's device; `dest` is a local.
         unsafe {
             p.dc.DrawBitmap(
@@ -30,6 +30,24 @@ fn draw_icon(p: &mut Painter, icons: &IconCache, c: &Card, x: f32, y: f32, size:
                 None,
             )
         };
+    } else {
+        let pal = palette();
+        let (glyph, color) = match &c.kind {
+            CardKind::Place(k) => (crate::paint::place_glyph(*k), pal.accent),
+            CardKind::Drive(k) => (crate::paint::drive_glyph(*k), pal.accent),
+            CardKind::Recent { is_dir } => {
+                let e = FileEntry {
+                    name: c.label.clone(),
+                    is_dir: *is_dir,
+                    size: 0,
+                    modified: 0,
+                    created: 0,
+                    attrs: 0,
+                };
+                (crate::paint::entry_glyph(&e), crate::paint::icon_color(&e))
+            }
+        };
+        crate::paint::paint_glyph(p, dest, glyph, color);
     }
 }
 

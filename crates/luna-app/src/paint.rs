@@ -154,7 +154,7 @@ pub fn toolbar(p: &mut Painter, width: f32, height: f32, st: &ToolbarState) {
 #[path = "paint_bars.rs"]
 mod bars;
 pub use crate::paint_rows::{row_band, rows, RowStyle};
-pub use bars::icon_color;
+pub use bars::{drive_glyph, entry_glyph, icon_color, paint_glyph, place_glyph};
 pub use bars::{field, FIELD_PAD_DIP};
 use bars::{search_box, sort_chips};
 pub use bars::{status, StatusBar};

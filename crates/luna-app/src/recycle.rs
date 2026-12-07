@@ -136,10 +136,12 @@ pub fn paint_rows(
         let dest = px_rect(c.icon_x, iy, c.icon_x + icon, iy + icon);
         match icons.get(p.dc, e) {
             Some(bmp) => draw(p, &bmp, dest),
-            None => {
-                let radius = if e.is_dir { 3.0 * s } else { 2.0 * s };
-                p.fill_round(dest, radius, crate::paint::icon_color(e));
-            }
+            None => crate::paint::paint_glyph(
+                p,
+                dest,
+                crate::paint::entry_glyph(e),
+                crate::paint::icon_color(e),
+            ),
         }
         p.text_raw(
             &it.name,

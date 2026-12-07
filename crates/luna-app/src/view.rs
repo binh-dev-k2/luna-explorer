@@ -230,8 +230,30 @@ impl App {
         )
     }
 
-    /// Repaints rows `rows` (hover, drop highlight) with the current style.
+    /// Repaints specific `rows` without resizing the surface.
     pub(super) fn repaint_rows(&mut self, rows: &[usize]) -> Result<()> {
+        self.repaint_with(|scene, fonts, icons, entries, style| {
+            scene.repaint_rows(fonts, icons, entries, rows, style)
+        })
+    }
+
+    /// Repaints a contiguous virtual-row slice without resizing the surface.
+    pub(super) fn repaint_row_range(&mut self, range: std::ops::Range<usize>) -> Result<()> {
+        self.repaint_with(|scene, fonts, icons, entries, style| {
+            scene.paint_row_range(fonts, icons, entries, range, style)
+        })
+    }
+
+    fn repaint_with<F>(&mut self, paint: F) -> Result<()>
+    where
+        F: FnOnce(
+            &mut Scene,
+            &Fonts,
+            &IconCache,
+            &[luna_core::FileEntry],
+            &crate::paint::RowStyle,
+        ) -> Result<()>,
+    {
         let recycle = (self.model.path == crate::recycle::RECYCLE_BIN)
             .then_some(self.recycle.visible.as_slice());
         let special = self.is_home() || self.is_recycle();
@@ -250,8 +272,13 @@ impl App {
             (!self.is_recycle()).then_some(&self.view2.dirsize.current),
             (!self.is_recycle()).then_some(&self.view2.tags.entry_tags),
         );
-        self.scene
-            .repaint_rows(&self.fonts, &self.icons, &self.model.entries, rows, &style)
+        paint(
+            &mut self.scene,
+            &self.fonts,
+            &self.icons,
+            &self.model.entries,
+            &style,
+        )
     }
 }
 

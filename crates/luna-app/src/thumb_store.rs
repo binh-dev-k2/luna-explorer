@@ -148,7 +148,7 @@ impl ThumbStore {
     }
 }
 
-fn bitmap(dc: &ID2D1DeviceContext, img: &Image) -> Option<ID2D1Bitmap1> {
+pub(crate) fn bitmap(dc: &ID2D1DeviceContext, img: &Image) -> Option<ID2D1Bitmap1> {
     let props = D2D1_BITMAP_PROPERTIES1 {
         pixelFormat: D2D1_PIXEL_FORMAT {
             format: DXGI_FORMAT_B8G8R8A8_UNORM,

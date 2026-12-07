@@ -241,6 +241,10 @@ impl TagStore {
     }
 
     /// Returns RGB tag colors assigned to `path` in `defs` order.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
     pub fn colors_for(&self, path: &str) -> Vec<(u8, u8, u8)> {
         self.defs
             .iter()
@@ -282,6 +286,36 @@ impl TagStore {
             .iter()
             .filter(|(t, _)| t.eq_ignore_ascii_case(tag_id))
             .count()
+    }
+
+    /// Returns a lowercase-filename -> RGB list map for tagged items directly inside `dir`
+    /// (`O(#tagged)` instead of scanning every entry in a huge directory).
+    pub fn colors_in_dir(&self, dir: &str) -> std::collections::HashMap<String, Vec<(u8, u8, u8)>> {
+        let mut map: std::collections::HashMap<String, Vec<(u8, u8, u8)>> =
+            std::collections::HashMap::new();
+        if self.items.is_empty() {
+            return map;
+        }
+        let target = dir.trim_end_matches('\\');
+        for (tag_id, full) in &self.items {
+            let Some(parent) = crate::path::parent(full) else {
+                continue;
+            };
+            if !parent.trim_end_matches('\\').eq_ignore_ascii_case(target) {
+                continue;
+            }
+            let Some(name) = Path::new(full).file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Some(rgb) = self.def(tag_id).map(|d| d.rgb) else {
+                continue;
+            };
+            let colors = map.entry(name.to_lowercase()).or_default();
+            if !colors.contains(&rgb) {
+                colors.push(rgb);
+            }
+        }
+        map
     }
 }
 

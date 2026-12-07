@@ -2,7 +2,6 @@
 
 use super::{Item, ItemKind, PAD_DIP};
 use crate::layout::sidebar_dips;
-use luna_core::places::{DriveKind, PlaceKind};
 use luna_core::tags::TAG_PREFIX;
 use luna_render::{px_rect, rgba};
 use luna_ui::theme::palette;
@@ -69,17 +68,9 @@ pub(super) fn glyph(kind: &ItemKind) -> &'static str {
     match kind {
         ItemKind::Section(..) => "",
         ItemKind::Home => "\u{E80F}",
-        ItemKind::Place(PlaceKind::Desktop) => "\u{E7F4}",
-        ItemKind::Place(PlaceKind::Downloads) => "\u{E896}",
-        ItemKind::Place(PlaceKind::Documents) => "\u{E8A5}",
-        ItemKind::Place(PlaceKind::Pictures) => "\u{E91B}",
-        ItemKind::Place(PlaceKind::Music) => "\u{EC4F}",
-        ItemKind::Place(PlaceKind::Videos) => "\u{E714}",
+        ItemKind::Place(k) => crate::paint::place_glyph(*k),
         ItemKind::Pinned => "\u{E718}",
-        ItemKind::Drive(DriveKind::Removable) => "\u{E88E}",
-        ItemKind::Drive(DriveKind::Network) => "\u{E8CE}",
-        ItemKind::Drive(DriveKind::Optical) => "\u{E958}",
-        ItemKind::Drive(_) => "\u{EDA2}",
+        ItemKind::Drive(k) => crate::paint::drive_glyph(*k),
         ItemKind::RecycleBin => "\u{E74D}",
         ItemKind::Network => "\u{E968}",
         ItemKind::Tag(..) => "\u{E8EC}",

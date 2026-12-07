@@ -10,6 +10,7 @@ mod actions;
 mod admin_ctl;
 #[path = "app_init.rs"]
 mod app_init;
+pub use app_init::LaunchArgs;
 #[path = "chrome.rs"]
 mod chrome;
 #[path = "col_ctl.rs"]
@@ -140,6 +141,8 @@ const WM_RECENT: u32 = WM_APP + 3;
 const WM_MBUTTONUP: u32 = 0x0208;
 /// Posted when a preview load finished.
 const WM_PREVIEW: u32 = WM_APP + 4;
+/// Posted right after the first frame commits so non-essential startup runs off the critical path.
+const WM_POST_FIRST_FRAME: u32 = WM_APP + 21;
 const WHEEL_ROWS: f32 = 3.0;
 const TYPE_RESET: Duration = Duration::from_millis(900);
 const XBUTTON1: u16 = 1;
@@ -196,6 +199,10 @@ pub struct App {
     dirty_status: bool,
     dirty_preview: bool,
     dirty_tabs: bool,
+    first_frame_done: bool,
+    initial_icons_waited: bool,
+    icon_repaint: Option<std::ops::Range<usize>>,
+    open_launcher_arg: bool,
     shortcuts_open: bool,
     settings_open: bool,
     settings_tab: crate::settings_panel::SettingsTab,

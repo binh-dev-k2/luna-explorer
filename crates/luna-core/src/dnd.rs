@@ -98,15 +98,11 @@ pub fn register(
     dropped: Box<dyn Fn()>,
     pinned: Box<dyn Fn(Vec<String>)>,
 ) -> Result<DropRegistration, CoreError> {
-    // SAFETY: Creating the in-process shell drag-image helper; optional.
-    let helper: Option<IDropTargetHelper> =
-        unsafe { CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) }.ok();
     let target: IDropTarget = Target {
         hwnd,
         resolve,
         dropped,
         pinned,
-        helper,
         state: RefCell::new(State::default()),
     }
     .into();
@@ -125,6 +121,9 @@ struct State {
     current: Option<(String, IDropTarget)>,
     /// Pointer is over the pin zone: a drop pins folders instead of moving files.
     pin: bool,
+    /// Optional shell drag-image helper, created lazily on first `DragEnter`.
+    helper: Option<IDropTargetHelper>,
+    helper_init: bool,
 }
 
 #[implement(IDropTarget)]
@@ -133,11 +132,21 @@ struct Target {
     resolve: Resolver,
     dropped: Box<dyn Fn()>,
     pinned: Box<dyn Fn(Vec<String>)>,
-    helper: Option<IDropTargetHelper>,
     state: RefCell<State>,
 }
 
 impl Target {
+    fn helper(&self) -> Option<IDropTargetHelper> {
+        let mut st = self.state.borrow_mut();
+        if !st.helper_init {
+            st.helper_init = true;
+            // SAFETY: Creating the in-process shell drag-image helper lazily on first drag-over.
+            st.helper =
+                unsafe { CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) }.ok();
+        }
+        st.helper.clone()
+    }
+
     fn client(&self, pt: &POINTL) -> POINT {
         let mut p = POINT { x: pt.x, y: pt.y };
         // SAFETY: Converting a local point for our own window.
@@ -233,7 +242,7 @@ impl IDropTarget_Impl for Target_Impl {
         pdweffect: *mut DROPEFFECT,
     ) -> WinResult<()> {
         let data = pdataobj.ok()?.clone();
-        if let Some(h) = &self.helper {
+        if let Some(h) = self.helper() {
             let p = POINT { x: pt.x, y: pt.y };
             // SAFETY: Shows the source's drag image over our window.
             let _ = unsafe { h.DragEnter(self.hwnd, &data, &raw const p, *pdweffect) };
@@ -250,7 +259,7 @@ impl IDropTarget_Impl for Target_Impl {
         pdweffect: *mut DROPEFFECT,
     ) -> WinResult<()> {
         self.track(grfkeystate, pt, pdweffect);
-        if let Some(h) = &self.helper {
+        if let Some(h) = self.helper() {
             let p = POINT { x: pt.x, y: pt.y };
             // SAFETY: Moves the drag image; `pdweffect` was just written by `track`.
             let _ = unsafe { h.DragOver(&raw const p, *pdweffect) };
@@ -259,7 +268,7 @@ impl IDropTarget_Impl for Target_Impl {
     }
 
     fn DragLeave(&self) -> WinResult<()> {
-        if let Some(h) = &self.helper {
+        if let Some(h) = self.helper() {
             // SAFETY: Hides the drag image.
             let _ = unsafe { h.DragLeave() };
         }
@@ -278,7 +287,7 @@ impl IDropTarget_Impl for Target_Impl {
         // Make sure the target under the drop point received DragEnter.
         let mut probe = unsafe { *pdweffect };
         self.track(grfkeystate, pt, &raw mut probe);
-        if let Some(h) = &self.helper {
+        if let Some(h) = self.helper() {
             let p = POINT { x: pt.x, y: pt.y };
             // SAFETY: Ends the drag image.
             let _ = unsafe { h.Drop(&data, &raw const p, probe) };

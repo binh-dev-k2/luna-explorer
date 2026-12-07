@@ -84,19 +84,43 @@ impl HostApp for App {
                 self.render()?;
             }
             WM_LISTING => {
+                let _wl = crate::bench_span("listing_wm");
                 let was_busy = self.model.is_busy();
-                if self.model.drain() {
-                    // Completing a listing re-sorts entries, so indices may have moved.
+                let pre_sel = (was_busy
+                    && self.restore.is_none()
+                    && (self.sel.count() > 0 || self.sel.focus.is_some()))
+                .then(|| {
+                    let (names, focus) = self.sel.snapshot_names(&self.model.entries);
+                    Restore {
+                        offset: self.vp.offset,
+                        names,
+                        focus,
+                        reveal: false,
+                    }
+                });
+                let drained = {
+                    let _s = crate::bench_span("listing_drain");
+                    self.model.drain()
+                };
+                if drained {
+                    // Completing a listing re-sorts entries, so keep selection/focus by name.
                     let finished = was_busy && !self.model.is_busy();
                     if finished {
                         self.sel.reset(self.model.entries.len());
+                        if self.restore.is_none() {
+                            self.restore = pre_sel;
+                        }
                         self.apply_restore();
+                        let _s = crate::bench_span("listing_after_ready");
                         self.after_entries_ready();
                         self.update_preview();
                     }
                     self.dirty_list = true;
                     self.dirty_chrome = true;
-                    self.render()?;
+                    {
+                        let _s = crate::bench_span("listing_render");
+                        self.render()?;
+                    }
                     if finished {
                         crate::bench_mark("listing_ready");
                         self.edit_after_listing()?;
@@ -207,6 +231,8 @@ impl HostApp for App {
                 }
             }
             watch_ctl::WM_DIRCHANGED => self.on_dir_changed(),
+            WM_POST_FIRST_FRAME => self.on_post_first_frame(wparam.0)?,
+            crate::icons::WM_ICONS_READY => self.on_icons_ready(wparam.0 != 0)?,
             uia::WM_UIA_CMD => self.drain_uia_commands()?,
             windows::Win32::UI::WindowsAndMessaging::WM_MOVE => {
                 self.sync_uia();

@@ -1,14 +1,16 @@
-//! Current folder state. Listing runs on a worker thread; results are tagged with a generation
-//! so stale batches from a folder the user already left are dropped.
+//! Current folder state. Listing and sorting run on a worker thread; results are tagged with a
+//! generation so stale batches from a folder the user already left are dropped.
 
+#[path = "model_worker.rs"]
+mod worker;
+
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 
-use luna_core::search::search_tree;
 use luna_core::sort::{sort_entries, SortKey};
-use luna_core::zip_vfs::{list_dir, split_zip_path};
-use luna_core::{stream_dir, CancelToken, CoreError, FileEntry};
+use luna_core::{CancelToken, CoreError, FileEntry};
 
-const BATCH: usize = 1024;
 /// Recursive search stops after this many matches.
 pub const SEARCH_MAX: usize = 5000;
 
@@ -19,22 +21,32 @@ pub enum LoadState {
     Failed(String),
 }
 
-enum Payload {
-    Batch(Vec<FileEntry>, bool),
+pub(super) enum Payload {
+    First {
+        entries: Vec<FileEntry>,
+        sort: SortKey,
+        descending: bool,
+    },
+    Complete {
+        entries: Vec<FileEntry>,
+        sort: SortKey,
+        descending: bool,
+    },
+    SearchBatch(Vec<FileEntry>, bool),
     Error(CoreError),
 }
 
-struct Event {
-    generation: u64,
-    payload: Payload,
+pub(super) struct Event {
+    pub generation: u64,
+    pub payload: Payload,
 }
 
 pub struct DirModel {
     pub path: String,
-    /// Visible entries: `all` filtered by `filter`, in sort order.
+    /// Visible entries: `all` (when filtered) or the full sorted listing.
     pub entries: Vec<FileEntry>,
-    /// Every listed entry (after the hidden-file rule), in sort order.
-    all: Vec<FileEntry>,
+    /// Full sorted listing kept only while `filter` is non-empty (avoids cloning 100k entries).
+    all: Option<Vec<FileEntry>>,
     /// Case-insensitive name filter from the search box (empty = no filter).
     filter: String,
     pub state: LoadState,
@@ -42,9 +54,9 @@ pub struct DirModel {
     pub descending: bool,
     generation: u64,
     cancel: Option<CancelToken>,
-    /// Background re-list in progress: results collect here and replace `all` when complete,
-    /// so the visible list never empties or flickers.
-    staging: Option<Vec<FileEntry>>,
+    /// Background re-list in progress: keeps visible entries on screen until `Complete`.
+    refreshing: bool,
+    wake_pending: Arc<AtomicBool>,
     /// Query of a recursive search shown instead of the folder listing.
     pub searching: Option<String>,
     tx: Sender<Event>,
@@ -57,14 +69,15 @@ impl DirModel {
         Self {
             path: String::new(),
             entries: Vec::new(),
-            all: Vec::new(),
+            all: None,
             filter: String::new(),
             state: LoadState::Ready,
             sort: SortKey::Name,
             descending: false,
             generation: 0,
             cancel: None,
-            staging: None,
+            refreshing: false,
+            wake_pending: Arc::new(AtomicBool::new(false)),
             searching: None,
             tx,
             rx,
@@ -78,9 +91,10 @@ impl DirModel {
     {
         self.path = path.clone();
         self.entries.clear();
-        self.all.clear();
+        self.all = None;
         self.filter.clear();
         self.searching = None;
+        self.refreshing = false;
         self.state = LoadState::Loading;
         self.spawn_listing(path, notify);
     }
@@ -91,8 +105,8 @@ impl DirModel {
         N: Fn() + Send + 'static,
     {
         self.entries.clear();
-        self.all.clear();
-        self.staging = None;
+        self.all = None;
+        self.refreshing = false;
         self.filter.clear();
         self.searching = Some(query.to_owned());
         self.state = LoadState::Loading;
@@ -102,27 +116,15 @@ impl DirModel {
         self.generation += 1;
         let token = CancelToken::default();
         self.cancel = Some(token.clone());
-        let (tx, generation) = (self.tx.clone(), self.generation);
-        let (root, query) = (self.path.clone(), query.to_owned());
-        let hidden = crate::display::opts().hidden;
-        std::thread::spawn(move || {
-            let send = |payload| {
-                // A closed channel only means the window is gone.
-                let _ = tx.send(Event {
-                    generation,
-                    payload,
-                });
-                notify();
-            };
-            let result = search_tree(&root, &query, hidden, SEARCH_MAX, &token, |batch, done| {
-                send(Payload::Batch(batch, done))
-            });
-            if let Err(e) = result {
-                if !token.is_cancelled() {
-                    send(Payload::Error(e));
-                }
-            }
-        });
+        worker::spawn_search(
+            self.path.clone(),
+            query.to_owned(),
+            crate::display::opts().hidden,
+            self.generation,
+            token,
+            self.tx.clone(),
+            notify,
+        );
     }
 
     /// Re-lists the current folder in the background, keeping entries, filter and sort on
@@ -131,17 +133,16 @@ impl DirModel {
     where
         N: Fn() + Send + 'static,
     {
-        if self.state == LoadState::Loading || self.searching.is_some() {
-            // A full listing is on its way, or search results are shown (not a listing).
+        if self.state == LoadState::Loading || self.refreshing || self.searching.is_some() {
             return;
         }
-        self.staging = Some(Vec::new());
+        self.refreshing = true;
         self.spawn_listing(self.path.clone(), notify);
     }
 
     /// `true` while a listing or background refresh is running.
     pub fn is_busy(&self) -> bool {
-        self.state == LoadState::Loading || self.staging.is_some()
+        self.state == LoadState::Loading || self.refreshing
     }
 
     fn spawn_listing<N>(&mut self, path: String, notify: N)
@@ -154,31 +155,17 @@ impl DirModel {
         self.generation += 1;
         let token = CancelToken::default();
         self.cancel = Some(token.clone());
-        let tx = self.tx.clone();
-        let generation = self.generation;
-        std::thread::spawn(move || {
-            let send = |payload| {
-                // A closed channel only means the window is gone; nothing left to update.
-                let _ = tx.send(Event {
-                    generation,
-                    payload,
-                });
-                notify();
-            };
-            let result = if let Some((zip_path, inner)) = split_zip_path(&path) {
-                list_dir(&zip_path, &inner).map(|entries| {
-                    send(Payload::Batch(entries, true));
-                })
-            } else {
-                stream_dir(&path, BATCH, &token, |batch, done| {
-                    send(Payload::Batch(batch, done))
-                })
-            };
-            if let Err(e) = result {
-                if !token.is_cancelled() {
-                    send(Payload::Error(e));
-                }
-            }
+        worker::spawn_list(worker::ListJob {
+            path,
+            generation: self.generation,
+            token,
+            tx: self.tx.clone(),
+            wake: Arc::clone(&self.wake_pending),
+            sort: self.sort,
+            descending: self.descending,
+            show_hidden: crate::display::opts().hidden,
+            is_refresh: self.refreshing,
+            notify,
         });
     }
 
@@ -188,11 +175,11 @@ impl DirModel {
             old.cancel();
         }
         self.generation += 1;
-        self.staging = None;
+        self.refreshing = false;
         self.path = marker.to_owned();
         self.searching = None;
         self.entries.clear();
-        self.all.clear();
+        self.all = None;
         self.filter.clear();
         self.state = state;
     }
@@ -205,12 +192,13 @@ impl DirModel {
     /// Shows an already-populated virtual list (e.g. a color tag filter).
     pub fn show_virtual_entries(&mut self, marker: &str, entries: Vec<FileEntry>) {
         self.show_virtual(marker, LoadState::Ready);
-        self.all = entries;
+        self.entries = entries;
         self.resort();
     }
 
     /// Applies pending worker results. Returns `true` when the entry list changed.
     pub fn drain(&mut self) -> bool {
+        self.wake_pending.store(false, Ordering::Release);
         let mut changed = false;
         while let Ok(ev) = self.rx.try_recv() {
             if ev.generation != self.generation {
@@ -218,61 +206,91 @@ impl DirModel {
             }
             changed = true;
             match ev.payload {
-                Payload::Batch(batch, done) => self.apply_batch(batch, done),
+                Payload::First {
+                    entries,
+                    sort,
+                    descending,
+                } if !self.refreshing => {
+                    self.apply_sorted_listing(entries, sort, descending);
+                }
+                Payload::Complete {
+                    entries,
+                    sort,
+                    descending,
+                } => {
+                    self.refreshing = false;
+                    self.state = LoadState::Ready;
+                    self.cancel = None;
+                    self.apply_sorted_listing(entries, sort, descending);
+                }
+                Payload::SearchBatch(batch, done) => self.apply_search_batch(batch, done),
                 Payload::Error(e) => {
-                    self.staging = None;
+                    self.refreshing = false;
                     self.state = LoadState::Failed(e.to_string());
                 }
+                _ => {}
             }
         }
         changed
     }
 
-    fn apply_batch(&mut self, batch: Vec<FileEntry>, done: bool) {
-        if let Some(staging) = self.staging.as_mut() {
-            staging.extend(batch);
-            if done {
-                let show_hidden = crate::display::opts().hidden;
-                let mut fresh = self.staging.take().unwrap_or_default();
-                fresh.retain(|e| show_hidden || !e.is_hidden());
-                self.all = fresh;
-                self.resort();
-                self.state = LoadState::Ready;
-                self.cancel = None;
-            }
-            return;
+    fn apply_sorted_listing(
+        &mut self,
+        mut entries: Vec<FileEntry>,
+        sort: SortKey,
+        descending: bool,
+    ) {
+        if sort != self.sort || descending != self.descending {
+            sort_entries(&mut entries, self.sort, self.descending);
         }
-        let first = self.all.is_empty();
-        let show_hidden = crate::display::opts().hidden;
-        let start = self.all.len();
-        self.all
-            .extend(batch.into_iter().filter(|e| show_hidden || !e.is_hidden()));
-        // Sort the first screenful immediately and everything once complete; intermediate
-        // batches are appended to keep huge folders responsive.
-        if first || done {
-            self.resort();
+        if self.filter.is_empty() {
+            self.all = None;
+            self.entries = entries;
         } else {
-            let needle = self.filter.to_lowercase();
-            let added = self.all[start..]
-                .iter()
-                .filter(|e| matches(e, &needle))
-                .cloned();
-            self.entries.extend(added);
+            self.all = Some(entries);
+            self.refilter();
+        }
+    }
+
+    fn apply_search_batch(&mut self, batch: Vec<FileEntry>, done: bool) {
+        let show_hidden = crate::display::opts().hidden;
+        let filtered: Vec<FileEntry> = batch
+            .into_iter()
+            .filter(|e| show_hidden || !e.is_hidden())
+            .collect();
+        if let Some(all) = self.all.as_mut() {
+            all.extend(filtered);
+        } else {
+            self.entries.extend(filtered);
         }
         if done {
+            self.resort();
             self.state = LoadState::Ready;
             self.cancel = None;
         }
     }
 
     pub fn resort(&mut self) {
-        sort_entries(&mut self.all, self.sort, self.descending);
-        self.refilter();
+        if let Some(all) = self.all.as_mut() {
+            sort_entries(all, self.sort, self.descending);
+            self.refilter();
+        } else {
+            sort_entries(&mut self.entries, self.sort, self.descending);
+        }
     }
 
     /// Sets the search filter and recomputes the visible entries.
     pub fn set_filter(&mut self, query: &str) {
         self.filter = query.to_owned();
+        if self.filter.is_empty() {
+            if let Some(full) = self.all.take() {
+                self.entries = full;
+            }
+            return;
+        }
+        if self.all.is_none() {
+            self.all = Some(std::mem::take(&mut self.entries));
+        }
         self.refilter();
     }
 
@@ -282,13 +300,15 @@ impl DirModel {
 
     /// Entries listed before filtering.
     pub fn total(&self) -> usize {
-        self.all.len()
+        self.all.as_ref().map_or(self.entries.len(), Vec::len)
     }
 
     fn refilter(&mut self) {
         let needle = self.filter.to_lowercase();
-        self.entries = self
-            .all
+        let Some(all) = self.all.as_ref() else {
+            return;
+        };
+        self.entries = all
             .iter()
             .filter(|e| matches(e, &needle))
             .cloned()

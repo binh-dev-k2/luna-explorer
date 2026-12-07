@@ -266,7 +266,7 @@ impl Scene {
         let mut painted = 0;
         for range in missing_ranges(&self.pane.valid, &want) {
             painted += range.len();
-            self.paint_rows(fonts, icons, entries, range, style)?;
+            self.paint_row_range(fonts, icons, entries, range, style)?;
         }
         if self.pane.valid != want {
             self.pane.valid = want.clone();
@@ -295,7 +295,7 @@ impl Scene {
             .into_iter()
             .filter(|r| self.pane.valid.contains(r))
         {
-            self.paint_rows(fonts, icons, entries, row..row + 1, style)?;
+            self.paint_row_range(fonts, icons, entries, row..row + 1, style)?;
         }
         Ok(())
     }
@@ -311,7 +311,7 @@ impl Scene {
         if self.pane.valid.is_empty() {
             return Ok(());
         }
-        self.paint_rows(fonts, icons, entries, self.pane.valid.clone(), style)
+        self.paint_row_range(fonts, icons, entries, self.pane.valid.clone(), style)
     }
 
     fn rows_rect(&self, row_h: f32, range: &Range<usize>) -> RECT {
@@ -323,7 +323,11 @@ impl Scene {
         }
     }
 
-    fn paint_rows(
+    pub fn valid_rows(&self) -> Range<usize> {
+        self.pane.valid.clone()
+    }
+
+    pub fn paint_row_range(
         &self,
         fonts: &Fonts,
         icons: &IconCache,

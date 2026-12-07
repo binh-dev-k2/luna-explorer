@@ -118,11 +118,19 @@ pub fn paint_tile(
         None => {
             let icon = g.icon_px;
             let (ix, iy) = (x0 + (g.tile_w - icon) / 2.0, by + (bh - icon) / 2.0);
+            let dest = px_rect(ix, iy, ix + icon, iy + icon);
             if let Some(bmp) = st
                 .own_icon(p, icons, e, icon)
                 .or_else(|| icons.get_large(p.dc, e))
             {
-                draw(p, &bmp, px_rect(ix, iy, ix + icon, iy + icon));
+                draw(p, &bmp, dest);
+            } else {
+                crate::paint::paint_glyph(
+                    p,
+                    dest,
+                    crate::paint::entry_glyph(e),
+                    crate::paint::icon_color(e),
+                );
             }
         }
     }

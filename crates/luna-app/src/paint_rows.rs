@@ -175,10 +175,12 @@ fn paint_detail_row(
         .or_else(|| icons.get(p.dc, e))
     {
         Some(bmp) => draw(p, &bmp, dest),
-        None => {
-            let radius = if e.is_dir { 3.0 * s } else { 2.0 * s };
-            p.fill_round(dest, radius, crate::paint::icon_color(e));
-        }
+        None => crate::paint::paint_glyph(
+            p,
+            dest,
+            crate::paint::entry_glyph(e),
+            crate::paint::icon_color(e),
+        ),
     }
     paint_cloud_badge(
         p,
