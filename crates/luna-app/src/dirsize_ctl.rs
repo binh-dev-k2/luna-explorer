@@ -257,14 +257,7 @@ mod tests {
         fs::create_dir(&sub).unwrap();
         fs::write(sub.join("data.bin"), [7u8; 256]).unwrap();
 
-        let entries = vec![FileEntry {
-            name: "alpha".into(),
-            size: 0,
-            modified: 100,
-            created: 100,
-            attrs: 0x10,
-            is_dir: true,
-        }];
+        let entries = vec![FileEntry::new("alpha".into(), true, 0, 100, 100, 0x10)];
         let mut state = DirSizeState::default();
         let dir_str = dir.path().to_string_lossy().into_owned();
         state.schedule(&dir_str, &entries, HWND::default());

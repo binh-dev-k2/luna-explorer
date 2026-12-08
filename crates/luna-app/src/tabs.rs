@@ -53,6 +53,7 @@ impl App {
         self.hover = None;
         self.search_active = false;
         self.flash = None;
+        let _ = self.dismiss_filter_popup();
         // A background refresh (or deferred scroll restore) finishes once entries land.
         self.restore = if needs_open && state.offset > 0.0 {
             Some(Restore {
@@ -157,6 +158,7 @@ impl App {
             self.flash = Some("Opened in new tab".to_owned());
         }
         self.dirty_chrome = true;
+        self.scroll_active_tab_into_view();
         self.save_session();
         Ok(())
     }
@@ -174,6 +176,7 @@ impl App {
             None => Ok(()),
         };
         if res.is_ok() {
+            self.scroll_active_tab_into_view();
             self.save_session();
         }
         res
@@ -234,10 +237,54 @@ impl App {
 
     pub(super) fn on_tab_hit(&mut self, hit: TabHit) -> Result<()> {
         match hit {
-            TabHit::Tab(i) => self.switch_tab(i),
-            TabHit::Close(i) => self.close_tab(i),
-            TabHit::New => self.new_tab(HOME.to_owned(), true),
+            TabHit::SidebarToggle => self.toggle_sidebar(),
+            TabHit::Tab(i) => {
+                self.switch_tab(i)?;
+                self.scroll_active_tab_into_view();
+                Ok(())
+            }
+            TabHit::Close(i) => {
+                self.close_tab(i)?;
+                self.scroll_active_tab_into_view();
+                Ok(())
+            }
+            TabHit::New => {
+                self.new_tab(HOME.to_owned(), true)?;
+                self.scroll_active_tab_into_view();
+                Ok(())
+            }
+            TabHit::ScrollLeft => self.scroll_tabs_by(-140.0 * self.scene.scale),
+            TabHit::ScrollRight => self.scroll_tabs_by(140.0 * self.scene.scale),
         }
+    }
+
+    pub(super) fn scroll_active_tab_into_view(&mut self) {
+        let next = crate::tabstrip::ensure_tab_visible(
+            self.tabs.len(),
+            self.active_tab,
+            self.scene.width as f32,
+            self.scene.scale,
+            self.tab_scroll_x,
+        );
+        if (next - self.tab_scroll_x).abs() > 0.5 {
+            self.tab_scroll_x = next;
+            self.dirty_tabs = true;
+        }
+    }
+
+    pub(super) fn scroll_tabs_by(&mut self, delta: f32) -> Result<()> {
+        let strip = crate::tabstrip::layout_scrolled(
+            self.tabs.len(),
+            self.scene.width as f32,
+            self.scene.scale,
+            self.tab_scroll_x + delta,
+        );
+        if (strip.scroll_x - self.tab_scroll_x).abs() > 0.5 {
+            self.tab_scroll_x = strip.scroll_x;
+            self.dirty_tabs = true;
+            self.request_frame();
+        }
+        Ok(())
     }
 
     /// Folder shown by tab `i`.
@@ -284,10 +331,12 @@ impl App {
             home: &home,
             active: self.active_tab,
             hot: self.tab_hot,
+            scroll_x: self.tab_scroll_x,
             caption_hot: self.titlebar.hot,
             caption_pressed: self.titlebar.pressed,
             maximized: crate::app::titlebar::is_maximized(self.hwnd),
             window_active: self.titlebar.active,
+            sidebar_collapsed: self.scene.sidebar_collapsed,
         };
         self.scene.paint_tabs(&self.gpu, &self.fonts, &view)
     }
@@ -323,7 +372,8 @@ impl App {
     pub(super) fn on_middle_click(&mut self, x: f32, y: f32) -> Result<()> {
         match self.hit(x, y) {
             Hit::Tab(crate::tabstrip::TabHit::Tab(i) | crate::tabstrip::TabHit::Close(i)) => {
-                self.close_tab(i)?
+                self.close_tab(i)?;
+                self.scroll_active_tab_into_view();
             }
             Hit::List if !self.is_recycle() => {
                 let row = self.item_at(x, y - self.scene.list_top() as f32);

@@ -5,14 +5,14 @@ use luna_core::FileEntry;
 use std::time::{Duration, Instant};
 
 fn entry(name: &str, is_dir: bool) -> FileEntry {
-    FileEntry {
-        name: name.to_owned(),
+    FileEntry::new(
+        name.to_owned(),
         is_dir,
-        size: if is_dir { 0 } else { 10 },
-        modified: 0,
-        created: 0,
-        attrs: 0,
-    }
+        if is_dir { 0 } else { 10 },
+        0,
+        0,
+        0,
+    )
 }
 
 fn names(m: &DirModel) -> Vec<&str> {

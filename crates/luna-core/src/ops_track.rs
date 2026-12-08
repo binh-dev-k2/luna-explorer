@@ -195,6 +195,9 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         _: Ref<IShellItem>,
         _: &PCWSTR,
     ) -> windows::core::Result<()> {
+        if !crate::task_ops::sink_checkpoint() {
+            return Err(windows::core::Error::from(HRESULT(0x8027_0000_u32 as i32)));
+        }
         Ok(())
     }
     fn PostMoveItem(
@@ -219,6 +222,9 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         _: Ref<IShellItem>,
         _: &PCWSTR,
     ) -> windows::core::Result<()> {
+        if !crate::task_ops::sink_checkpoint() {
+            return Err(windows::core::Error::from(HRESULT(0x8027_0000_u32 as i32)));
+        }
         Ok(())
     }
     fn PostCopyItem(
@@ -237,6 +243,9 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         Ok(())
     }
     fn PreDeleteItem(&self, _: u32, _: Ref<IShellItem>) -> windows::core::Result<()> {
+        if !crate::task_ops::sink_checkpoint() {
+            return Err(windows::core::Error::from(HRESULT(0x8027_0000_u32 as i32)));
+        }
         Ok(())
     }
     fn PostDeleteItem(
@@ -277,7 +286,11 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         }
         Ok(())
     }
-    fn UpdateProgress(&self, _: u32, _: u32) -> windows::core::Result<()> {
+    fn UpdateProgress(&self, iworktotal: u32, iworkssofar: u32) -> windows::core::Result<()> {
+        if !crate::task_ops::sink_checkpoint() {
+            return Err(windows::core::Error::from(HRESULT(0x8027_0000_u32 as i32)));
+        }
+        crate::task_ops::sink_notify(iworkssofar, iworktotal, self.changes.borrow().len());
         Ok(())
     }
     fn ResetTimer(&self) -> windows::core::Result<()> {

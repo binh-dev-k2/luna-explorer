@@ -96,6 +96,18 @@ impl App {
             self.settings_wheel(delta)?;
             return Ok(true);
         }
+        if self.tool_wheel(pt.x as f32, pt.y as f32, delta)? {
+            return Ok(true);
+        }
+        if self.filter_popup_wheel(pt.x as f32, pt.y as f32, delta)?
+            || self.tasks_wheel(pt.x as f32, pt.y as f32, delta)?
+        {
+            return Ok(true);
+        }
+        if (pt.y as f32) < self.scene.tabs_h() as f32 {
+            self.scroll_tabs_by(-(f32::from(delta) / 120.0 * 96.0 * self.scene.scale))?;
+            return Ok(true);
+        }
         if self.preview_wheel(pt.x as f32, pt.y as f32, delta) {
             return Ok(true);
         }
@@ -200,7 +212,7 @@ impl App {
         for vr in rows {
             for idx in self.entry_indices_in_vrow(vr) {
                 if let Some(e) = self.model.entries.get(idx) {
-                    if !e.is_dir && has_thumbnail(&e.ext()) {
+                    if !e.is_dir && has_thumbnail(e.ext()) {
                         let full = path::join(&self.model.path, &e.name);
                         keep.insert(cache_key(&full, e.modified, px, Want::Thumb));
                     }
@@ -241,12 +253,12 @@ impl App {
                 continue;
             }
             let ext = e.ext();
-            if allow_thumbs && has_thumbnail(&ext) {
+            if allow_thumbs && has_thumbnail(ext) {
                 let full = path::join(&self.model.path, &e.name);
                 self.icons
                     .thumbs
                     .ensure_queued(&full, e.modified, thumb_px, Want::Thumb);
-            } else if crate::thumb_store::has_own_icon(&ext) {
+            } else if crate::thumb_store::has_own_icon(ext) {
                 let full = path::join(&self.model.path, &e.name);
                 self.icons
                     .thumbs

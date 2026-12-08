@@ -13,15 +13,17 @@ pub enum SettingsTab {
     Preview,
     System,
     Launcher,
+    Benchmark,
     App,
 }
 
-pub const TABS: [SettingsTab; 6] = [
+pub const TABS: [SettingsTab; 7] = [
     SettingsTab::Appearance,
     SettingsTab::Files,
     SettingsTab::Preview,
     SettingsTab::System,
     SettingsTab::Launcher,
+    SettingsTab::Benchmark,
     SettingsTab::App,
 ];
 
@@ -33,6 +35,7 @@ impl SettingsTab {
             Self::Preview => "Preview",
             Self::System => "Search & System",
             Self::Launcher => "Launcher",
+            Self::Benchmark => "Benchmark",
             Self::App => "About & Updates",
         }
     }
@@ -40,10 +43,11 @@ impl SettingsTab {
     pub fn glyph(self) -> &'static str {
         match self {
             Self::Appearance => "\u{E790}",
-            Self::Files => "\u{E8B7}",
+            Self::Files => "\u{F12B}",
             Self::Preview => "\u{E8A1}",
             Self::System => "\u{E713}",
             Self::Launcher => "\u{E721}",
+            Self::Benchmark => "\u{E9D9}",
             Self::App => "\u{E946}",
         }
     }
@@ -106,9 +110,16 @@ pub enum Choice {
     LauncherGlobal(bool),
     RecordHotkey,
     ResetHotkey,
+    GitStatus(bool),
+    ClearGitTrust,
+    UnhideLauncherItem(usize),
+    ClearLauncherHidden,
+    ClearAdminLog,
     Install,
     Updates,
     ResetColumns,
+    RunBenchmark,
+    StopBenchmark,
     Close,
 }
 
@@ -151,6 +162,7 @@ pub fn selected(c: Choice, d: &Display) -> bool {
         Choice::IndexSystemFolders(b) => d.index_system_folders == b,
         Choice::IndexPaused(b) => d.index_paused == b,
         Choice::RememberHistory(b) => d.remember_history == b,
+        Choice::GitStatus(b) => d.git_status == b,
         Choice::Autostart(b) => d.autostart == b,
         Choice::LauncherGlobal(b) => d.launcher_global_hotkey == b,
         Choice::DefaultFm(b) => d.default_fm == b,

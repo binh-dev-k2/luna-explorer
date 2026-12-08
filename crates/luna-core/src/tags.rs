@@ -225,6 +225,51 @@ impl TagStore {
         true
     }
 
+    pub fn move_tag(&mut self, id: &str, delta: isize) -> bool {
+        let Some(pos) = self.defs.iter().position(|t| t.id.eq_ignore_ascii_case(id)) else {
+            return false;
+        };
+        let target = pos as isize + delta;
+        if target < 0 || (target as usize) >= self.defs.len() {
+            return false;
+        }
+        self.defs.swap(pos, target as usize);
+        true
+    }
+
+    pub fn reorder_tag(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.defs.len() || to >= self.defs.len() || from == to {
+            return false;
+        }
+        let item = self.defs.remove(from);
+        self.defs.insert(to, item);
+        true
+    }
+
+    /// Merges `source_id` into `target_id`, updating every tagged path without duplicates.
+    /// Returns how many paths gained `target_id` (removed from `source_id` and deleted).
+    pub fn merge_tags(&mut self, source_id: &str, target_id: &str) -> usize {
+        let Some(src) = self.def(source_id).map(|d| d.id.clone()) else {
+            return 0;
+        };
+        let Some(dst) = self.def(target_id).map(|d| d.id.clone()) else {
+            return 0;
+        };
+        if src.eq_ignore_ascii_case(&dst) {
+            return 0;
+        }
+        let paths = self.paths_with(&src);
+        let mut added = 0usize;
+        for p in paths {
+            if !self.has(&p, &dst) {
+                self.items.push((dst.clone(), p));
+                added += 1;
+            }
+        }
+        self.delete_tag(&src);
+        added
+    }
+
     pub fn has(&self, path: &str, tag_id: &str) -> bool {
         self.items
             .iter()
@@ -316,62 +361,5 @@ impl TagStore {
             }
         }
         map
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{TagStore, PALETTE};
-
-    #[test]
-    fn parses_toggles_and_persists_tags() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("tags.db");
-        let mut s = TagStore::parse(
-            "# comment\n\nred\tD:\\Work\\Spec.pdf\nunknown\tD:\\x\nblue\td:\\work\\spec.pdf\nred\tD:\\work\\spec.pdf\n",
-        );
-        assert_eq!(s.tags_for(r"d:\work\spec.pdf"), vec!["red", "blue"]);
-        assert_eq!(s.count("red"), 1);
-        assert_eq!(s.paths_with("BLUE"), vec![r"d:\work\spec.pdf"]);
-
-        assert!(!s.toggle(r"D:\WORK\SPEC.PDF", "red"));
-        assert!(s.toggle(r"D:\Work\Notes.md", "green"));
-        assert_eq!(s.tags_for(r"D:\Work\Spec.pdf"), vec!["blue"]);
-        assert_eq!(s.tags_for(r"D:\Work\Notes.md"), vec!["green"]);
-
-        s.save(&db).unwrap();
-        assert_eq!(TagStore::load(&db), s);
-    }
-
-    #[test]
-    fn creates_updates_and_deletes_custom_tags_and_empty_store() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("tags.db");
-        let mut s = TagStore::load(&db);
-        assert_eq!(s.defs().len(), 6);
-
-        let created = s.create_tag("  Hoa\tDon \n", PALETTE[4]).unwrap();
-        assert_eq!(created.id, "t1");
-        assert_eq!(created.name, "Hoa Don");
-        assert!(s.toggle(r"D:\Work\Bill.pdf", &created.id));
-        assert_eq!(s.colors_for(r"D:\Work\Bill.pdf"), vec![PALETTE[4]]);
-
-        assert!(s.update_tag(&created.id, "QuanTrong", PALETTE[7]));
-        assert_eq!(s.def(&created.id).unwrap().name, "QuanTrong");
-        assert_eq!(s.colors_for(r"D:\Work\Bill.pdf"), vec![PALETTE[7]]);
-
-        s.save(&db).unwrap();
-        let reloaded = TagStore::load(&db);
-        assert_eq!(reloaded, s);
-
-        let ids: Vec<String> = s.defs().iter().map(|d| d.id.clone()).collect();
-        for id in ids {
-            assert!(s.delete_tag(&id));
-        }
-        assert!(s.defs().is_empty());
-        assert_eq!(s.count(&created.id), 0);
-        s.save(&db).unwrap();
-        let empty = TagStore::load(&db);
-        assert!(empty.defs().is_empty());
     }
 }

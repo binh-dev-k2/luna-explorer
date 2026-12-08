@@ -58,6 +58,10 @@ fn hittest_distinguishes_resize_caption_tabs_and_buttons() {
         Some(HTCAPTION as isize)
     );
     assert_eq!(
+        hit_test_client(20.0, 18.0, 1200.0, 38.0, 1.0, false, false, 1),
+        Some(HTCLIENT as isize)
+    );
+    assert_eq!(
         hit_test_client(60.0, 18.0, 1200.0, 38.0, 1.0, false, false, 1),
         Some(HTCLIENT as isize)
     );

@@ -30,6 +30,8 @@ impl DirModel {
         self.all = None;
         self.refreshing = false;
         self.filter.clear();
+        self.facet_filter.clear();
+        self.stats_gen += 1;
         self.search_scope = scope;
         self.searching = Some(query.to_owned());
         self.state = LoadState::Loading;
@@ -87,6 +89,7 @@ impl DirModel {
                     all.remove(p);
                 }
             }
+            self.stats_gen += 1;
         }
     }
 

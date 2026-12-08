@@ -50,7 +50,7 @@ fn path_key(path: &str) -> String {
 }
 
 /// Cache key for an entry's icon without heap allocation for folders/plain files.
-fn icon_key_cow(entry: &FileEntry) -> std::borrow::Cow<'static, str> {
+fn icon_key_cow(entry: &FileEntry) -> std::borrow::Cow<'_, str> {
     if entry.is_dir {
         return std::borrow::Cow::Borrowed("<dir>");
     }
@@ -58,7 +58,7 @@ fn icon_key_cow(entry: &FileEntry) -> std::borrow::Cow<'static, str> {
     if ext.is_empty() {
         std::borrow::Cow::Borrowed("<file>")
     } else {
-        std::borrow::Cow::Owned(ext)
+        std::borrow::Cow::Borrowed(ext)
     }
 }
 
@@ -79,8 +79,10 @@ pub(super) fn probe_name(key: &str) -> String {
 
 enum Slot {
     Pending,
-    Pixels(Image),
-    Bitmap(ID2D1Bitmap1),
+    Ready {
+        pixels: Image,
+        bitmap: Option<ID2D1Bitmap1>,
+    },
     Missing,
 }
 
@@ -119,11 +121,14 @@ impl IconCache {
         had_pending
     }
 
-    /// Discards GPU-bound D2D bitmaps (e.g. adapter/device recreation) while keeping pending/raw state.
+    /// Discards GPU-bound D2D bitmaps (e.g. adapter/device recreation) while keeping decoded pixels
+    /// in RAM so icons recreate synchronously on the next paint without waiting on the worker.
     pub fn drop_gpu_bitmaps(&self) {
-        self.slots
-            .borrow_mut()
-            .retain(|_, s| !matches!(s, Slot::Bitmap(_)));
+        for slot in self.slots.borrow_mut().values_mut() {
+            if let Slot::Ready { bitmap, .. } = slot {
+                *bitmap = None;
+            }
+        }
         self.thumbs.drop_gpu_bitmaps();
     }
 
@@ -231,13 +236,24 @@ impl IconCache {
         let mut slots = self.slots.borrow_mut();
         let was_pending = matches!(slots.get(&reply.cache_key), Some(Slot::Pending));
         match reply.image {
-            Some(img) => {
-                slots.insert(reply.cache_key, Slot::Pixels(img));
+            Some(pixels) => {
+                slots.insert(
+                    reply.cache_key,
+                    Slot::Ready {
+                        pixels,
+                        bitmap: None,
+                    },
+                );
                 was_pending
             }
             None => {
                 if was_pending {
-                    slots.insert(reply.cache_key, Slot::Missing);
+                    if reply.cache_key.contains("<dir>") || reply.cache_key.contains("<file>") {
+                        // Allow transient startup failures on core folder/file icons to retry.
+                        slots.remove(&reply.cache_key);
+                    } else {
+                        slots.insert(reply.cache_key, Slot::Missing);
+                    }
                 }
                 false
             }
@@ -302,15 +318,16 @@ impl IconCache {
         F: FnOnce() -> IconReq,
     {
         let mut slots = self.slots.borrow_mut();
-        match slots.get(cache_key) {
-            Some(Slot::Bitmap(b)) => return Some(b.clone()),
-            Some(Slot::Pending | Slot::Missing) => return None,
-            Some(Slot::Pixels(img)) => {
-                let made = crate::thumb_store::bitmap(dc, img);
-                let slot = made.clone().map_or(Slot::Missing, Slot::Bitmap);
-                slots.insert(cache_key.to_owned(), slot);
+        match slots.get_mut(cache_key) {
+            Some(Slot::Ready {
+                bitmap: Some(b), ..
+            }) => return Some(b.clone()),
+            Some(Slot::Ready { pixels, bitmap }) => {
+                let made = crate::thumb_store::bitmap(dc, pixels);
+                *bitmap = made.clone();
                 return made;
             }
+            Some(Slot::Pending | Slot::Missing) => return None,
             None => {}
         }
         slots.insert(cache_key.to_owned(), Slot::Pending);
@@ -321,50 +338,5 @@ impl IconCache {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{icon_key, probe_name, worker::ShellIcons};
-    use luna_core::FileEntry;
-
-    fn file(name: &str, is_dir: bool) -> FileEntry {
-        FileEntry {
-            name: name.to_owned(),
-            is_dir,
-            size: 0,
-            modified: 0,
-            created: 0,
-            attrs: 0,
-        }
-    }
-
-    #[test]
-    fn icon_keys_handle_dirs_exts_and_no_ext() {
-        assert_eq!(icon_key(&file("src", true)), "<dir>");
-        assert_eq!(icon_key(&file("README", false)), "<file>");
-        assert_eq!(icon_key(&file("Note.TXT", false)), "txt");
-    }
-
-    #[test]
-    fn shell_returns_icons_for_folders_and_types() {
-        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-        use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
-        // SAFETY: Test thread initializes its own STA.
-        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        let shell = ShellIcons::new().expect("WIC + system image list");
-        for (key, is_dir) in [
-            ("<dir>", true),
-            ("txt", false),
-            ("<file>", false),
-            ("exe", false),
-        ] {
-            let icon = shell
-                .shell_icon(&probe_name(key), is_dir)
-                .expect("shell icon");
-            assert!(!icon.is_invalid());
-            assert!(shell.has_wic_bitmap(icon));
-            // SAFETY: Destroy the HICON retrieved above, once.
-            unsafe {
-                let _ = DestroyIcon(icon);
-            }
-        }
-    }
-}
+#[path = "icons_tests.rs"]
+mod tests;

@@ -1,5 +1,36 @@
-use super::{apply, fetch, fix_alpha, Cmd, Request, Want, MAX_QUEUE};
-use std::collections::VecDeque;
+use super::thumb_fetch::fix_alpha;
+use super::{fetch, Request, Want, MAX_QUEUE};
+use std::collections::{HashSet, VecDeque};
+
+enum Cmd {
+    Batch(Vec<Request>),
+    Retain(HashSet<String>),
+    Clear,
+}
+
+fn apply(queue: &mut VecDeque<Request>, cmd: Cmd) -> Vec<Request> {
+    match cmd {
+        Cmd::Clear => queue.drain(..).collect(),
+        Cmd::Retain(keep) => {
+            let (mut dropped, mut i) = (Vec::new(), 0);
+            while i < queue.len() {
+                if queue[i].want != Want::Thumb || keep.contains(&queue[i].key) {
+                    i += 1;
+                } else if let Some(r) = queue.remove(i) {
+                    dropped.push(r);
+                }
+            }
+            dropped
+        }
+        Cmd::Batch(batch) => {
+            for r in batch.into_iter().rev() {
+                queue.push_front(r);
+            }
+            let excess = queue.len().saturating_sub(MAX_QUEUE);
+            (0..excess).filter_map(|_| queue.pop_back()).collect()
+        }
+    }
+}
 
 fn req(k: &str) -> Request {
     Request {

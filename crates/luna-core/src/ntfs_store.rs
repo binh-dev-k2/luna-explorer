@@ -1,13 +1,22 @@
-//! In-memory NTFS search index, incremental USN updates, fast lookup, and binary store.
+//! Compact Struct-of-Arrays (SoA) NTFS/tree search index, shared NameTable,
+//! parallel unique-name search, and incremental USN/folder update helpers.
+
+#[path = "ntfs_store_delta.rs"]
+mod delta;
+#[path = "ntfs_store_io.rs"]
+mod io;
+
+pub use io::default_path;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::{settings, CoreError};
+use crate::fuzzy::fold_vi_ascii;
+use crate::ntfs_soa::{NameInterner, NameTable, ATTR_DIR, ATTR_TOMBSTONE, ROOT_PARENT};
+use crate::CoreError;
 
-const MAGIC: &[u8; 8] = b"LUNAIDX1";
 pub(crate) const MFT_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
-const ROOT_REF: u64 = 5;
+pub(crate) const ROOT_REF: u64 = 5;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IndexEntry {
@@ -34,14 +43,19 @@ pub struct UsnDelta {
     pub kind: UsnDeltaKind,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VolumeIndex {
     /// Volume drive prefix without trailing backslash, e.g. `"C:"` or `"D:"`.
     pub drive: String,
     pub journal_id: u64,
     pub next_usn: i64,
-    pub entries: Vec<IndexEntry>,
-    by_ref: HashMap<u64, usize>,
+    pub parent_id: Vec<u32>,
+    pub name_id: Vec<u32>,
+    pub attrs: Vec<u8>,
+    pub names: NameTable,
+    pub dir_refs: Vec<(u64, u32)>,
+    extra_refs: HashMap<u64, u32>,
+    active_count: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -63,45 +77,147 @@ impl VolumeIndex {
         next_usn: i64,
         entries: Vec<IndexEntry>,
     ) -> Self {
-        let mut out = Self {
+        let mut by_ref: HashMap<u64, u32> = HashMap::with_capacity(entries.len());
+        for (i, e) in entries.iter().enumerate() {
+            if !e.name.is_empty() {
+                by_ref.insert(e.file_ref & MFT_MASK, i as u32);
+            }
+        }
+        let mut interner = NameInterner::with_capacity(entries.len() / 2);
+        let mut parent_id = Vec::with_capacity(entries.len());
+        let mut name_id = Vec::with_capacity(entries.len());
+        let mut attrs = Vec::with_capacity(entries.len());
+        let mut dir_refs = Vec::new();
+        let mut extra_refs = HashMap::new();
+        let small = entries.len() <= 64_000;
+        for (i, e) in entries.iter().enumerate() {
+            let pid = match e.parent_ref & MFT_MASK {
+                0 | ROOT_REF => ROOT_PARENT,
+                pr => by_ref.get(&pr).copied().unwrap_or(ROOT_PARENT),
+            };
+            parent_id.push(pid);
+            name_id.push(interner.intern(&e.name));
+            let a = if e.is_dir { ATTR_DIR } else { 0 };
+            attrs.push(a);
+            if e.is_dir {
+                dir_refs.push((e.file_ref & MFT_MASK, i as u32));
+            }
+            if small && !e.name.is_empty() {
+                extra_refs.insert(e.file_ref & MFT_MASK, i as u32);
+            }
+        }
+        dir_refs.sort_unstable_by_key(|&(fref, _)| fref);
+        let mut names = interner.finish();
+        names.shrink_to_fit();
+        parent_id.shrink_to_fit();
+        name_id.shrink_to_fit();
+        attrs.shrink_to_fit();
+        dir_refs.shrink_to_fit();
+        Self {
             drive: drive.into(),
             journal_id,
             next_usn,
-            entries,
-            by_ref: HashMap::new(),
-        };
-        out.rebuild_map();
-        out
+            parent_id,
+            name_id,
+            attrs,
+            names,
+            dir_refs,
+            extra_refs,
+            active_count: by_ref.len(),
+        }
     }
 
-    pub fn rebuild_map(&mut self) {
-        self.by_ref.clear();
-        self.by_ref.reserve(self.entries.len());
-        for (i, e) in self.entries.iter().enumerate() {
-            self.by_ref.insert(e.file_ref & MFT_MASK, i);
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_parts(
+        drive: String,
+        journal_id: u64,
+        next_usn: i64,
+        parent_id: Vec<u32>,
+        name_id: Vec<u32>,
+        attrs: Vec<u8>,
+        names: NameTable,
+        mut dir_refs: Vec<(u64, u32)>,
+    ) -> Self {
+        dir_refs.sort_unstable_by_key(|&(fref, _)| fref);
+        let active_count = attrs.iter().filter(|&&a| a & ATTR_TOMBSTONE == 0).count();
+        Self {
+            drive,
+            journal_id,
+            next_usn,
+            parent_id,
+            name_id,
+            attrs,
+            names,
+            dir_refs,
+            extra_refs: HashMap::new(),
+            active_count,
         }
+    }
+
+    pub fn active_len(&self) -> usize {
+        self.active_count
+    }
+
+    pub fn is_dir(&self, idx: usize) -> bool {
+        (self.attrs[idx] & ATTR_DIR) != 0
+    }
+
+    pub fn is_alive(&self, idx: usize) -> bool {
+        idx < self.attrs.len() && (self.attrs[idx] & ATTR_TOMBSTONE) == 0
+    }
+
+    pub fn name_of(&self, idx: usize) -> &str {
+        self.names.get(self.name_id[idx])
+    }
+
+    pub fn find_dir_id(&self, file_ref: u64) -> Option<u32> {
+        let key = file_ref & MFT_MASK;
+        self.dir_refs
+            .binary_search_by_key(&key, |&(r, _)| r)
+            .ok()
+            .map(|p| self.dir_refs[p].1)
+    }
+
+    pub fn memory_bytes(&self) -> usize {
+        self.drive.capacity()
+            + self.parent_id.capacity() * size_of::<u32>()
+            + self.name_id.capacity() * size_of::<u32>()
+            + self.attrs.capacity()
+            + self.names.memory_bytes()
+            + self.dir_refs.capacity() * size_of::<(u64, u32)>()
+    }
+
+    pub fn resolve_parent_dir(&self, parent_id: u32) -> Option<String> {
+        if parent_id == ROOT_PARENT {
+            return Some(format!("{}\\", self.drive));
+        }
+        self.resolve_path(parent_id as usize)
     }
 
     pub fn resolve_path(&self, idx: usize) -> Option<String> {
-        let entry = self.entries.get(idx)?;
-        if entry.name.is_empty() {
+        if !self.is_alive(idx) {
             return None;
         }
-        let mut parts = vec![entry.name.as_str()];
-        let mut parent = entry.parent_ref & MFT_MASK;
+        let leaf = self.name_of(idx);
+        if leaf.is_empty() {
+            return None;
+        }
+        let mut parts = vec![leaf];
+        let mut parent = self.parent_id[idx];
         for _ in 0..64 {
-            if parent == ROOT_REF || parent == 0 {
+            if parent == ROOT_PARENT {
                 break;
             }
-            let Some(&pi) = self.by_ref.get(&parent) else {
-                break;
-            };
-            let pe = &self.entries[pi];
-            if pe.name.is_empty() {
+            let pi = parent as usize;
+            if !self.is_alive(pi) {
+                return None;
+            }
+            let pname = self.name_of(pi);
+            if pname.is_empty() {
                 break;
             }
-            parts.push(pe.name.as_str());
-            let next = pe.parent_ref & MFT_MASK;
+            parts.push(pname);
+            let next = self.parent_id[pi];
             if next == parent {
                 break;
             }
@@ -116,48 +232,23 @@ impl VolumeIndex {
         Some(path)
     }
 
-    pub fn apply_deltas(&mut self, deltas: &[UsnDelta]) {
-        for d in deltas {
-            let key = d.file_ref & MFT_MASK;
-            match &d.kind {
-                UsnDeltaKind::Delete => {
-                    if let Some(&idx) = self.by_ref.get(&key) {
-                        self.entries[idx].name.clear();
-                        self.by_ref.remove(&key);
-                    }
-                }
-                UsnDeltaKind::Upsert {
-                    parent_ref,
-                    is_dir,
-                    name,
-                } => {
-                    if is_system_metafile(name, *parent_ref) {
-                        continue;
-                    }
-                    if let Some(&idx) = self.by_ref.get(&key) {
-                        self.entries[idx].parent_ref = *parent_ref;
-                        self.entries[idx].is_dir = *is_dir;
-                        self.entries[idx].name.clone_from(name);
-                    } else {
-                        let idx = self.entries.len();
-                        self.entries.push(IndexEntry {
-                            file_ref: key,
-                            parent_ref: *parent_ref & MFT_MASK,
-                            is_dir: *is_dir,
-                            name: name.clone(),
-                        });
-                        self.by_ref.insert(key, idx);
-                    }
-                }
-            }
-            if d.usn > self.next_usn {
-                self.next_usn = d.usn;
-            }
+    pub fn mark_tombstone(&mut self, idx: usize) {
+        if self.is_alive(idx) {
+            self.attrs[idx] |= ATTR_TOMBSTONE;
+            self.active_count = self.active_count.saturating_sub(1);
         }
-        if self.entries.len() > self.by_ref.len().saturating_mul(2).max(1024) {
-            self.entries.retain(|e| !e.name.is_empty());
-            self.rebuild_map();
-        }
+    }
+
+    pub(crate) fn set_active_len(&mut self, len: usize) {
+        self.active_count = len;
+    }
+
+    pub(crate) fn extra_refs_snapshot(&self) -> Vec<(u64, u32)> {
+        self.extra_refs.iter().map(|(&k, &v)| (k, v)).collect()
+    }
+
+    pub(crate) fn restore_extra_refs(&mut self, pairs: Vec<(u64, u32)>) {
+        self.extra_refs.extend(pairs);
     }
 }
 
@@ -170,16 +261,18 @@ pub fn is_system_metafile(name: &str, parent_ref: u64) -> bool {
 
 impl SearchIndex {
     pub fn total_entries(&self) -> usize {
-        self.volumes.iter().map(|v| v.by_ref.len()).sum()
+        self.volumes.iter().map(VolumeIndex::active_len).sum()
     }
 
-    /// Searches all indexed volumes for `query` (requires >= 2 characters), returning up to `limit`.
+    pub fn memory_bytes(&self) -> usize {
+        self.volumes.iter().map(VolumeIndex::memory_bytes).sum()
+    }
+
+    /// Searches all indexed volumes for `query` (>= 2 folded chars) via parallel unique-name matching.
     pub fn search(&self, query: &str, limit: usize) -> Vec<IndexHit> {
         self.search_filtered(query, limit, |_| true)
     }
 
-    /// Searches indexed volumes and filters out entries whose parent folder the current user
-    /// lacks permission to list, checking via `cache`.
     pub fn search_accessible(
         &self,
         query: &str,
@@ -189,33 +282,49 @@ impl SearchIndex {
         self.search_filtered(query, limit, |p| cache.can_list_parent(p))
     }
 
-    fn search_filtered(
+    pub fn search_filtered(
         &self,
         query: &str,
         limit: usize,
         mut allow: impl FnMut(&str) -> bool,
     ) -> Vec<IndexHit> {
-        let q = query.trim().to_lowercase();
+        let q = fold_vi_ascii(query.trim());
         if q.chars().count() < 2 || limit == 0 {
             return Vec::new();
         }
         let mut ranked: Vec<(u8, usize, usize, usize)> = Vec::new();
         for (vi, vol) in self.volumes.iter().enumerate() {
-            for (ei, e) in vol.entries.iter().enumerate() {
-                if e.name.is_empty() || is_system_metafile(&e.name, e.parent_ref) {
-                    continue;
+            let name_tiers = vol.names.match_parallel(&|name| {
+                if name.is_empty() || name == "." || name == ".." {
+                    return 0;
                 }
-                let lower = e.name.to_lowercase();
-                let tier = if lower.starts_with(&q) {
+                let folded = fold_vi_ascii(name);
+                if folded.starts_with(&q) {
                     3
-                } else if lower.split([' ', '-', '_', '.']).any(|w| w.starts_with(&q)) {
+                } else if folded
+                    .split([' ', '-', '_', '.'])
+                    .any(|w| w.starts_with(&q))
+                {
                     2
-                } else if lower.contains(&q) {
+                } else if folded.contains(&q) {
                     1
                 } else {
+                    0
+                }
+            });
+            for (ei, (&nid, &attr)) in vol.name_id.iter().zip(vol.attrs.iter()).enumerate() {
+                if (attr & ATTR_TOMBSTONE) != 0 {
                     continue;
-                };
-                ranked.push((tier, e.name.len(), vi, ei));
+                }
+                let tier = name_tiers.get(nid as usize).copied().unwrap_or(0);
+                if tier == 0 {
+                    continue;
+                }
+                let name = vol.names.get(nid);
+                if name.starts_with('$') && vol.parent_id[ei] == ROOT_PARENT {
+                    continue;
+                }
+                ranked.push((tier, name.len(), vi, ei));
             }
         }
         ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
@@ -227,9 +336,9 @@ impl SearchIndex {
             let vol = &self.volumes[vi];
             if let Some(path) = vol.resolve_path(ei).filter(|p| allow(p)) {
                 out.push(IndexHit {
-                    name: vol.entries[ei].name.clone(),
+                    name: vol.name_of(ei).to_owned(),
                     path,
-                    is_dir: vol.entries[ei].is_dir,
+                    is_dir: vol.is_dir(ei),
                 });
             }
         }
@@ -237,31 +346,7 @@ impl SearchIndex {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), CoreError> {
-        let shown = path.to_string_lossy().into_owned();
-        let io = |_| CoreError::InvalidPath(shown.clone());
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(io)?;
-        }
-        let mut buf = Vec::with_capacity(64 * 1024);
-        buf.extend_from_slice(MAGIC);
-        buf.extend_from_slice(&(self.volumes.len() as u32).to_le_bytes());
-        for vol in &self.volumes {
-            write_str(&mut buf, &vol.drive);
-            buf.extend_from_slice(&vol.journal_id.to_le_bytes());
-            buf.extend_from_slice(&vol.next_usn.to_le_bytes());
-            let active: Vec<&IndexEntry> =
-                vol.entries.iter().filter(|e| !e.name.is_empty()).collect();
-            buf.extend_from_slice(&(active.len() as u32).to_le_bytes());
-            for e in active {
-                buf.extend_from_slice(&(e.file_ref & MFT_MASK).to_le_bytes());
-                buf.extend_from_slice(&(e.parent_ref & MFT_MASK).to_le_bytes());
-                buf.push(u8::from(e.is_dir));
-                write_str(&mut buf, &e.name);
-            }
-        }
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, &buf).map_err(io)?;
-        std::fs::rename(&tmp, path).map_err(io)
+        io::save(self, path)
     }
 
     pub fn load(path: &Path) -> Option<Self> {
@@ -270,73 +355,8 @@ impl SearchIndex {
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() < 12 || &bytes[..8] != MAGIC {
-            return None;
-        }
-        let mut off = 8;
-        let vol_count = read_u32(bytes, &mut off)? as usize;
-        if vol_count > 64 {
-            return None;
-        }
-        let mut volumes = Vec::with_capacity(vol_count);
-        for _ in 0..vol_count {
-            let drive = read_str(bytes, &mut off)?;
-            let journal_id = read_u64(bytes, &mut off)?;
-            let next_usn = read_u64(bytes, &mut off)? as i64;
-            let count = read_u32(bytes, &mut off)? as usize;
-            let mut entries = Vec::with_capacity(count.min(1_000_000));
-            for _ in 0..count {
-                let file_ref = read_u64(bytes, &mut off)?;
-                let parent_ref = read_u64(bytes, &mut off)?;
-                let is_dir = *bytes.get(off)? != 0;
-                off += 1;
-                let name = read_str(bytes, &mut off)?;
-                entries.push(IndexEntry {
-                    file_ref,
-                    parent_ref,
-                    is_dir,
-                    name,
-                });
-            }
-            volumes.push(VolumeIndex::new(drive, journal_id, next_usn, entries));
-        }
-        Some(Self { volumes })
+        io::decode(bytes)
     }
-}
-
-pub fn default_path() -> Option<PathBuf> {
-    settings::default_path().and_then(|p| p.parent().map(|d| d.join("search.idx")))
-}
-
-fn write_str(buf: &mut Vec<u8>, s: &str) {
-    let bytes = s.as_bytes();
-    let len = bytes.len().min(u16::MAX as usize);
-    buf.extend_from_slice(&(len as u16).to_le_bytes());
-    buf.extend_from_slice(&bytes[..len]);
-}
-
-fn read_u32(bytes: &[u8], off: &mut usize) -> Option<u32> {
-    let end = off.checked_add(4)?;
-    let arr: [u8; 4] = bytes.get(*off..end)?.try_into().ok()?;
-    *off = end;
-    Some(u32::from_le_bytes(arr))
-}
-
-fn read_u64(bytes: &[u8], off: &mut usize) -> Option<u64> {
-    let end = off.checked_add(8)?;
-    let arr: [u8; 8] = bytes.get(*off..end)?.try_into().ok()?;
-    *off = end;
-    Some(u64::from_le_bytes(arr))
-}
-
-fn read_str(bytes: &[u8], off: &mut usize) -> Option<String> {
-    let end = off.checked_add(2)?;
-    let len = u16::from_le_bytes(bytes.get(*off..end)?.try_into().ok()?) as usize;
-    *off = end;
-    let str_end = off.checked_add(len)?;
-    let slice = bytes.get(*off..str_end)?;
-    *off = str_end;
-    std::str::from_utf8(slice).ok().map(str::to_owned)
 }
 
 #[cfg(test)]

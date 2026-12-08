@@ -37,7 +37,7 @@ impl MillerCol {
         }
     }
 
-    fn sync_pending(&mut self) {
+    fn sync_pending(&mut self, list_h: f32, row_h: f32) {
         if self.model.is_busy() {
             return;
         }
@@ -47,6 +47,13 @@ impl MillerCol {
                 .entries
                 .iter()
                 .position(|e| e.name.eq_ignore_ascii_case(&name));
+            if let Some(idx) = self.selected {
+                if list_h > 0.0 && row_h > 0.0 {
+                    let max_s = (self.model.entries.len() as f32 * row_h - list_h).max(0.0);
+                    let ideal = idx as f32 * row_h - (list_h - row_h) * 0.5;
+                    self.scroll = ideal.clamp(0.0, max_s);
+                }
+            }
         } else if self.selected.is_none() && !self.model.entries.is_empty() {
             self.selected = Some(0);
         }
@@ -153,12 +160,14 @@ impl App {
             return Ok(());
         }
         let mut changed = false;
+        let list_h = self.scene.list_height();
+        let row_h = row_height_px(crate::display::opts().density, self.scene.scale);
         for col in &mut self.view2.miller.cols {
             let busy_before = col.model.is_busy();
             if col.model.drain() {
                 changed = true;
                 if busy_before && !col.model.is_busy() {
-                    col.sync_pending();
+                    col.sync_pending(list_h, row_h);
                 }
             }
         }
@@ -331,6 +340,35 @@ impl App {
                 self.request_frame_ok().map(|()| true)
             }
             _ => Ok(false),
+        }
+    }
+
+    pub(super) fn reveal_in_active_miller_col(&mut self, name: &str) {
+        let m = &mut self.view2.miller;
+        let Some(col) = m.cols.get_mut(m.active) else {
+            return;
+        };
+        if col.model.is_busy() {
+            col.pending_select_name = Some(name.to_owned());
+            return;
+        }
+        let Some(idx) = col
+            .model
+            .entries
+            .iter()
+            .position(|e| e.name.eq_ignore_ascii_case(name))
+        else {
+            col.pending_select_name = Some(name.to_owned());
+            return;
+        };
+        self.select_in_active_col(idx);
+        let list_h = self.scene.list_height();
+        let row_h = row_height_px(crate::display::opts().density, self.scene.scale);
+        if let Some(c) = self.view2.miller.cols.get_mut(self.view2.miller.active) {
+            if list_h > 0.0 && row_h > 0.0 {
+                let max_s = (c.model.entries.len() as f32 * row_h - list_h).max(0.0);
+                c.scroll = (idx as f32 * row_h - (list_h - row_h) * 0.5).clamp(0.0, max_s);
+            }
         }
     }
 

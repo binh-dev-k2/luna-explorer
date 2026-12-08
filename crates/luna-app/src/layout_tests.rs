@@ -21,6 +21,11 @@ fn buttons_and_crumbs_hit() {
         hit_test((a + b) / 2.0, 20.0, 1200.0, 1.0, &[]),
         Hit::Button(Button::Forward)
     );
+    let (sma, smb) = super::super_menu_x(1.0);
+    assert_eq!(
+        hit_test((sma + smb) / 2.0, 20.0, 1200.0, 1.0, &[]),
+        Hit::SuperMenu
+    );
     assert_eq!(
         hit_test(300.0, 20.0, 1200.0, 1.0, &[(250.0, 320.0)]),
         Hit::Crumb(0)

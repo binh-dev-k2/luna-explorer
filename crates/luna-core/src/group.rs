@@ -153,14 +153,14 @@ mod tests {
     use crate::FileEntry;
 
     fn item(name: &str, is_dir: bool, size: u64, modified: u64) -> FileEntry {
-        FileEntry {
-            name: name.into(),
+        FileEntry::new(
+            name.into(),
+            is_dir,
             size,
             modified,
-            created: modified,
-            attrs: if is_dir { 0x10 } else { 0x20 },
-            is_dir,
-        }
+            modified,
+            if is_dir { 0x10 } else { 0x20 },
+        )
     }
 
     #[test]

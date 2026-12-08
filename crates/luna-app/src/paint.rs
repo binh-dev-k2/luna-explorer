@@ -17,6 +17,7 @@ pub struct Crumb {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Hot {
     pub button: Option<Button>,
+    pub super_menu: bool,
     pub crumb: Option<usize>,
     pub pressed: bool,
 }
@@ -33,6 +34,7 @@ fn hot_fill(p: &Painter, r: luna_render::RectF, pressed: bool) {
 pub struct ToolbarState<'a> {
     pub hot: Hot,
     pub enabled: [bool; 4],
+    pub root_glyph: &'static str,
     pub crumbs: &'a [Crumb],
     pub truncated: bool,
     pub search: SearchBox<'a>,
@@ -103,6 +105,26 @@ pub fn toolbar(p: &mut Painter, width: f32, height: f32, st: &ToolbarState) {
     if bar_right > bar_left {
         let r = px_rect(bar_left, top, bar_right, bottom);
         p.draw_card(r, 6.0 * s, palette().card, palette().stroke);
+        let (sma, smb) = crate::layout::super_menu_x(s);
+        let sm_rect = px_rect(sma, top + 3.0 * s, smb, bottom - 3.0 * s);
+        if st.hot.super_menu {
+            hot_fill(p, sm_rect, st.hot.pressed);
+        }
+        p.text_raw(
+            st.root_glyph,
+            &fonts.icons,
+            sm_rect,
+            if st.hot.super_menu {
+                palette().accent
+            } else {
+                palette().text
+            },
+        );
+        let div_x = (smb + 4.0 * s).round();
+        p.fill(
+            px_rect(div_x, top + 7.0 * s, div_x + 1.0, bottom - 7.0 * s),
+            palette().divider,
+        );
     }
     if st.truncated {
         if let Some(c) = st.crumbs.first() {

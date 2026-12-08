@@ -1,29 +1,26 @@
-//! Low-priority background NTFS MFT/USN volume indexer (skips non-NTFS drives cleanly).
+//! Low-priority background NTFS MFT/USN volume indexer (admin MFT fast path preserved;
+//! non-admin uses parallel low-priority directory walker + `FSCTL_READ_UNPRIVILEGED_USN_JOURNAL`).
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[path = "ntfs_fallback.rs"]
 mod fallback;
+#[path = "ntfs_mft.rs"]
+mod mft;
 
-use crate::ntfs_store::{
-    is_system_metafile, IndexEntry, SearchIndex, UsnDelta, UsnDeltaKind, VolumeIndex, MFT_MASK,
-};
+use crate::index_rules::normalize_exclude;
+use crate::ntfs_store::SearchIndex;
 use crate::path::to_wide_z;
 use crate::places::{drives, DriveKind};
+use mft::{scan_volume_mft, update_volume_usn};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_HANDLE_EOF, HANDLE, INVALID_HANDLE_VALUE,
-};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE, INVALID_HANDLE_VALUE};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, GetVolumeInformationW, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAGS_AND_ATTRIBUTES,
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
-use windows::Win32::System::Ioctl::{
-    FSCTL_ENUM_USN_DATA, FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_USN_JOURNAL, MFT_ENUM_DATA_V0,
-    READ_USN_JOURNAL_DATA_V0, USN_JOURNAL_DATA_V0, USN_REASON_CLOSE, USN_REASON_FILE_CREATE,
-    USN_REASON_FILE_DELETE, USN_REASON_RENAME_NEW_NAME,
-};
+use windows::Win32::System::Ioctl::{FSCTL_QUERY_USN_JOURNAL, USN_JOURNAL_DATA_V0};
 use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END,
 };
@@ -41,9 +38,9 @@ pub struct BuildReport {
 }
 
 #[repr(C, align(8))]
-struct IoBuf([u8; 64 * 1024]);
+pub(crate) struct IoBuf(pub [u8; 64 * 1024]);
 
-struct VolumeHandle(HANDLE);
+pub(crate) struct VolumeHandle(pub HANDLE);
 
 impl Drop for VolumeHandle {
     fn drop(&mut self) {
@@ -81,10 +78,10 @@ pub fn is_ntfs_volume(root: &str) -> bool {
 }
 
 /// Drops the current thread into Windows low I/O + CPU background priority until returned guard drops.
-struct BgPriorityGuard(bool);
+pub(crate) struct BgPriorityGuard(bool);
 
 impl BgPriorityGuard {
-    fn enter() -> Self {
+    pub(crate) fn enter() -> Self {
         // SAFETY: Adjusts only the calling worker thread's scheduling/IO priority mode.
         let ok =
             unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) }.is_ok();
@@ -101,7 +98,7 @@ impl Drop for BgPriorityGuard {
     }
 }
 
-fn open_volume(drive_prefix: &str) -> Result<VolumeHandle, u32> {
+pub(crate) fn open_volume(drive_prefix: &str) -> Result<VolumeHandle, u32> {
     let raw = format!(r"\\.\{drive_prefix}");
     let wide = to_wide_z(&raw);
     // SAFETY: Opens a read-only raw volume handle to enumerate NTFS USN/MFT metadata.
@@ -122,7 +119,7 @@ fn open_volume(drive_prefix: &str) -> Result<VolumeHandle, u32> {
     }
 }
 
-fn query_journal(h: HANDLE) -> Result<USN_JOURNAL_DATA_V0, u32> {
+pub(crate) fn query_journal(h: HANDLE) -> Result<USN_JOURNAL_DATA_V0, u32> {
     let mut out = USN_JOURNAL_DATA_V0::default();
     let mut bytes = 0u32;
     // SAFETY: Output buffer matches `USN_JOURNAL_DATA_V0` size cleanly.
@@ -142,7 +139,7 @@ fn query_journal(h: HANDLE) -> Result<USN_JOURNAL_DATA_V0, u32> {
     Ok(out)
 }
 
-fn decode_record(rec: &[u8]) -> Option<(u64, u64, i64, u32, bool, String)> {
+pub(crate) fn decode_record(rec: &[u8]) -> Option<(u64, u64, i64, u32, bool, String)> {
     if rec.len() < RECORD_HDR_MIN {
         return None;
     }
@@ -170,168 +167,28 @@ fn decode_record(rec: &[u8]) -> Option<(u64, u64, i64, u32, bool, String)> {
     Some((file_ref, parent_ref, usn, reason, is_dir, name))
 }
 
-fn scan_volume_mft(drive_prefix: &str, cancel: &AtomicBool) -> Result<VolumeIndex, u32> {
-    let vh = open_volume(drive_prefix)?;
-    let journal = query_journal(vh.0)?;
-    let mut med = MFT_ENUM_DATA_V0 {
-        StartFileReferenceNumber: 0,
-        LowUsn: 0,
-        HighUsn: journal.NextUsn,
-    };
-    let mut buf = Box::new(IoBuf([0u8; 64 * 1024]));
-    let mut entries = Vec::with_capacity(4096);
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        let mut returned = 0u32;
-        // SAFETY: `med` and `buf` are valid aligned buffers on this stack/heap for synchronous IOCTL.
-        let res = unsafe {
-            DeviceIoControl(
-                vh.0,
-                FSCTL_ENUM_USN_DATA,
-                Some((&raw const med).cast::<c_void>()),
-                size_of::<MFT_ENUM_DATA_V0>() as u32,
-                Some(buf.0.as_mut_ptr().cast::<c_void>()),
-                buf.0.len() as u32,
-                Some(&raw mut returned),
-                None,
-            )
-        };
-        if let Err(e) = res {
-            let code = e.code().0 as u32;
-            if code == ERROR_HANDLE_EOF.0 || code == 0x8007_0026 {
-                break;
-            }
-            return Err(code);
-        }
-        let n = (returned as usize).min(buf.0.len());
-        if n <= 8 {
-            break;
-        }
-        med.StartFileReferenceNumber = u64::from_le_bytes(buf.0[0..8].try_into().unwrap());
-        let mut off = 8;
-        while off + 4 <= n {
-            let rec_len = u32::from_le_bytes(buf.0[off..off + 4].try_into().unwrap()) as usize;
-            if rec_len < RECORD_HDR_MIN || off + rec_len > n {
-                break;
-            }
-            if let Some((fref, pref, _, _, is_dir, name)) =
-                decode_record(&buf.0[off..off + rec_len])
-            {
-                if !is_system_metafile(&name, pref) {
-                    entries.push(IndexEntry {
-                        file_ref: fref & MFT_MASK,
-                        parent_ref: pref & MFT_MASK,
-                        is_dir,
-                        name,
-                    });
-                }
-            }
-            off += rec_len;
-        }
-    }
-    Ok(VolumeIndex::new(
-        drive_prefix,
-        journal.UsnJournalID,
-        journal.NextUsn,
-        entries,
-    ))
-}
-
-fn update_volume_usn(vol: &mut VolumeIndex, cancel: &AtomicBool) -> Result<(), u32> {
-    let vh = open_volume(&vol.drive)?;
-    let journal = query_journal(vh.0)?;
-    if journal.UsnJournalID != vol.journal_id || vol.next_usn < journal.LowestValidUsn {
-        *vol = scan_volume_mft(&vol.drive, cancel)?;
-        return Ok(());
-    }
-    let mut ruj = READ_USN_JOURNAL_DATA_V0 {
-        StartUsn: vol.next_usn,
-        ReasonMask: USN_REASON_FILE_CREATE
-            | USN_REASON_FILE_DELETE
-            | USN_REASON_RENAME_NEW_NAME
-            | USN_REASON_CLOSE,
-        ReturnOnlyOnClose: 0,
-        Timeout: 0,
-        BytesToWaitFor: 0,
-        UsnJournalID: vol.journal_id,
-    };
-    let mut buf = Box::new(IoBuf([0u8; 64 * 1024]));
-    let mut deltas = Vec::new();
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        let mut returned = 0u32;
-        // SAFETY: `ruj` and `buf` are valid aligned buffers for synchronous USN journal read.
-        let res = unsafe {
-            DeviceIoControl(
-                vh.0,
-                FSCTL_READ_USN_JOURNAL,
-                Some((&raw const ruj).cast::<c_void>()),
-                size_of::<READ_USN_JOURNAL_DATA_V0>() as u32,
-                Some(buf.0.as_mut_ptr().cast::<c_void>()),
-                buf.0.len() as u32,
-                Some(&raw mut returned),
-                None,
-            )
-        };
-        if let Err(e) = res {
-            let code = e.code().0 as u32;
-            if code == ERROR_HANDLE_EOF.0 || code == 0x8007_0026 {
-                break;
-            }
-            return Err(code);
-        }
-        let n = (returned as usize).min(buf.0.len());
-        if n <= 8 {
-            break;
-        }
-        let next_usn = i64::from_le_bytes(buf.0[0..8].try_into().unwrap());
-        if n == 8 || next_usn == ruj.StartUsn {
-            vol.next_usn = next_usn;
-            break;
-        }
-        let mut off = 8;
-        while off + 4 <= n {
-            let rec_len = u32::from_le_bytes(buf.0[off..off + 4].try_into().unwrap()) as usize;
-            if rec_len < RECORD_HDR_MIN || off + rec_len > n {
-                break;
-            }
-            if let Some((fref, pref, usn, reason, is_dir, name)) =
-                decode_record(&buf.0[off..off + rec_len])
-            {
-                let kind = if (reason & USN_REASON_FILE_DELETE) != 0 {
-                    UsnDeltaKind::Delete
-                } else {
-                    UsnDeltaKind::Upsert {
-                        parent_ref: pref,
-                        is_dir,
-                        name,
-                    }
-                };
-                deltas.push(UsnDelta {
-                    file_ref: fref,
-                    usn,
-                    kind,
-                });
-            }
-            off += rec_len;
-        }
-        ruj.StartUsn = next_usn;
-    }
-    vol.apply_deltas(&deltas);
-    Ok(())
-}
-
-/// Builds or incrementally updates all NTFS fixed drives at low background I/O priority.
+/// Builds or incrementally updates all NTFS fixed drives (admin MFT or non-admin parallel + unprivileged USN).
 pub fn build_or_update(existing: Option<SearchIndex>, cancel: &AtomicBool) -> BuildReport {
+    build_or_update_filtered(existing, false, &[], cancel)
+}
+
+pub fn build_or_update_filtered(
+    existing: Option<SearchIndex>,
+    skip_sys: bool,
+    excludes: &[String],
+    cancel: &AtomicBool,
+) -> BuildReport {
     let _bg = BgPriorityGuard::enter();
     let mut skipped_non_ntfs = 0;
     let mut access_denied = 0;
+    let mut used_fallback = false;
     let mut out = Vec::new();
     let prev = existing.unwrap_or_default();
+    let excludes_lower: Vec<String> = excludes
+        .iter()
+        .map(|s| normalize_exclude(s))
+        .filter(|s| !s.is_empty())
+        .collect();
 
     for d in drives().into_iter().filter(|d| d.kind == DriveKind::Fixed) {
         if cancel.load(Ordering::Relaxed) {
@@ -350,22 +207,48 @@ pub fn build_or_update(existing: Option<SearchIndex>, cancel: &AtomicBool) -> Bu
             let mut vol = prev.volumes[pos].clone();
             match update_volume_usn(&mut vol, cancel) {
                 Ok(()) => out.push(vol),
-                Err(code) if is_access_denied(code) => access_denied += 1,
+                Err(code) if is_access_denied(code) => {
+                    if fallback::update_volume_unprivileged_usn(
+                        &mut vol,
+                        skip_sys,
+                        &excludes_lower,
+                        cancel,
+                    ) {
+                        used_fallback = true;
+                        out.push(vol);
+                    } else if let Some(rebuilt) = fallback::scan_volume_parallel(
+                        &drive_prefix,
+                        skip_sys,
+                        &excludes_lower,
+                        cancel,
+                    ) {
+                        used_fallback = true;
+                        out.push(rebuilt);
+                    } else {
+                        access_denied += 1;
+                    }
+                }
                 Err(_) => {}
             }
         } else {
             match scan_volume_mft(&drive_prefix, cancel) {
                 Ok(vol) => out.push(vol),
-                Err(code) if is_access_denied(code) => access_denied += 1,
+                Err(code) if is_access_denied(code) => {
+                    if let Some(vol) = fallback::scan_volume_parallel(
+                        &drive_prefix,
+                        skip_sys,
+                        &excludes_lower,
+                        cancel,
+                    ) {
+                        used_fallback = true;
+                        out.push(vol);
+                    } else {
+                        access_denied += 1;
+                    }
+                }
                 Err(_) => {}
             }
         }
-    }
-
-    let mut used_fallback = false;
-    if access_denied > 0 && out.is_empty() && !cancel.load(Ordering::Relaxed) {
-        used_fallback = true;
-        out = fallback::scan_user_roots(cancel);
     }
 
     BuildReport {

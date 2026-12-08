@@ -1,4 +1,11 @@
 //! Persistent LRU binary cache for decoded thumbnails (`%LOCALAPPDATA%\Luna\thumbs\`).
+//! Stores opaque thumbnails as JPEG q85 (`LTH3`), transparent ones as QOI (`LTH2`),
+//! skips caching sub-5ms decodes, throttles LRU pruning to ~1/32 cap writes, and deletes
+//! corrupt or key-mismatching cache entries automatically.
+
+#[path = "thumb_cache_jpeg.rs"]
+mod jpeg_mem;
+pub use jpeg_mem::encode_jpeg_q85;
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -11,6 +18,7 @@ use crate::{qoi, settings};
 
 const MAGIC_LTH1: &[u8; 4] = b"LTH1";
 const MAGIC_LTH2: &[u8; 4] = b"LTH2";
+const MAGIC_LTH3: &[u8; 4] = b"LTH3";
 const MTIME_REFRESH_SECS: u64 = 3600;
 
 #[derive(Clone, Copy, Debug)]
@@ -28,6 +36,7 @@ pub struct ThumbDiskConfig {
     pub max_bytes: AtomicU64,
     pub pdf_internet_thumbs: AtomicBool,
     pub tracked_bytes: AtomicU64,
+    bytes_since_prune: AtomicU64,
     tracked_ready: AtomicBool,
 }
 
@@ -38,6 +47,7 @@ impl Default for ThumbDiskConfig {
             max_bytes: AtomicU64::new(1024 * 1024 * 1024),
             pdf_internet_thumbs: AtomicBool::new(false),
             tracked_bytes: AtomicU64::new(0),
+            bytes_since_prune: AtomicU64::new(0),
             tracked_ready: AtomicBool::new(false),
         }
     }
@@ -50,6 +60,7 @@ impl ThumbDiskConfig {
             max_bytes: AtomicU64::new(max_bytes),
             pdf_internet_thumbs: AtomicBool::new(pdf_internet_thumbs),
             tracked_bytes: AtomicU64::new(0),
+            bytes_since_prune: AtomicU64::new(0),
             tracked_ready: AtomicBool::new(false),
         }
     }
@@ -76,7 +87,7 @@ impl ThumbDiskConfig {
         self.tracked_bytes.store(bytes, Ordering::Release);
     }
 
-    fn apply_delta(&self, removed: u64, added: u64) -> u64 {
+    fn apply_delta(&self, removed: u64, added: u64) -> (u64, u64) {
         let mut cur = self.tracked_bytes.load(Ordering::Acquire);
         loop {
             let next = cur.saturating_sub(removed).saturating_add(added);
@@ -86,7 +97,13 @@ impl ThumbDiskConfig {
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
-                Ok(_) => return next,
+                Ok(_) => {
+                    let since = self
+                        .bytes_since_prune
+                        .fetch_add(added, Ordering::AcqRel)
+                        .saturating_add(added);
+                    return (next, since);
+                }
                 Err(actual) => cur = actual,
             }
         }
@@ -134,59 +151,19 @@ fn entry_path(dir: &Path, path_lower: &str, px: u32, want: Want) -> PathBuf {
 }
 
 pub fn read_cached(dir: &Path, key: ThumbKey<'_>) -> Option<Image> {
-    let ThumbKey {
-        path,
-        modified,
-        file_size,
-        px,
-        want,
-    } = key;
-    let path_lower = path.to_lowercase();
-    let p = entry_path(dir, &path_lower, px, want);
+    let path_lower = key.path.to_lowercase();
+    let p = entry_path(dir, &path_lower, key.px, key.want);
     let mut f = File::open(&p).ok()?;
     let mut buf = Vec::new();
-    f.read_to_end(&mut buf).ok()?;
-    if buf.len() < 37 {
+    if f.read_to_end(&mut buf).is_err() {
+        drop(f);
+        let _ = fs::remove_file(&p);
         return None;
     }
-    let magic = &buf[..4];
-    if magic != MAGIC_LTH1 && magic != MAGIC_LTH2 {
+    let Some(img) = decode_entry(&buf, key, &path_lower) else {
+        drop(f);
+        let _ = fs::remove_file(&p);
         return None;
-    }
-    let stored_mod = u64::from_le_bytes(buf[4..12].try_into().ok()?);
-    let stored_size = u64::from_le_bytes(buf[12..20].try_into().ok()?);
-    let stored_px = u32::from_le_bytes(buf[20..24].try_into().ok()?);
-    let stored_want = buf[24];
-    let width = u32::from_le_bytes(buf[25..29].try_into().ok()?);
-    let height = u32::from_le_bytes(buf[29..33].try_into().ok()?);
-    let plen = u32::from_le_bytes(buf[33..37].try_into().ok()?) as usize;
-    let p_end = 37usize.checked_add(plen)?;
-    if buf.len() < p_end {
-        return None;
-    }
-    let stored_path = std::str::from_utf8(&buf[37..p_end]).ok()?;
-    if stored_mod != modified
-        || stored_size != file_size
-        || stored_px != px
-        || stored_want != want_tag(want)
-        || stored_path != path_lower
-    {
-        return None;
-    }
-    let pixels = if magic == MAGIC_LTH2 {
-        let (dw, dh, dec) = qoi::decode_4ch(&buf[p_end..])?;
-        if dw != width || dh != height {
-            return None;
-        }
-        dec
-    } else {
-        let expected_pixels = (width as usize)
-            .checked_mul(height as usize)?
-            .checked_mul(4)?;
-        if buf.len() != p_end + expected_pixels {
-            return None;
-        }
-        buf[p_end..].to_vec()
     };
     let stale_mtime = f
         .metadata()
@@ -201,6 +178,54 @@ pub fn read_cached(dir: &Path, key: ThumbKey<'_>) -> Option<Image> {
             .open(&p)
             .and_then(|file| file.set_modified(SystemTime::now()));
     }
+    Some(img)
+}
+
+fn decode_entry(buf: &[u8], key: ThumbKey<'_>, path_lower: &str) -> Option<Image> {
+    if buf.len() < 37 {
+        return None;
+    }
+    let magic = &buf[..4];
+    if magic != MAGIC_LTH1 && magic != MAGIC_LTH2 && magic != MAGIC_LTH3 {
+        return None;
+    }
+    let stored_mod = u64::from_le_bytes(buf[4..12].try_into().ok()?);
+    let stored_size = u64::from_le_bytes(buf[12..20].try_into().ok()?);
+    let stored_px = u32::from_le_bytes(buf[20..24].try_into().ok()?);
+    let stored_want = buf[24];
+    let width = u32::from_le_bytes(buf[25..29].try_into().ok()?);
+    let height = u32::from_le_bytes(buf[29..33].try_into().ok()?);
+    let plen = u32::from_le_bytes(buf[33..37].try_into().ok()?) as usize;
+    let p_end = 37usize.checked_add(plen)?;
+    if buf.len() < p_end {
+        return None;
+    }
+    let stored_path = std::str::from_utf8(&buf[37..p_end]).ok()?;
+    if stored_mod != key.modified
+        || stored_size != key.file_size
+        || stored_px != key.px
+        || stored_want != want_tag(key.want)
+        || stored_path != path_lower
+    {
+        return None;
+    }
+    let pixels = if magic == MAGIC_LTH3 {
+        jpeg_mem::decode_cached_jpeg(&buf[p_end..], width, height)?
+    } else if magic == MAGIC_LTH2 {
+        let (dw, dh, dec) = qoi::decode_4ch(&buf[p_end..])?;
+        if dw != width || dh != height {
+            return None;
+        }
+        dec
+    } else {
+        let expected_pixels = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)?;
+        if buf.len() != p_end + expected_pixels {
+            return None;
+        }
+        buf[p_end..].to_vec()
+    };
     Some(Image {
         width,
         height,
@@ -209,39 +234,44 @@ pub fn read_cached(dir: &Path, key: ThumbKey<'_>) -> Option<Image> {
 }
 
 pub fn write_cached(dir: &Path, key: ThumbKey<'_>, img: &Image, cfg: &ThumbDiskConfig) {
-    let ThumbKey {
-        path,
-        modified,
-        file_size,
-        px,
-        want,
-    } = key;
     let max_bytes = cfg.max_bytes.load(Ordering::Relaxed);
     if max_bytes == 0 {
         return;
     }
-    let Some(encoded) = qoi::encode_4ch(img.width, img.height, &img.pixels) else {
+    let opaque = img.pixels.chunks_exact(4).all(|px| px[3] == 255);
+    let (magic, encoded) = if opaque {
+        if let Some(jpg) = jpeg_mem::encode_jpeg_q85(img.width, img.height, &img.pixels) {
+            (MAGIC_LTH3, jpg)
+        } else if let Some(q) = qoi::encode_4ch(img.width, img.height, &img.pixels) {
+            (MAGIC_LTH2, q)
+        } else {
+            return;
+        }
+    } else if let Some(q) = qoi::encode_4ch(img.width, img.height, &img.pixels) {
+        (MAGIC_LTH2, q)
+    } else {
         return;
     };
-    let path_lower = path.to_lowercase();
+
+    let path_lower = key.path.to_lowercase();
     let new_len = (37 + path_lower.len() + encoded.len()) as u64;
     if new_len > max_bytes {
         return;
     }
     let _ = fs::create_dir_all(dir);
     cfg.ensure_tracked(dir);
-    let p = entry_path(dir, &path_lower, px, want);
+    let p = entry_path(dir, &path_lower, key.px, key.want);
     let prev_len = fs::metadata(&p).map_or(0, |m| m.len());
     let tmp = p.with_extension("tmp");
     let Ok(mut f) = File::create(&tmp) else {
         return;
     };
     let ok = (|| -> std::io::Result<()> {
-        f.write_all(MAGIC_LTH2)?;
-        f.write_all(&modified.to_le_bytes())?;
-        f.write_all(&file_size.to_le_bytes())?;
-        f.write_all(&px.to_le_bytes())?;
-        f.write_all(&[want_tag(want)])?;
+        f.write_all(magic)?;
+        f.write_all(&key.modified.to_le_bytes())?;
+        f.write_all(&key.file_size.to_le_bytes())?;
+        f.write_all(&key.px.to_le_bytes())?;
+        f.write_all(&[want_tag(key.want)])?;
         f.write_all(&img.width.to_le_bytes())?;
         f.write_all(&img.height.to_le_bytes())?;
         f.write_all(&(path_lower.len() as u32).to_le_bytes())?;
@@ -255,8 +285,10 @@ pub fn write_cached(dir: &Path, key: ThumbKey<'_>, img: &Image, cfg: &ThumbDiskC
             let _ = fs::remove_file(&tmp);
             return;
         }
-        let next_total = cfg.apply_delta(prev_len, new_len);
-        if next_total > max_bytes {
+        let (next_total, since_prune) = cfg.apply_delta(prev_len, new_len);
+        let prune_step = (max_bytes / 32).max(1);
+        if next_total > max_bytes && since_prune >= prune_step {
+            cfg.bytes_since_prune.store(0, Ordering::Release);
             enforce_limit(dir, max_bytes, cfg);
         }
     } else {

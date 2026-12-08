@@ -77,19 +77,32 @@ impl Scene {
             .max(1)
     }
 
-    /// `(x, width)` of pane side 0 (left) or 1 (right).
+    /// `(x, width)` of pane side 0 (left) or 1 (right), respecting saved `split_ratio_pct`.
     pub fn side_rect(&self, side: usize) -> (u32, u32) {
         let (x, w) = (self.sidebar_w, self.content_w());
         if !self.split {
             return (x, w);
         }
-        let divider = (2.0 * self.scale).round().max(1.0) as u32;
-        let left = (w.saturating_sub(divider)) / 2;
+        let divider = (4.0 * self.scale).round().max(2.0) as u32;
+        let ratio = f32::from(crate::display::opts().split_ratio_pct.clamp(25, 75)) / 100.0;
+        let avail = w.saturating_sub(divider);
+        let left = ((avail as f32 * ratio).round() as u32).min(avail.saturating_sub(1));
         if side == 0 {
             (x, left.max(1))
         } else {
             (x + left + divider, w.saturating_sub(left + divider).max(1))
         }
+    }
+
+    /// Hit-test region `(x0, x1)` for the draggable split divider.
+    pub fn split_divider_hit(&self, x: f32) -> bool {
+        if !self.split {
+            return false;
+        }
+        let (rx, rw) = self.side_rect(0);
+        let div_x = (rx + rw) as f32;
+        let pad = 4.0 * self.scale;
+        x >= div_x - pad && x <= div_x + 4.0 * self.scale + pad
     }
 
     /// Left edge of the focused pane.

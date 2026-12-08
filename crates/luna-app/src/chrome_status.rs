@@ -3,6 +3,18 @@
 use super::*;
 
 impl App {
+    /// Home card under a window point (only while Home is shown).
+    pub(in crate::app) fn home_hit(&self, x: f32, y: f32) -> Option<usize> {
+        if !self.is_home() {
+            return None;
+        }
+        let lx = x - self.scene.list_x() as f32;
+        let ly = y - self.scene.content_top() as f32;
+        (lx >= 0.0 && ly >= 0.0)
+            .then(|| home::hit(&self.home_cards, lx, ly))
+            .flatten()
+    }
+
     pub(in crate::app) fn status(&self) -> String {
         let n = self.model.entries.len();
         if self.is_home() {
@@ -38,9 +50,11 @@ impl App {
                 _ => crate::i18n::results(n),
             };
         }
-        match &self.model.state {
+        let base = match &self.model.state {
             LoadState::Loading => crate::i18n::loading(n),
-            LoadState::Ready if self.flash.is_some() => self.flash.clone().unwrap_or_default(),
+            LoadState::Ready if self.flash.is_some() => {
+                return self.flash.clone().unwrap_or_default()
+            }
             LoadState::Ready if !self.model.filter().is_empty() => {
                 crate::i18n::matching(n, self.model.total())
             }
@@ -63,6 +77,15 @@ impl App {
             ),
             LoadState::Ready => format_status(crate::i18n::items(n), &self.folder_stats()),
             LoadState::Failed(_) => String::new(),
+        };
+        if let Some(git_info) = self.git_status_summary() {
+            if base.is_empty() {
+                git_info
+            } else {
+                format_status(base, &git_info)
+            }
+        } else {
+            base
         }
     }
 

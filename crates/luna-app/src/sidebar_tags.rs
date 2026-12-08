@@ -66,7 +66,7 @@ pub(super) fn paint_bar(p: &Painter, cy: f32, side_pad: f32) {
 
 pub(super) fn glyph(kind: &ItemKind) -> &'static str {
     match kind {
-        ItemKind::Section(..) => "",
+        ItemKind::Section(..) | ItemKind::PageBar { .. } => "",
         ItemKind::Home => "\u{E80F}",
         ItemKind::Place(k) => crate::paint::place_glyph(*k),
         ItemKind::Pinned => "\u{E718}",
@@ -347,34 +347,4 @@ pub(super) fn paint_section(p: &mut Painter, it: &Item, is_collapsed: bool, hot:
         px_rect(w - 28.0 * s, it.top, w - 8.0 * s, it.bottom),
         fg,
     );
-}
-
-pub(super) fn paint_toggle(
-    p: &mut Painter,
-    w: f32,
-    h: f32,
-    list_h: f32,
-    hot: bool,
-    collapsed: bool,
-) {
-    let (s, fonts, pal) = (p.scale, p.fonts, palette());
-    p.fill(px_rect(0.0, list_h, w, list_h + 1.0), pal.divider);
-    let pad = 6.0 * s;
-    let band = px_rect(pad, list_h + 3.0 * s, w - pad, h - 3.0 * s);
-    if hot {
-        p.fill_round(band, 5.0 * s, pal.hover);
-    }
-    let glyph_str = if collapsed { "\u{E8A0}" } else { "\u{E89F}" };
-    if collapsed {
-        p.text(glyph_str, &fonts.icons, band, pal.text_muted);
-    } else {
-        let icon_rect = px_rect(14.0 * s, list_h, 40.0 * s, h);
-        p.text(glyph_str, &fonts.icons, icon_rect, pal.text_muted);
-        p.text(
-            "Collapse sidebar",
-            &fonts.header,
-            px_rect(44.0 * s, list_h, w - 12.0 * s, h),
-            pal.text_muted,
-        );
-    }
 }

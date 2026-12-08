@@ -13,24 +13,58 @@ pub enum LaunchTarget {
     SelectFile { dir: String, name: String },
 }
 
-/// Resolves CLI arguments (`--select <file>`, direct `<file>`, or `<folder>`) without hooking.
+/// Resolves CLI arguments (`--select <file>`, `--select=<file>`, `/select,<file>`, direct `<file>`,
+/// or `<folder>`) without hooking.
 pub fn resolve_launch_target(args: &[String]) -> LaunchTarget {
-    if let Some(pos) = args.iter().position(|a| a == "--select") {
-        if let Some(raw) = args.get(pos + 1) {
-            return split_file_target(raw);
+    for (i, a) in args.iter().enumerate() {
+        let trimmed = a.trim();
+        let lc = trimmed.to_ascii_lowercase();
+        if lc == "--select" || lc == "/select" || lc == "/select," {
+            if let Some(raw) = args.get(i + 1) {
+                return split_file_target(unquote(raw));
+            }
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("--select=")
+            .or_else(|| strip_prefix_ignore_case(trimmed, "/select,"))
+        {
+            if !rest.trim().is_empty() {
+                return split_file_target(unquote(rest));
+            }
         }
     }
     let Some(first) = args
         .iter()
-        .find(|a| !a.trim().is_empty() && !a.starts_with("--"))
+        .find(|a| !a.trim().is_empty() && !a.starts_with("--") && !a.starts_with('/'))
     else {
         return LaunchTarget::DefaultHome;
     };
-    let p = Path::new(first);
-    if p.is_file() && crate::zip_vfs::split_zip_path(first).is_none() {
-        return split_file_target(first);
+    let clean = unquote(first);
+    let resolved = if clean.starts_with("file:///") {
+        decode_file_url(clean).unwrap_or_else(|| clean.to_owned())
+    } else {
+        clean.to_owned()
+    };
+    let p = Path::new(&resolved);
+    if p.is_file() && crate::zip_vfs::split_zip_path(&resolved).is_none() {
+        return split_file_target(&resolved);
     }
-    LaunchTarget::Folder(first.clone())
+    LaunchTarget::Folder(resolved)
+}
+
+fn unquote(s: &str) -> &str {
+    let t = s.trim();
+    t.strip_prefix('"')
+        .and_then(|x| x.strip_suffix('"'))
+        .unwrap_or(t)
+}
+
+fn strip_prefix_ignore_case<'a>(s: &'a str, pat: &str) -> Option<&'a str> {
+    if s.len() >= pat.len() && s[..pat.len()].eq_ignore_ascii_case(pat) {
+        Some(&s[pat.len()..])
+    } else {
+        None
+    }
 }
 
 fn split_file_target(raw: &str) -> LaunchTarget {
@@ -120,7 +154,29 @@ mod tests {
             }
         );
         assert_eq!(
-            resolve_launch_target(&[fs]),
+            resolve_launch_target(std::slice::from_ref(&fs)),
+            LaunchTarget::SelectFile {
+                dir: dir.clone(),
+                name: "demo.txt".into(),
+            }
+        );
+        assert_eq!(
+            resolve_launch_target(&[format!("/select,\"{fs}\"")]),
+            LaunchTarget::SelectFile {
+                dir: dir.clone(),
+                name: "demo.txt".into(),
+            }
+        );
+        assert_eq!(
+            resolve_launch_target(&[format!("--select={fs}")]),
+            LaunchTarget::SelectFile {
+                dir: dir.clone(),
+                name: "demo.txt".into(),
+            }
+        );
+        let furl = format!("file:///{}", fs.replace('\\', "/"));
+        assert_eq!(
+            resolve_launch_target(&[furl]),
             LaunchTarget::SelectFile {
                 dir,
                 name: "demo.txt".into(),

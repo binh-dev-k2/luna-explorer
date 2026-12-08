@@ -82,6 +82,19 @@ pub(super) struct ShellIcons {
 impl ShellIcons {
     /// Requires COM STA to be initialized on the calling thread.
     pub fn new() -> Result<Self> {
+        // Prime Windows' per-process system image list before requesting `SHGetImageList`.
+        let probe = luna_core::path::to_wide_z("folder");
+        let mut info = SHFILEINFOW::default();
+        // SAFETY: `probe` is NUL-terminated; ensures shell image list is initialized.
+        let _ = unsafe {
+            SHGetFileInfoW(
+                PCWSTR(probe.as_ptr()),
+                FILE_ATTRIBUTE_DIRECTORY,
+                Some(&raw mut info),
+                size_of::<SHFILEINFOW>() as u32,
+                SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES,
+            )
+        };
         // SAFETY: Standard in-proc WIC factory creation on a COM-initialized thread.
         let wic: IWICImagingFactory =
             unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }?;
@@ -250,13 +263,23 @@ fn run_worker(
 ) {
     // SAFETY: Dedicated worker thread owns its COM STA apartment for SHGetImageList/WIC.
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    let shell = ShellIcons::new().ok();
-    let mut done = HashSet::new();
+    let mut shell = ShellIcons::new().ok();
+    let mut warmed = HashSet::new();
 
-    let send_one = |req: IconReq, done: &mut HashSet<String>| -> bool {
+    let send_one = |req: IconReq,
+                    shell: &mut Option<ShellIcons>,
+                    warmed: &mut HashSet<String>,
+                    skip_warmed: bool|
+     -> bool {
         let key = req.cache_key().to_owned();
-        if !done.insert(key.clone()) {
+        if skip_warmed && !warmed.insert(key.clone()) {
             return true;
+        }
+        if !skip_warmed {
+            warmed.insert(key.clone());
+        }
+        if shell.is_none() {
+            *shell = ShellIcons::new().ok();
         }
         let image = shell.as_ref().and_then(|s| s.extract(&req));
         reply_tx
@@ -267,11 +290,11 @@ fn run_worker(
             .is_ok()
     };
 
-    let drain_urgent = |done: &mut HashSet<String>| -> bool {
+    let drain_urgent = |shell: &mut Option<ShellIcons>, warmed: &mut HashSet<String>| -> bool {
         let mut sent = false;
         while let Ok(batch) = req_rx.try_recv() {
             for req in batch {
-                if !send_one(req, done) {
+                if !send_one(req, shell, warmed, false) {
                     return false;
                 }
                 sent = true;
@@ -283,16 +306,18 @@ fn run_worker(
         true
     };
 
-    // Pre-warm Home path icons first, then common type icons, letting urgent UI requests preempt.
-    let warm_reqs = warm_paths()
-        .into_iter()
-        .map(|(cache_key, path)| IconReq::RealPath { cache_key, path })
-        .chain(prewarm_reqs(probe_for));
+    // Pre-warm pure registry/imagelist type icons (<dir>, <file>, ...) FIRST so folder icons are
+    // ready in ~2 ms without waiting on real disk/network drive paths.
+    let warm_reqs = prewarm_reqs(probe_for).into_iter().chain(
+        warm_paths()
+            .into_iter()
+            .map(|(cache_key, path)| IconReq::RealPath { cache_key, path }),
+    );
     for warm in warm_reqs {
-        if !drain_urgent(&mut done) {
+        if !drain_urgent(&mut shell, &mut warmed) {
             return;
         }
-        if !send_one(warm, &mut done) {
+        if !send_one(warm, &mut shell, &mut warmed, true) {
             return;
         }
     }
@@ -304,7 +329,7 @@ fn run_worker(
         }
         let mut sent_any = false;
         for req in batch {
-            if !send_one(req, &mut done) {
+            if !send_one(req, &mut shell, &mut warmed, false) {
                 return;
             }
             sent_any = true;

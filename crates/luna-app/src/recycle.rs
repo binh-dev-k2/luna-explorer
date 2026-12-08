@@ -188,6 +188,7 @@ pub fn sort_items(items: &mut [RecycleItem], key: SortKey, descending: bool) {
                 .size
                 .cmp(&b.size)
                 .then_with(|| natural_cmp(&a.name, &b.name)),
+            SortKey::Tag | SortKey::SyncStatus => natural_cmp(&a.name, &b.name),
         };
         if descending {
             ord.reverse()
@@ -198,14 +199,7 @@ pub fn sort_items(items: &mut [RecycleItem], key: SortKey, descending: bool) {
 }
 
 pub fn to_file_entry(it: &RecycleItem) -> FileEntry {
-    FileEntry {
-        name: it.name.clone(),
-        is_dir: it.is_dir,
-        size: it.size,
-        modified: it.deleted,
-        created: 0,
-        attrs: 0,
-    }
+    FileEntry::new(it.name.clone(), it.is_dir, it.size, it.deleted, 0, 0)
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 use super::{
     build, build_with_tags, hit, hit_at, is_current, list_height, scrolled, width_for, ItemKind,
-    Section, SideHit, SidebarTag, PAD_DIP, TOGGLE_DIP,
+    Section, SideHit, SidebarTag, PAD_DIP,
 };
 use crate::display::{self, Density, Display};
 use crate::layout::sidebar_dips;
@@ -121,22 +121,13 @@ fn collapsed_layout_omits_sections_and_toggle_hit_wins() {
         ItemKind::Tag("red".into(), luna_core::tags::PALETTE[0])
     );
 
-    let sidebar_h = items.last().unwrap().bottom + TOGGLE_DIP;
-    assert_eq!(list_height(sidebar_h, 1.0), items.last().unwrap().bottom);
+    let sidebar_h = items.last().unwrap().bottom + 24.0;
+    assert_eq!(list_height(sidebar_h, 1.0), sidebar_h);
     assert_eq!(
         hit_at(&items, items[0].top + 4.0, sidebar_h, 1.0),
         Some(SideHit::Item(0))
     );
-    assert_eq!(
-        hit_at(&items, sidebar_h - 10.0, sidebar_h, 1.0),
-        Some(SideHit::Toggle)
-    );
-    let compact_h = items[1].bottom + 10.0;
-    assert_eq!(
-        hit_at(&items, compact_h - 10.0, compact_h, 1.0),
-        Some(SideHit::Toggle),
-        "toggle button area must capture clicks even if an item sits below list_height"
-    );
+    assert_eq!(hit_at(&items, sidebar_h - 10.0, sidebar_h, 1.0), None);
     assert_eq!(hit_at(&items, -1.0, sidebar_h, 1.0), None);
 }
 

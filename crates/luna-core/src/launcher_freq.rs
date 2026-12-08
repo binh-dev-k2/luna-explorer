@@ -84,6 +84,16 @@ impl FreqMap {
             .get(&path.trim().to_lowercase())
             .map_or(0, |(c, _, _)| *c)
     }
+
+    /// Returns up to `limit` most recently / frequently used paths for Launcher's Recent section.
+    pub fn top_recent_paths(&self, limit: usize) -> Vec<String> {
+        let mut rows: Vec<&(u32, u64, String)> = self.entries.values().collect();
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+        rows.into_iter()
+            .take(limit)
+            .map(|(_, _, p)| p.clone())
+            .collect()
+    }
 }
 
 pub fn default_path() -> Option<PathBuf> {

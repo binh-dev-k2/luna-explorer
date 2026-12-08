@@ -12,6 +12,8 @@ mod settings_paint;
 mod settings_paint_controls;
 #[path = "settings_specs.rs"]
 mod settings_specs;
+#[path = "settings_specs_app.rs"]
+mod settings_specs_app;
 #[path = "settings_specs_extra.rs"]
 mod settings_specs_extra;
 
@@ -33,6 +35,11 @@ pub struct SettingsContext {
     pub launcher_hotkey: String,
     pub recording_hotkey: bool,
     pub hotkey_msg: Option<String>,
+    pub hidden_launcher: Vec<String>,
+    pub admin_logs: Vec<luna_core::admin_log::AdminLogEntry>,
+    pub bench_running: bool,
+    pub bench_status: String,
+    pub bench_report: Option<crate::app::bench_ctl::BenchReport>,
 }
 
 pub enum ControlKind {

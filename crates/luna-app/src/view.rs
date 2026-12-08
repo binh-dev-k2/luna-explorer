@@ -170,17 +170,20 @@ impl App {
         )
     }
 
-    /// Entry under window x and list-relative y.
+    /// Entry under window x and list-relative y (`None` on empty margins or inter-card gaps).
     pub(super) fn item_at(&self, x: f32, list_y: f32) -> Option<usize> {
         let row = self.vp.row_at(list_y)?;
+        let y_in_row = (list_y + self.vp.offset) - row as f32 * self.vp.row_h;
         let lx = x - self.scene.list_x() as f32;
+        let pane = (self.scene.list_w() as f32, self.vp.row_h, self.scene.scale);
         if let Some(gl) = self.active_groups() {
-            return gl.entry_at(row, &self.grid(), lx);
+            return gl.entry_at_xy(row, &self.grid(), (lx, y_in_row), pane);
         }
         if self.is_recycle() || self.view == crate::layout::View::Details {
-            Some(row)
+            crate::paint_rows::detail_row_hit((lx, y_in_row), pane).then_some(row)
         } else {
-            self.grid().item_at(row, lx, self.model.entries.len())
+            self.grid()
+                .item_at_xy(row, lx, y_in_row, self.model.entries.len())
         }
     }
 
@@ -252,6 +255,10 @@ impl App {
                 thumb_size: d.thumb_size,
                 show_slider,
                 slider_hot: self.view2.slider_hot,
+                tasks_count: self.view2.tasks.store.tasks.len(),
+                tasks_active: self.view2.tasks.store.active_count(),
+                tasks_open: self.view2.tasks.open,
+                tasks_hot: self.view2.tasks_hot,
             },
         )
     }
@@ -291,6 +298,8 @@ impl App {
                 .active_groups(self.view, special, self.model.searching.is_some()),
             (!self.is_recycle()).then_some(&self.view2.dirsize.current),
             (!self.is_recycle()).then_some(&self.view2.tags.entry_tags),
+            (!self.is_recycle() && !self.view2.git.dir_badges.is_empty())
+                .then_some(&self.view2.git.dir_badges),
         );
         paint(
             &mut self.scene,
@@ -319,6 +328,7 @@ pub(super) fn row_style<'a>(
     groups: Option<&'a crate::group_view::GroupLayout>,
     dir_sizes: Option<&'a std::collections::HashMap<String, u64>>,
     item_tags: Option<&'a crate::paint_rows::EntryTags>,
+    git_badges: Option<&'a std::collections::HashMap<String, luna_core::git::GitBadge>>,
 ) -> RowStyle<'a> {
     RowStyle {
         view: if recycle.is_some() {
@@ -338,5 +348,6 @@ pub(super) fn row_style<'a>(
         vrows: groups.map(|g| g.rows.as_slice()),
         dir_sizes,
         item_tags,
+        git_badges,
     }
 }

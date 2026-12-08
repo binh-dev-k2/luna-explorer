@@ -1,50 +1,114 @@
 //! Luna's themed popup menu for custom command lists (sidebar items, Tags, column chooser).
 
+use std::borrow::Cow;
+
 use luna_render::{px_rect, Color};
 use luna_ui::theme::palette;
 use luna_ui::Painter;
 
+#[derive(Clone, Debug)]
+pub enum CustomAction {
+    Columns,
+    SearchScope,
+    SidebarRecycle {
+        path: String,
+    },
+    SidebarNetwork,
+    SidebarHome {
+        path: String,
+    },
+    SidebarTag {
+        path: String,
+        tag_id: String,
+        client_y: f32,
+    },
+    SidebarFolder {
+        path: String,
+    },
+    SidebarPin {
+        path: String,
+        pos: usize,
+    },
+    SidebarFavorite {
+        path: String,
+    },
+    TagsHeading {
+        client_y: f32,
+    },
+    QuickAccessHeading,
+    SidebarDrive {
+        root: String,
+        kind: luna_core::places::DriveKind,
+    },
+    TerminalMenu {
+        dir: String,
+    },
+    TortoiseGit {
+        target: String,
+    },
+    PinToPage {
+        path: String,
+    },
+    MergeTag {
+        source_id: String,
+    },
+    LauncherItem {
+        path: String,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CustomItem {
     pub id: u32,
-    pub label: &'static str,
+    pub label: Cow<'static, str>,
     pub glyph: &'static str,
     pub checked: bool,
     pub enabled: bool,
     pub danger: bool,
+    pub has_sub: bool,
 }
 
 impl CustomItem {
-    pub fn action(id: u32, label: &'static str, glyph: &'static str) -> Self {
+    pub fn action(id: u32, label: impl Into<Cow<'static, str>>, glyph: &'static str) -> Self {
         Self {
             id,
-            label,
+            label: label.into(),
             glyph,
             checked: false,
             enabled: true,
             danger: false,
+            has_sub: false,
         }
     }
 
-    pub fn danger(id: u32, label: &'static str, glyph: &'static str) -> Self {
+    pub fn danger(id: u32, label: impl Into<Cow<'static, str>>, glyph: &'static str) -> Self {
         Self {
             id,
-            label,
+            label: label.into(),
             glyph,
             checked: false,
             enabled: true,
             danger: true,
+            has_sub: false,
         }
     }
 
-    pub fn check(id: u32, label: &'static str, checked: bool) -> Self {
+    pub fn check(id: u32, label: impl Into<Cow<'static, str>>, checked: bool) -> Self {
         Self {
             id,
-            label,
+            label: label.into(),
             glyph: if checked { "\u{E73E}" } else { "" },
             checked,
             enabled: true,
             danger: false,
+            has_sub: false,
+        }
+    }
+
+    pub fn submenu(id: u32, label: impl Into<Cow<'static, str>>, glyph: &'static str) -> Self {
+        Self {
+            has_sub: true,
+            ..Self::action(id, label, glyph)
         }
     }
 
@@ -62,7 +126,7 @@ const ROW_DIP: f32 = 32.0;
 const SEP_DIP: f32 = 9.0;
 const PAD_DIP: f32 = 5.0;
 
-fn rows(items: &[CustomEntry], s: f32) -> Vec<(f32, f32)> {
+pub fn row_bounds(items: &[CustomEntry], s: f32) -> Vec<(f32, f32)> {
     let mut y = PAD_DIP * s;
     items
         .iter()
@@ -76,7 +140,7 @@ fn rows(items: &[CustomEntry], s: f32) -> Vec<(f32, f32)> {
 }
 
 pub fn size(items: &[CustomEntry], s: f32) -> (f32, f32) {
-    let h = rows(items, s)
+    let h = row_bounds(items, s)
         .last()
         .map_or(PAD_DIP * 2.0 * s, |r| r.1 + PAD_DIP * s);
     (WIDTH_DIP * s, h)
@@ -90,7 +154,7 @@ pub fn hit(items: &[CustomEntry], s: f32, x: f32, y: f32) -> Option<usize> {
     if x < 0.0 || x >= WIDTH_DIP * s {
         return None;
     }
-    rows(items, s)
+    row_bounds(items, s)
         .iter()
         .position(|&(a, b)| y >= a && y < b)
         .filter(|&i| is_selectable(&items[i]))
@@ -112,27 +176,42 @@ pub fn step(items: &[CustomEntry], from: Option<usize>, down: bool) -> Option<us
 }
 
 pub fn paint(p: &mut Painter, items: &[CustomEntry], hot: Option<usize>, w: f32, h: f32) {
+    paint_panel(p, items, hot, 0.0, 0.0, w, h);
+}
+
+pub fn paint_panel(
+    p: &mut Painter,
+    items: &[CustomEntry],
+    hot: Option<usize>,
+    ox: f32,
+    oy: f32,
+    w: f32,
+    h: f32,
+) {
     let (s, pal, fonts) = (p.scale, palette(), p.fonts);
     let bg = Color {
         a: 1.0,
         ..pal.overlay_bg
     };
-    let card = px_rect(0.0, 0.0, w, h);
+    let card = px_rect(ox, oy, ox + w, oy + h);
     let border = if luna_ui::palette::effects() {
         pal.stroke
     } else {
         pal.divider
     };
     p.draw_card(card, 8.0 * s, bg, border);
-    for (i, (&(top, bottom), entry)) in rows(items, s).iter().zip(items).enumerate() {
+    for (i, (&(top, bottom), entry)) in row_bounds(items, s).iter().zip(items).enumerate() {
         let Some(item) = entry else {
-            let mid = ((top + bottom) / 2.0).round();
-            p.fill(px_rect(12.0 * s, mid, w - 12.0 * s, mid + 1.0), pal.divider);
+            let mid = oy + ((top + bottom) / 2.0).round();
+            p.fill(
+                px_rect(ox + 12.0 * s, mid, ox + w - 12.0 * s, mid + 1.0),
+                pal.divider,
+            );
             continue;
         };
         if hot == Some(i) && item.enabled {
             p.fill_round(
-                px_rect(4.0 * s, top, w - 4.0 * s, bottom),
+                px_rect(ox + 4.0 * s, oy + top, ox + w - 4.0 * s, oy + bottom),
                 5.0 * s,
                 pal.hover,
             );
@@ -153,14 +232,25 @@ pub fn paint(p: &mut Painter, items: &[CustomEntry], hot: Option<usize>, w: f32,
             p.text_raw(
                 item.glyph,
                 &fonts.icons,
-                px_rect(10.0 * s, top, 36.0 * s, bottom),
+                px_rect(ox + 10.0 * s, oy + top, ox + 36.0 * s, oy + bottom),
                 icon_color,
             );
         }
+        let text_right = if item.has_sub {
+            p.text_raw(
+                "\u{E76C}",
+                &fonts.icons,
+                px_rect(ox + w - 26.0 * s, oy + top, ox + w - 8.0 * s, oy + bottom),
+                pal.text_muted,
+            );
+            ox + w - 28.0 * s
+        } else {
+            ox + w - 12.0 * s
+        };
         p.text(
-            item.label,
+            &item.label,
             &fonts.body,
-            px_rect(42.0 * s, top, w - 12.0 * s, bottom),
+            px_rect(ox + 42.0 * s, oy + top, text_right, oy + bottom),
             label_color,
         );
     }

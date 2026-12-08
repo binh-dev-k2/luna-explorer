@@ -256,7 +256,7 @@ pub fn paint(
                     )
                 };
             } else {
-                let glyph = if e.is_dir { "\u{E8B7}" } else { "\u{E8A5}" };
+                let glyph = if e.is_dir { "\u{F12B}" } else { "\u{E8A5}" };
                 crate::paint::paint_glyph(p, px_rect(x, y, x + icon, y + icon), glyph, pal.accent);
             }
         }
@@ -361,16 +361,13 @@ mod tests {
 
     #[test]
     fn folder_details_show_the_counted_size() {
-        let f = FileEntry {
-            name: "a.txt".into(),
-            is_dir: false,
-            size: 10,
-            modified: 0,
-            created: 0,
-            attrs: 0,
-        };
+        let f = FileEntry::new("a.txt".into(), false, 10, 0, 0, 0);
         assert_eq!(details(&f, &Preview::None).len(), 3);
-        let d = FileEntry { is_dir: true, ..f };
+        let d = FileEntry {
+            is_dir: true,
+            ext: std::sync::Arc::from(""),
+            ..f
+        };
         let rows = details(&d, &Preview::None);
         assert_eq!(rows[0].1, "File folder");
         assert_eq!(rows[1], ("Size", "Calculating\u{2026}".to_owned()));

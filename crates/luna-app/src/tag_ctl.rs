@@ -62,6 +62,22 @@ impl TagState {
         self.entry_tags = self.store.colors_in_dir(dir);
     }
 
+    pub fn ranks_in_dir(&self, dir: &str) -> HashMap<String, u8> {
+        let mut out = HashMap::new();
+        let defs = self.store.defs();
+        for (name_lc, cols) in self.store.colors_in_dir(dir) {
+            if let Some(first) = cols.first() {
+                let rank = defs
+                    .iter()
+                    .position(|d| d.rgb == *first)
+                    .unwrap_or(0)
+                    .min(254) as u8;
+                out.insert(name_lc, rank);
+            }
+        }
+        out
+    }
+
     pub fn sidebar_tags(&self) -> Vec<crate::sidebar::SidebarTag> {
         self.store
             .defs()
@@ -94,20 +110,25 @@ impl App {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| p.clone());
-                entries.push(luna_core::FileEntry {
+                let mut entry = luna_core::FileEntry::new(
                     name,
-                    size: if meta.is_dir() { 0 } else { meta.len() },
-                    modified: 0,
-                    created: 0,
-                    attrs: if meta.is_dir() { 0x10 } else { 0x20 },
-                    is_dir: meta.is_dir(),
-                });
+                    meta.is_dir(),
+                    if meta.is_dir() { 0 } else { meta.len() },
+                    0,
+                    0,
+                    if meta.is_dir() { 0x10 } else { 0x20 },
+                );
+                entry.parent =
+                    luna_core::path::parent(&p).map(|par| std::sync::Arc::from(par.as_str()));
+                entries.push(entry);
                 fulls.push(p);
             }
         }
         self.view2.tags.virtual_paths = fulls;
         self.model
             .show_virtual_entries(&format!("{TAG_PREFIX}{tag_id}"), entries);
+        self.view2.tags.virtual_paths =
+            self.model.entries.iter().map(|e| e.full_path("")).collect();
         self.after_entries_ready();
         self.rebuild_sidebar();
     }
@@ -284,6 +305,10 @@ impl App {
             self.view2
                 .tags
                 .sync_folder(&self.model.path, &self.model.entries);
+            self.model.tag_ranks = self.view2.tags.ranks_in_dir(&self.model.path);
+            if self.model.sort == luna_core::sort::SortKey::Tag {
+                self.model.resort();
+            }
             self.rebuild_sidebar();
             self.dirty_list = true;
             self.dirty_chrome = true;

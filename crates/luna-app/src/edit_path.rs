@@ -165,13 +165,7 @@ impl App {
             }
             Typed::File { dir, name } => {
                 self.remember_typed(&dir);
-                self.navigate(dir, true);
-                self.restore = Some(Restore {
-                    offset: 0.0,
-                    names: vec![name.clone()],
-                    focus: Some(name),
-                    reveal: true,
-                });
+                self.open_and_reveal(dir, name, false, false);
             }
             Typed::Shell(target) if target.eq_ignore_ascii_case(crate::recycle::NETWORK_SHELL) => {
                 self.navigate(target, true);

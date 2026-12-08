@@ -34,6 +34,8 @@ impl App {
         self.preview_close_hot = false;
         self.preview_for = None;
         self.preview_open = false;
+        self.view2.drive.info = None;
+        self.view2.drive_hits.clear();
         self.stop_media_player();
         self.preview_ui.focused = false;
         if self.is_columns_view() {
@@ -48,10 +50,12 @@ impl App {
         self.apply_preview_layout()
     }
 
-    /// Re-lays out the content area for the pane (hidden on Home, Recycle Bin, and Miller columns).
+    /// Re-lays out the content area for the pane (hidden on Home unless inspecting a Drive, Recycle Bin, and Miller columns).
     pub(super) fn apply_preview_layout(&mut self) -> Result<()> {
-        let open =
-            self.preview_open && !self.is_home() && !self.is_recycle() && !self.is_columns_view();
+        let open = self.preview_open
+            && (!self.is_home() || self.view2.drive.info.is_some())
+            && !self.is_recycle()
+            && !self.is_columns_view();
         if self.scene.preview_open == open {
             return Ok(());
         }
@@ -134,7 +138,7 @@ impl App {
             self.count_folder(path);
             return;
         }
-        let ext = e.ext();
+        let ext = e.ext().to_owned();
         let opts = crate::display::opts();
         if luna_core::motw::is_blocked_internet_pdf(&path, opts.pdf_internet_thumbs) {
             self.preview = Preview::Text(
@@ -314,6 +318,26 @@ impl App {
     pub(super) fn paint_preview(&mut self) -> Result<()> {
         if !self.scene.preview_open {
             return Ok(());
+        }
+        if let Some(drive_info) = self.view2.drive.info.clone() {
+            let mut hits = std::mem::take(&mut self.view2.drive_hits);
+            let hot = self.view2.drive_hot.clone();
+            let close_hot = self.preview_close_hot;
+            let res = self
+                .scene
+                .paint_custom_preview(&self.gpu, &self.fonts, &mut |p, w, h| {
+                    crate::app::preview_drive_view::paint(
+                        p,
+                        w,
+                        h,
+                        &drive_info,
+                        close_hot,
+                        hot.as_ref(),
+                        &mut hits,
+                    );
+                });
+            self.view2.drive_hits = hits;
+            return res;
         }
         let entry = self.preview_target().cloned();
         let is_net = self

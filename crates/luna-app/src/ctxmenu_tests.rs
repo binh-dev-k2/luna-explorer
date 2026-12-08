@@ -12,9 +12,13 @@ fn ctx(items: usize, folder: bool, background: bool) -> Context {
         can_paste: true,
         background,
         searching: false,
+        tag_view: false,
         mtp: false,
         shell_extensions: true,
         quick_actions: true,
+        multi_side_pages: false,
+        can_pin_start: false,
+        has_tortoise: false,
     }
 }
 

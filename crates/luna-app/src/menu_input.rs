@@ -57,11 +57,45 @@ impl App {
                 self.sidebar_menu(i, screen)?;
                 return Ok(true);
             }
-            if let Some(sidebar::SideHit::Section(sidebar::Section::Tags)) =
-                self.sidebar_hit(cx, cy)
-            {
-                self.tags_section_menu(screen)?;
-                return Ok(true);
+            if let Some(sidebar::SideHit::Section(sec)) = self.sidebar_hit(cx, cy) {
+                match sec {
+                    sidebar::Section::Tags => {
+                        self.tags_section_menu(screen)?;
+                        return Ok(true);
+                    }
+                    sidebar::Section::QuickAccess => {
+                        self.quick_access_menu(screen)?;
+                        return Ok(true);
+                    }
+                    _ => {}
+                }
+            }
+            if self.launcher_open() {
+                if let Some(l) = &self.launcher {
+                    if let Ok(Some(idx)) = crate::launcher::hit(
+                        self.scene.width as f32,
+                        self.scene.scale,
+                        l.results.len(),
+                        cx,
+                        cy,
+                    ) {
+                        if let Some(&item_idx) = l.results.get(idx) {
+                            let path = l.items[item_idx].path.clone();
+                            self.launcher_item_menu(path, screen)?;
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
+            if self.is_home() {
+                if let Some(ci) = self.home_hit(cx, cy) {
+                    if let Some(card) = self.home_cards.get(ci).cloned() {
+                        if let crate::home::CardKind::Drive(kind) = card.kind {
+                            self.drive_menu(card.path, kind, screen)?;
+                            return Ok(true);
+                        }
+                    }
+                }
             }
             match self.hit(cx, cy) {
                 Hit::List => {}

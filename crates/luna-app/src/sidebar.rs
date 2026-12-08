@@ -10,7 +10,6 @@ pub const SIDEBAR_DIP: f32 = 220.0;
 pub const SIDEBAR_COLLAPSED_DIP: f32 = 52.0;
 /// Below this window width (DIP) the sidebar is hidden to give the list room.
 pub const SIDEBAR_MIN_WINDOW_DIP: f32 = 640.0;
-pub const TOGGLE_DIP: f32 = crate::layout::STATUS_DIP;
 const PAD_DIP: f32 = 10.0;
 
 /// Collapsible groups in the expanded sidebar.
@@ -50,6 +49,10 @@ pub enum ItemKind {
     Linux,
     Tag(String, (u8, u8, u8)),
     NewTag,
+    PageBar {
+        active: usize,
+        total: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,12 +67,13 @@ pub struct Item {
     pub bottom: f32,
 }
 
-/// Interactive region hit in the sidebar (navigation item, section toggle, or bottom rail button).
+/// Interactive region hit in the sidebar (navigation item, section toggle, or page switcher).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SideHit {
     Item(usize),
     Section(Section),
-    Toggle,
+    PagePrev,
+    PageNext,
 }
 
 /// Sidebar width in pixels for a window width and collapsed state, 0 when too narrow.
@@ -83,14 +87,9 @@ pub fn width_for(window_w: f32, s: f32, collapsed: bool) -> f32 {
     }
 }
 
-/// Vertical height above the bottom toggle button.
-pub fn list_height(sidebar_h: f32, s: f32) -> f32 {
-    (sidebar_h - (TOGGLE_DIP * s).round()).max(0.0)
-}
-
-/// `true` when local sidebar `y` falls inside the bottom collapse/expand button.
-pub fn hit_toggle(y: f32, sidebar_h: f32, s: f32) -> bool {
-    sidebar_h > 0.0 && y >= list_height(sidebar_h, s) && y < sidebar_h
+/// Available vertical height of the sidebar item list.
+pub fn list_height(sidebar_h: f32, _s: f32) -> f32 {
+    sidebar_h.max(0.0)
 }
 
 #[cfg(test)]
@@ -319,20 +318,35 @@ pub fn hit(items: &[Item], y: f32) -> Option<usize> {
     })
 }
 
-/// Classifies a sidebar point against the toggle strip, section headers, and scrollable items.
+/// Classifies a sidebar point against section headers, page switcher, and scrollable items.
+#[cfg(test)]
 pub fn hit_at(items: &[Item], y: f32, sidebar_h: f32, s: f32) -> Option<SideHit> {
+    hit_at_x(items, 0.0, 220.0 * s, y, sidebar_h, s)
+}
+
+pub fn hit_at_x(
+    items: &[Item],
+    x: f32,
+    w: f32,
+    y: f32,
+    sidebar_h: f32,
+    _s: f32,
+) -> Option<SideHit> {
     if y < 0.0 || y >= sidebar_h {
         return None;
     }
-    if hit_toggle(y, sidebar_h, s) {
-        return Some(SideHit::Toggle);
-    }
-    if let Some(ItemKind::Section(sec, _)) = items
-        .iter()
-        .find(|it| y >= it.top && y < it.bottom)
-        .map(|it| &it.kind)
-    {
-        return Some(SideHit::Section(*sec));
+    if let Some(it) = items.iter().find(|it| y >= it.top && y < it.bottom) {
+        match it.kind {
+            ItemKind::PageBar { .. } => {
+                if x < w * 0.5 {
+                    return Some(SideHit::PagePrev);
+                } else {
+                    return Some(SideHit::PageNext);
+                }
+            }
+            ItemKind::Section(sec, _) => return Some(SideHit::Section(sec)),
+            _ => {}
+        }
     }
     hit(items, y).map(SideHit::Item)
 }

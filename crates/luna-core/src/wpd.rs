@@ -379,14 +379,7 @@ pub fn list_folder(
                 .ok()
                 .map(pwstr_to_string_free)
                 .map_or(0, |s| parse_wpd_date(&s));
-            entries.push(FileEntry {
-                name,
-                size,
-                modified,
-                created: 0,
-                attrs: 0,
-                is_dir,
-            });
+            entries.push(FileEntry::new(name, is_dir, size, modified, 0, 0));
         }
         Ok(entries)
     }

@@ -1,6 +1,8 @@
 //! Current folder state. Listing and sorting run on a worker thread; results are tagged with a
 //! generation so stale batches from a folder the user already left are dropped.
 
+#[path = "model_filter.rs"]
+mod filter_ext;
 #[path = "model_search.rs"]
 mod search_ext;
 #[path = "model_worker.rs"]
@@ -11,8 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-use luna_core::search_query::{SearchQuery, SearchScope};
-use luna_core::sort::{sort_entries, SortKey};
+use luna_core::file_category::{CategoryStats, FilterSpec};
+use luna_core::search_query::SearchScope;
+use luna_core::sort::{precompute_sort_ranks, sort_entries, SortKey};
 use luna_core::{CancelToken, CoreError, FileEntry};
 
 /// Recursive search stops after this many matches.
@@ -53,6 +56,9 @@ pub(super) struct Event {
 
 pub struct DirModel {
     pub path: String,
+    pub dir_arc: Arc<str>,
+    /// Precomputed tag sort ranks for entries in the current directory (`lowercase name -> rank`).
+    pub tag_ranks: HashMap<String, u8>,
     /// Visible entries: `all` (when filtered) or the full sorted listing.
     pub entries: Vec<FileEntry>,
     /// Full sorted listing kept only while `filter` is non-empty (avoids cloning 100k entries).
@@ -61,9 +67,13 @@ pub struct DirModel {
     pub targets: HashMap<String, String>,
     /// Case-insensitive name filter from the search box (empty = no filter).
     filter: String,
+    facet_filter: FilterSpec,
+    stats_gen: u64,
+    stats_cache: Option<(u64, CategoryStats)>,
     pub filter_error: Option<String>,
     pub search_scope: SearchScope,
     pub state: LoadState,
+    pub last_error: Option<CoreError>,
     pub sort: SortKey,
     pub descending: bool,
     generation: u64,
@@ -82,13 +92,19 @@ impl DirModel {
         let (tx, rx) = channel();
         Self {
             path: String::new(),
+            dir_arc: Arc::from(""),
+            tag_ranks: HashMap::new(),
             entries: Vec::new(),
             all: None,
             targets: HashMap::new(),
             filter: String::new(),
+            facet_filter: FilterSpec::default(),
+            stats_gen: 0,
+            stats_cache: None,
             filter_error: None,
             search_scope: SearchScope::CurrentFolder,
             state: LoadState::Ready,
+            last_error: None,
             sort: SortKey::Name,
             descending: false,
             generation: 0,
@@ -107,14 +123,19 @@ impl DirModel {
         N: Fn() + Send + 'static,
     {
         self.path = path.clone();
+        self.dir_arc = Arc::from(path.as_str());
+        self.tag_ranks.clear();
         self.entries.clear();
         self.all = None;
         self.targets.clear();
         self.filter.clear();
+        self.facet_filter.clear();
+        self.stats_gen += 1;
         self.filter_error = None;
         self.searching = None;
         self.refreshing = false;
         self.state = LoadState::Loading;
+        self.last_error = None;
         self.spawn_listing(path, notify);
     }
 
@@ -148,6 +169,7 @@ impl DirModel {
         self.cancel = Some(token.clone());
         worker::spawn_list(worker::ListJob {
             path,
+            dir_arc: Arc::clone(&self.dir_arc),
             generation: self.generation,
             token,
             tx: self.tx.clone(),
@@ -156,6 +178,7 @@ impl DirModel {
             descending: self.descending,
             show_hidden: crate::display::opts().hidden,
             is_refresh: self.refreshing,
+            tag_ranks: self.tag_ranks.clone(),
             notify,
         });
     }
@@ -168,12 +191,17 @@ impl DirModel {
         self.generation += 1;
         self.refreshing = false;
         self.path = marker.to_owned();
+        self.dir_arc = Arc::from(marker);
+        self.tag_ranks.clear();
         self.searching = None;
         self.entries.clear();
         self.all = None;
         self.targets.clear();
         self.filter.clear();
+        self.facet_filter.clear();
+        self.stats_gen += 1;
         self.state = state;
+        self.last_error = None;
     }
 
     /// Shows the virtual Home page: no listing, nothing selected.
@@ -185,6 +213,7 @@ impl DirModel {
     pub fn show_virtual_entries(&mut self, marker: &str, entries: Vec<FileEntry>) {
         self.show_virtual(marker, LoadState::Ready);
         self.entries = entries;
+        self.stats_gen += 1;
         self.resort();
     }
 
@@ -231,6 +260,7 @@ impl DirModel {
                 Payload::Error(e) => {
                     self.refreshing = false;
                     self.state = LoadState::Failed(e.to_string());
+                    self.last_error = Some(e);
                 }
                 _ => {}
             }
@@ -244,19 +274,22 @@ impl DirModel {
         sort: SortKey,
         descending: bool,
     ) {
+        self.stats_gen += 1;
         if sort != self.sort || descending != self.descending {
+            precompute_sort_ranks(&mut entries, &self.tag_ranks);
             sort_entries(&mut entries, self.sort, self.descending);
         }
-        if self.filter.is_empty() {
+        if !self.has_any_filter() {
             self.all = None;
             self.entries = entries;
         } else {
             self.all = Some(entries);
-            self.refilter();
+            self.refilter_combined();
         }
     }
 
     fn apply_search_batch(&mut self, batch: Vec<FileEntry>, done: bool) {
+        self.stats_gen += 1;
         let show_hidden = crate::display::opts().hidden;
         let filtered: Vec<FileEntry> = batch
             .into_iter()
@@ -276,9 +309,11 @@ impl DirModel {
 
     pub fn resort(&mut self) {
         if let Some(all) = self.all.as_mut() {
+            precompute_sort_ranks(all, &self.tag_ranks);
             sort_entries(all, self.sort, self.descending);
-            self.refilter();
+            self.refilter_combined();
         } else {
+            precompute_sort_ranks(&mut self.entries, &self.tag_ranks);
             sort_entries(&mut self.entries, self.sort, self.descending);
         }
     }
@@ -286,17 +321,7 @@ impl DirModel {
     /// Sets the search filter and recomputes the visible entries.
     pub fn set_filter(&mut self, query: &str) {
         self.filter = query.to_owned();
-        if self.filter.is_empty() {
-            self.filter_error = None;
-            if let Some(full) = self.all.take() {
-                self.entries = full;
-            }
-            return;
-        }
-        if self.all.is_none() {
-            self.all = Some(std::mem::take(&mut self.entries));
-        }
-        self.refilter();
+        self.sync_filter_storage();
     }
 
     pub fn filter(&self) -> &str {
@@ -306,26 +331,6 @@ impl DirModel {
     /// Entries listed before filtering.
     pub fn total(&self) -> usize {
         self.all.as_ref().map_or(self.entries.len(), Vec::len)
-    }
-
-    fn refilter(&mut self) {
-        let Some(all) = self.all.as_ref() else {
-            return;
-        };
-        match SearchQuery::parse(&self.filter) {
-            Ok(parsed) => {
-                self.filter_error = None;
-                self.entries = all
-                    .iter()
-                    .filter(|e| parsed.matches_name(&e.name))
-                    .cloned()
-                    .collect();
-            }
-            Err(err) => {
-                self.filter_error = Some(err);
-                self.entries.clear();
-            }
-        }
     }
 
     /// Clicking the same column flips direction; another column sorts ascending.
@@ -339,13 +344,13 @@ impl DirModel {
         self.resort();
     }
 
-    /// First entry after `from` whose name starts with `prefix` (wrapping), for type-to-select.
+    /// First entry after `from` whose name starts with `prefix` (wrapping, Vietnamese-folded).
     pub fn find_prefix(&self, prefix: &str, from: usize) -> Option<usize> {
-        let prefix = prefix.to_lowercase();
+        let prefix = luna_core::fuzzy::fold_vi_ascii(prefix);
         let n = self.entries.len();
         (1..=n)
             .map(|k| (from + k) % n.max(1))
-            .find(|&i| self.entries[i].name.to_lowercase().starts_with(&prefix))
+            .find(|&i| luna_core::fuzzy::fold_vi_ascii(&self.entries[i].name).starts_with(&prefix))
     }
 }
 

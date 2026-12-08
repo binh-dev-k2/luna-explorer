@@ -126,3 +126,36 @@ fn reads_legacy_lth1_and_evicts_to_ninety_percent() {
     cfg.set_tracked(0);
     assert_eq!(total_bytes(dir.path()), 0);
 }
+
+#[test]
+fn opaque_uses_jpeg_and_corrupt_or_mismatched_cache_is_deleted() {
+    let dir = tempdir().unwrap();
+    let cfg = ThumbDiskConfig::with_max_bytes(1024 * 1024);
+    let opaque = img(255, 8);
+    let key = ThumbKey {
+        path: r"D:\Tmp\opaque.jpg",
+        modified: 123,
+        file_size: 456,
+        px: 96,
+        want: Want::Thumb,
+    };
+    write_cached(dir.path(), key, &opaque, &cfg);
+    let p = entry_path(dir.path(), &key.path.to_lowercase(), key.px, key.want);
+    let raw = fs::read(&p).unwrap();
+    assert_eq!(&raw[..4], MAGIC_LTH3);
+    let decoded = read_cached(dir.path(), key).expect("decode jpeg cache");
+    assert_eq!((decoded.width, decoded.height), (8, 8));
+
+    // Wrong key -> deletes stale file
+    let bad_key = ThumbKey {
+        modified: 999,
+        ..key
+    };
+    assert!(read_cached(dir.path(), bad_key).is_none());
+    assert!(!p.exists(), "mismatched cache file must be removed");
+
+    // Corrupt payload -> deletes file
+    fs::write(&p, b"LTH3corruptpayload_0000000000000000000000000").unwrap();
+    assert!(read_cached(dir.path(), key).is_none());
+    assert!(!p.exists(), "corrupt cache file must be removed");
+}

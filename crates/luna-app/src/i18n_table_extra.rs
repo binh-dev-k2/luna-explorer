@@ -308,6 +308,9 @@ pub(super) fn exact(s: &str) -> Option<&'static str> {
         "items" => "mục",
         "Ratio" => "Tỉ lệ nén",
         "Txt" => "Văn bản",
-        _ => return None,
+        _ => return t12::exact(s),
     })
 }
+
+#[path = "i18n_table_t12.rs"]
+mod t12;

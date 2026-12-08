@@ -39,6 +39,16 @@ pub fn share(owner: HWND, dir: &str, names: &[String]) -> Result<(), CoreError> 
     crate::shellmenu::invoke_verb(owner, dir, names, "Windows.ModernShare")
 }
 
+/// Checks if Windows shell exposes `"pintostartscreen"` for `names` in `dir`.
+pub fn can_pin_to_start(owner: HWND, dir: &str, names: &[String]) -> bool {
+    crate::shellmenu::has_verb(owner, dir, names, "pintostartscreen")
+}
+
+/// Pins `names` in `dir` to Windows Start (`"pintostartscreen"` shell verb).
+pub fn pin_to_start(owner: HWND, dir: &str, names: &[String]) -> Result<(), CoreError> {
+    crate::shellmenu::invoke_verb(owner, dir, names, "pintostartscreen")
+}
+
 /// Image extensions Windows can use as wallpaper.
 pub fn is_wallpaper_ext(ext: &str) -> bool {
     matches!(

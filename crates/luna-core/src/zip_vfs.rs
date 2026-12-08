@@ -287,28 +287,29 @@ pub fn list_dir(zip_path: &str, inner_dir: &str) -> Result<Vec<FileEntry>, CoreE
             continue;
         }
         if let Some((child, _)) = rest.split_once('/') {
-            map.entry(child.to_ascii_lowercase())
-                .or_insert_with(|| FileEntry {
-                    name: child.to_owned(),
-                    is_dir: true,
-                    size: 0,
-                    modified: rec.modified,
-                    created: 0,
-                    attrs: FILE_ATTRIBUTE_DIRECTORY.0,
-                });
+            map.entry(child.to_ascii_lowercase()).or_insert_with(|| {
+                FileEntry::new(
+                    child.to_owned(),
+                    true,
+                    0,
+                    rec.modified,
+                    0,
+                    FILE_ATTRIBUTE_DIRECTORY.0,
+                )
+            });
         } else {
-            let entry = FileEntry {
-                name: rest.to_owned(),
-                is_dir: rec.is_dir,
-                size: rec.size,
-                modified: rec.modified,
-                created: 0,
-                attrs: if rec.is_dir {
+            let entry = FileEntry::new(
+                rest.to_owned(),
+                rec.is_dir,
+                rec.size,
+                rec.modified,
+                0,
+                if rec.is_dir {
                     FILE_ATTRIBUTE_DIRECTORY.0
                 } else {
                     FILE_ATTRIBUTE_ARCHIVE.0
                 },
-            };
+            );
             map.insert(rest.to_ascii_lowercase(), entry);
         }
     }

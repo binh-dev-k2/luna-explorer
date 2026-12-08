@@ -11,6 +11,9 @@ use windows::core::Result;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 
+#[path = "sidebar_menu_extra.rs"]
+mod extra;
+
 const UNPIN: u32 = 1;
 const MOVE_UP: u32 = 2;
 const MOVE_DOWN: u32 = 3;
@@ -22,6 +25,16 @@ const DELETE_TAG: u32 = 8;
 const NEW_TAG: u32 = 9;
 const MAP_DRIVE: u32 = 10;
 const REMOVE_LIST: u32 = 11;
+const MOVE_TAG_UP: u32 = 12;
+const MOVE_TAG_DOWN: u32 = 13;
+const MERGE_TAG: u32 = 14;
+const QA_ADD_PAGE: u32 = 15;
+const QA_RENAME_PAGE: u32 = 16;
+const QA_DEL_PAGE: u32 = 17;
+const QA_MOVE_LEFT: u32 = 18;
+const QA_MOVE_RIGHT: u32 = 19;
+const LCH_PIN: u32 = 20;
+const LCH_HIDE: u32 = 21;
 
 impl App {
     /// Right-click on a sidebar item: pinned reorder/unpin, Recycle Bin empty, or open in tab.
@@ -66,15 +79,38 @@ impl App {
                 ))],
                 CustomAction::SidebarHome { path },
             ),
+            sidebar::ItemKind::Drive(kind) => return self.drive_menu(path, kind, at),
             sidebar::ItemKind::Tag(ref tag_id, _) => {
                 let mut client = at;
                 // SAFETY: Converting screen coordinates of context menu to local client pixels.
                 let _ = unsafe { ScreenToClient(self.hwnd, &raw mut client) };
+                let idx = self
+                    .view2
+                    .tags
+                    .store
+                    .defs()
+                    .iter()
+                    .position(|d| d.id.eq_ignore_ascii_case(tag_id))
+                    .unwrap_or(0);
+                let total = self.view2.tags.store.defs().len();
                 (
                     vec![
                         Some(CustomItem::action(NEW_TAB, "Open in new tab", "\u{E8A7}")),
                         None,
                         Some(CustomItem::action(EDIT_TAG, "Edit tag\u{2026}", "\u{E70F}")),
+                        Some(
+                            CustomItem::action(MOVE_TAG_UP, "Move up", "\u{E74A}")
+                                .with_enabled(idx > 0),
+                        ),
+                        Some(
+                            CustomItem::action(MOVE_TAG_DOWN, "Move down", "\u{E74B}")
+                                .with_enabled(idx + 1 < total),
+                        ),
+                        Some(
+                            CustomItem::action(MERGE_TAG, "Merge into\u{2026}", "\u{E8D4}")
+                                .with_enabled(total > 1),
+                        ),
+                        None,
                         Some(CustomItem::danger(DELETE_TAG, "Delete tag", "\u{E74D}")),
                     ],
                     CustomAction::SidebarTag {
@@ -201,6 +237,41 @@ impl App {
                     let ax = self.scene.sidebar_w as f32 + 8.0 * self.scene.scale;
                     return self.open_tag_editor(ax, client_y, &tag_id);
                 }
+                MOVE_TAG_UP | MOVE_TAG_DOWN => {
+                    let delta = if id == MOVE_TAG_UP { -1 } else { 1 };
+                    if self.view2.tags.store.move_tag(&tag_id, delta) {
+                        let _ = self.view2.tags.save();
+                        self.refresh_after_tag_change();
+                    }
+                }
+                MERGE_TAG => {
+                    let items: Vec<CustomEntry> = self
+                        .view2
+                        .tags
+                        .store
+                        .defs()
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, d)| !d.id.eq_ignore_ascii_case(&tag_id))
+                        .map(|(i, d)| {
+                            Some(CustomItem::action(
+                                i as u32 + 1,
+                                crate::i18n::tr_owned(&d.name),
+                                "\u{E8EC}",
+                            ))
+                        })
+                        .collect();
+                    let mut pt = POINT::default();
+                    // SAFETY: Anchors merge submenu near current cursor position.
+                    let _ = unsafe {
+                        windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&raw mut pt)
+                    };
+                    return self.open_custom_menu(
+                        pt,
+                        items,
+                        CustomAction::MergeTag { source_id: tag_id },
+                    );
+                }
                 DELETE_TAG => return self.delete_tag(&tag_id),
                 _ => {}
             },
@@ -242,7 +313,7 @@ impl App {
                 REMOVE_LIST => self.remove_from_pins_or_favs(&path),
                 _ => {}
             },
-            CustomAction::Columns | CustomAction::SearchScope => {}
+            other => return self.dispatch_extra_action(other, id),
         }
         Ok(())
     }

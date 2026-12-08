@@ -132,6 +132,17 @@ impl Viewport {
         }
     }
 
+    /// Jumps so `row` is centered inside the viewport (or clamps neatly near ends).
+    pub fn center_on(&mut self, row: usize) {
+        let top = row as f32 * self.row_h;
+        if self.height <= 0.0 || self.row_h <= 0.0 {
+            self.ensure_visible(row);
+            return;
+        }
+        let ideal = top - (self.height - self.row_h) * 0.5;
+        self.jump_to(ideal);
+    }
+
     /// Rows that fit in one page (at least 1).
     pub fn page_rows(&self) -> usize {
         ((self.height / self.row_h).floor() as usize).max(1)
@@ -235,6 +246,8 @@ mod tests {
         v.jump_to(v.target);
         v.ensure_visible(2);
         assert_eq!(v.target, 56.0);
+        v.center_on(50);
+        assert!((v.offset - (50.0 * 28.0 - (560.0 - 28.0) * 0.5)).abs() < 0.01);
     }
 
     #[test]

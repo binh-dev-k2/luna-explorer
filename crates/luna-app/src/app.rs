@@ -11,6 +11,8 @@ mod admin_ctl;
 #[path = "app_init.rs"]
 mod app_init;
 pub use app_init::LaunchArgs;
+#[path = "bench_ctl.rs"]
+pub(crate) mod bench_ctl;
 #[path = "chrome.rs"]
 mod chrome;
 #[path = "col_ctl.rs"]
@@ -21,16 +23,26 @@ mod confirm_ctl;
 mod conflict_ctl;
 #[path = "ctxmenu_ctl.rs"]
 mod ctxmenu_ctl;
+#[path = "ctxmenu_sub.rs"]
+mod ctxmenu_sub;
 #[path = "dirsize_ctl.rs"]
 mod dirsize_ctl;
 #[path = "dnd_ctl.rs"]
 mod dnd_ctl;
+#[path = "drive_ctl.rs"]
+mod drive_ctl;
 #[path = "edit_ctl.rs"]
 mod edit_ctl;
 #[path = "extras_ctl.rs"]
 mod extras_ctl;
+#[path = "filter_ctl.rs"]
+mod filter_ctl;
+#[path = "folder_err_view.rs"]
+mod folder_err_view;
 #[path = "folder_prefs.rs"]
 mod folder_prefs;
+#[path = "git_ctl.rs"]
+mod git_ctl;
 #[path = "gpu_ctl.rs"]
 mod gpu_ctl;
 #[path = "host_impl.rs"]
@@ -43,6 +55,8 @@ mod input;
 mod input_mouse;
 #[path = "launcher_ctl.rs"]
 mod launcher_ctl;
+#[path = "menu_corridor.rs"]
+mod menu_corridor;
 #[path = "menu_input.rs"]
 mod menu_input;
 #[path = "miller_ctl.rs"]
@@ -61,10 +75,14 @@ mod pointer;
 mod prefs_ctl;
 #[path = "preview_ctl.rs"]
 mod preview_ctl;
+#[path = "preview_drive_view.rs"]
+mod preview_drive_view;
 #[path = "quicklook_ctl.rs"]
 mod quicklook_ctl;
 #[path = "recycle_ctl.rs"]
 mod recycle_ctl;
+#[path = "reveal_ctl.rs"]
+pub(crate) mod reveal_ctl;
 #[path = "rubber.rs"]
 mod rubber;
 #[path = "scroll_pace.rs"]
@@ -81,6 +99,8 @@ mod settings_ctl;
 mod sidebar_ctl;
 #[path = "split.rs"]
 mod split;
+#[path = "super_menu.rs"]
+mod super_menu;
 #[path = "system_ctl.rs"]
 mod system_ctl;
 #[path = "tab_drag.rs"]
@@ -93,10 +113,16 @@ mod tag_ctl;
 mod tag_editor;
 #[path = "tag_ui.rs"]
 mod tag_ui;
+#[path = "tasks_ctl.rs"]
+mod tasks_ctl;
+#[path = "text_prompt.rs"]
+mod text_prompt;
 #[path = "thumb_ctl.rs"]
 mod thumb_ctl;
 #[path = "titlebar.rs"]
 mod titlebar;
+#[path = "tool_ctl.rs"]
+mod tool_ctl;
 #[path = "uia/mod.rs"]
 mod uia;
 #[path = "undo_ctl.rs"]
@@ -241,6 +267,7 @@ pub struct App {
     active_tab: usize,
     closed: Vec<String>,
     tab_hot: Option<crate::tabstrip::TabHit>,
+    tab_scroll_x: f32,
     titlebar: titlebar::TitlebarState,
     preview_open: bool,
     preview_hot: bool,

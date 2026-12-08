@@ -10,7 +10,15 @@ impl App {
         let status_y = self.scene.status_y() as f32;
         if y >= status_y && y < status_y + self.scene.status_h() as f32 && lx >= 0.0 {
             let w = self.scene.content_w() as f32;
-            if self.view == crate::layout::View::Grid && !self.is_home() && !self.is_recycle() {
+            let show_slider =
+                self.view == crate::layout::View::Grid && !self.is_home() && !self.is_recycle();
+            if !self.view2.tasks.store.tasks.is_empty() {
+                let (tka, tkb) = crate::layout::tasks_button_x(w, s, show_slider);
+                if lx >= tka && lx < tkb {
+                    return Hit::TasksToggle;
+                }
+            }
+            if show_slider {
                 let (ta, tb) = crate::layout::thumb_slider_x(w, s);
                 if lx >= ta - 4.0 * s && lx <= tb + 4.0 * s {
                     return Hit::ThumbSlider;
@@ -39,7 +47,12 @@ impl App {
         }
         let tabs_h = self.scene.tabs_h() as f32;
         if y < tabs_h {
-            let strip = crate::tabstrip::layout(self.tabs.len(), self.scene.width as f32, s);
+            let strip = crate::tabstrip::layout_scrolled(
+                self.tabs.len(),
+                self.scene.width as f32,
+                s,
+                self.tab_scroll_x,
+            );
             return crate::tabstrip::hit(&strip, x, s).map_or(Hit::Nothing, Hit::Tab);
         }
         let ty = self.scene.toolbar_y() as f32;
@@ -91,13 +104,36 @@ impl App {
         if self.conflict_open() {
             return self.conflict_click(x, y);
         }
+        if self.prompt_click(x, y) {
+            return Ok(());
+        }
+        if self.tool_open() {
+            return self.tool_click(x, y);
+        }
         if self.settings_open {
             return self.settings_click(x, y);
         }
-        if self.menu_click(x, y)? || self.launcher_click(x, y)? || self.tag_popup_click(x, y)? {
+        if self.menu_click(x, y)?
+            || self.launcher_click(x, y)?
+            || self.tag_popup_click(x, y)?
+            || self.filter_popup_click(x, y)?
+            || self.tasks_click(x, y)?
+        {
             return Ok(());
         }
         if self.edit_click(x, y, double)? {
+            return Ok(());
+        }
+        if y >= self.scene.content_top() as f32
+            && y < self.scene.status_y() as f32
+            && self.scene.split_divider_hit(x)
+        {
+            self.view2.split_drag = true;
+            // SAFETY: Captures pointer while dragging split pane divider.
+            unsafe { SetCapture(self.hwnd) };
+            return Ok(());
+        }
+        if self.folder_err_or_git_click(x, y)? {
             return Ok(());
         }
         if !self.shortcuts_open {
@@ -112,16 +148,22 @@ impl App {
             self.open_card(i);
             return self.request_frame_ok();
         }
-        if matches!(self.hit(x, y), Hit::Button(_) | Hit::Crumb(_)) {
+        if matches!(
+            self.hit(x, y),
+            Hit::Button(_) | Hit::Crumb(_) | Hit::SuperMenu
+        ) {
             self.hot.pressed = true;
             self.dirty_toolbar = true;
         }
         let s = self.scene.scale;
         match self.sidebar_hit(x, y) {
-            Some(sidebar::SideHit::Toggle) => {
+            Some(sidebar::SideHit::PagePrev) => {
                 self.focus_search(false);
-                self.toggle_sidebar()?;
-                return Ok(());
+                return self.step_sidebar_page(-1);
+            }
+            Some(sidebar::SideHit::PageNext) => {
+                self.focus_search(false);
+                return self.step_sidebar_page(1);
             }
             Some(sidebar::SideHit::Section(sec)) => {
                 self.focus_search(false);
@@ -166,6 +208,7 @@ impl App {
                 self.press(b);
                 self.request_frame_ok()
             }
+            Hit::SuperMenu => self.open_super_menu(),
             Hit::Crumb(i) => {
                 if let Some(p) = self.scene.crumb_path(i).map(str::to_owned) {
                     self.navigate(p, true);
@@ -197,6 +240,8 @@ impl App {
                 self.request_frame_ok()
             }
             Hit::ActionBar(act) => self.on_action(act),
+            Hit::FilterToggle => self.toggle_filter_popup(),
+            Hit::TasksToggle => self.toggle_tasks_panel(),
             Hit::GroupToggle => self.cycle_group_by(),
             Hit::ThumbSlider => {
                 self.view2.slider_drag = true;
@@ -281,7 +326,12 @@ impl App {
                 self.close_preview()?;
                 self.request_frame_ok()
             }
-            Hit::PreviewArea => self.preview_click(x, y),
+            Hit::PreviewArea => {
+                if self.preview_drive_click(x, y) {
+                    return self.request_frame_ok();
+                }
+                self.preview_click(x, y)
+            }
             Hit::ViewButton(v) => {
                 self.set_view(v);
                 self.request_frame_ok()

@@ -51,7 +51,7 @@ impl App {
                 (f.clone(), is_dir, !exists)
             })
             .collect();
-        let items = sidebar::build_with_all(
+        let mut items = sidebar::build_with_all(
             &self.places,
             &pin_rows,
             &fav_rows,
@@ -62,6 +62,38 @@ impl App {
             self.scene.sidebar_collapsed,
             sections_collapsed,
         );
+        if !self.scene.sidebar_collapsed && self.view2.pages.pages.len() > 1 {
+            if let Some(pos) = items.iter().position(|it| {
+                matches!(
+                    it.kind,
+                    sidebar::ItemKind::Section(sidebar::Section::QuickAccess, false)
+                )
+            }) {
+                let h = 26.0 * self.scene.scale;
+                let y0 = items[pos].bottom;
+                for it in &mut items[pos + 1..] {
+                    it.top += h;
+                    it.bottom += h;
+                }
+                let pg = self.view2.pages.active_page();
+                items.insert(
+                    pos + 1,
+                    sidebar::Item {
+                        kind: sidebar::ItemKind::PageBar {
+                            active: self.view2.pages.active,
+                            total: self.view2.pages.pages.len(),
+                        },
+                        label: pg.name.clone(),
+                        path: None,
+                        detail: String::new(),
+                        usage: None,
+                        missing: false,
+                        top: y0,
+                        bottom: y0 + h,
+                    },
+                );
+            }
+        }
         let side_h = self.scene.side_height() as f32;
         let visible = sidebar::list_height(side_h, self.scene.scale);
         let (items, scroll) = sidebar::scrolled(items, self.side_scroll, visible, self.scene.scale);
@@ -97,7 +129,52 @@ impl App {
         if y < top || y >= top + side_h || x < 0.0 || x >= self.scene.sidebar_w as f32 {
             return None;
         }
-        sidebar::hit_at(&self.side_items, y - top, side_h, self.scene.scale)
+        sidebar::hit_at_x(
+            &self.side_items,
+            x,
+            self.scene.sidebar_w as f32,
+            y - top,
+            side_h,
+            self.scene.scale,
+        )
+    }
+
+    pub(super) fn switch_sidebar_page(&mut self, idx: usize) -> Result<()> {
+        if self.view2.pages.select(idx) {
+            self.view2.save_pages();
+            self.apply_active_sidebar_page();
+        }
+        self.request_frame_ok()
+    }
+
+    pub(super) fn step_sidebar_page(&mut self, delta: isize) -> Result<()> {
+        let n = self.view2.pages.pages.len();
+        if n <= 1 {
+            return Ok(());
+        }
+        let next = ((self.view2.pages.active as isize + delta).rem_euclid(n as isize)) as usize;
+        self.switch_sidebar_page(next)
+    }
+
+    pub(super) fn add_sidebar_page_apply(&mut self, name: &str) {
+        if self.view2.pages.add_page(name).is_some() {
+            self.view2.save_pages();
+            self.apply_active_sidebar_page();
+        }
+    }
+
+    pub(super) fn rename_sidebar_page_apply(&mut self, idx: usize, name: &str) {
+        if self.view2.pages.rename_page(idx, name) {
+            self.view2.save_pages();
+            self.rebuild_sidebar();
+            let _ = self.paint_sidebar();
+            self.dirty_chrome = true;
+        }
+    }
+
+    pub(super) fn apply_active_sidebar_page(&mut self) {
+        let pins = self.view2.pages.active_pins().to_vec();
+        self.save_pins(pins);
     }
 
     /// Ctrl+B or sidebar toggle button: collapses/expands the sidebar and persists the state.
@@ -112,6 +189,7 @@ impl App {
         }
         self.side_hover = None;
         self.side_drag = None;
+        self.dirty_tabs = true;
         self.relayout()?;
         self.request_frame();
         self.refresh_other_pane()

@@ -8,6 +8,7 @@ pub enum Act {
     OpenWith,
     RunAsAdmin,
     OpenNewTab,
+    OpenInOtherPane,
     OpenContaining,
     HideResult,
     CopyAllPaths,
@@ -25,10 +26,16 @@ pub enum Act {
     CopyName,
     Compress,
     Extract,
+    AddToBookmarks,
+    AddToTags,
+    Extensions,
     Share,
     Wallpaper,
     Pin,
     Unpin,
+    PinToPage,
+    PinToStart,
+    TortoiseGit,
     Favorite,
     Unfavorite,
     NewFolder,
@@ -45,16 +52,20 @@ impl Act {
             Self::Open => "Open",
             Self::OpenWith => "Open with\u{2026}",
             Self::RunAsAdmin => "Run as administrator",
-            Self::Compress => "Compress to ZIP",
+            Self::Compress => "Compress",
             Self::Extract => "Extract all",
+            Self::AddToBookmarks => "Add to Bookmarks",
+            Self::AddToTags => "Add to Tags",
+            Self::Extensions => "Extensions",
             Self::Share => "Share",
             Self::Wallpaper => "Set as desktop background",
             Self::OpenNewTab => "Open in new tab",
+            Self::OpenInOtherPane => "Open in other pane",
             Self::OpenContaining => "Open containing folder",
             Self::HideResult => "Hide from results",
             Self::CopyAllPaths => "Copy all paths",
             Self::ExportResults => "Export results\u{2026}",
-            Self::Terminal => "Open in Terminal",
+            Self::Terminal => "Open in Terminal\u{2026}",
             Self::Cut => "Cut",
             Self::Copy => "Copy",
             Self::Paste => "Paste",
@@ -67,6 +78,9 @@ impl Act {
             Self::CopyName => "Copy name",
             Self::Pin => "Pin to sidebar",
             Self::Unpin => "Unpin from sidebar",
+            Self::PinToPage => "Pin to page\u{2026}",
+            Self::PinToStart => "Pin to Start",
+            Self::TortoiseGit => "TortoiseGit\u{2026}",
             Self::Favorite => "Add to Favorites",
             Self::Unfavorite => "Remove from Favorites",
             Self::NewFolder => "New folder",
@@ -81,6 +95,7 @@ impl Act {
     fn keys(self) -> &'static str {
         match self {
             Self::Open => "Enter",
+            Self::OpenInOtherPane => "Ctrl+Shift+O",
             Self::Terminal => "Ctrl+`",
             Self::Cut => "Ctrl+X",
             Self::Copy => "Ctrl+C",
@@ -103,10 +118,16 @@ impl Act {
             | Self::CopyName
             | Self::Compress
             | Self::Extract
+            | Self::AddToBookmarks
+            | Self::AddToTags
+            | Self::Extensions
             | Self::Share
             | Self::Wallpaper
             | Self::Pin
             | Self::Unpin
+            | Self::PinToPage
+            | Self::PinToStart
+            | Self::TortoiseGit
             | Self::Favorite
             | Self::Unfavorite
             | Self::NewFile
@@ -122,10 +143,13 @@ impl Act {
             Self::OpenWith => "\u{E7AC}",
             Self::RunAsAdmin => "\u{E7EF}",
             Self::Compress => "\u{F012}",
-            Self::Extract => "\u{E8B7}",
+            Self::Extract => "\u{F12B}",
+            Self::AddToBookmarks => "\u{E728}",
+            Self::AddToTags => "\u{E8EC}",
+            Self::Extensions => "\u{EA86}",
             Self::Share => "\u{E72D}",
             Self::Wallpaper => "\u{E7F4}",
-            Self::OpenNewTab => "\u{E8A7}",
+            Self::OpenNewTab | Self::OpenInOtherPane => "\u{E8A7}",
             Self::OpenContaining => "\u{E838}",
             Self::HideResult => "\u{ED1A}",
             Self::CopyAllPaths => "\u{E71B}",
@@ -138,8 +162,9 @@ impl Act {
             Self::Delete | Self::DeletePermanent | Self::EmptyRecycleBin => "\u{E74D}",
             Self::Restore => "\u{E777}",
             Self::CopyPath | Self::CopyName => "\u{E71B}",
-            Self::Pin => "\u{E718}",
+            Self::Pin | Self::PinToPage | Self::PinToStart => "\u{E718}",
             Self::Unpin => "\u{E77A}",
+            Self::TortoiseGit => "\u{E943}",
             Self::Favorite => "\u{E734}",
             Self::Unfavorite => "\u{E735}",
             Self::NewFolder | Self::NewFolderWithSelection => "\u{E8F4}",
@@ -148,6 +173,19 @@ impl Act {
             Self::Properties => "\u{E946}",
             Self::More => "\u{E712}",
         }
+    }
+
+    /// True when hovering or pressing Right opens a cascaded submenu beside the item.
+    pub const fn has_sub(self) -> bool {
+        matches!(
+            self,
+            Self::Compress
+                | Self::AddToBookmarks
+                | Self::AddToTags
+                | Self::Extensions
+                | Self::Terminal
+                | Self::TortoiseGit
+        )
     }
 }
 
@@ -174,9 +212,13 @@ pub struct Context {
     pub can_paste: bool,
     pub background: bool,
     pub searching: bool,
+    pub tag_view: bool,
     pub mtp: bool,
     pub shell_extensions: bool,
     pub quick_actions: bool,
+    pub multi_side_pages: bool,
+    pub can_pin_start: bool,
+    pub has_tortoise: bool,
 }
 
 /// The entries for a context, separators included.
@@ -207,9 +249,23 @@ pub fn entries(c: &Context) -> Vec<Entry> {
         if c.quick_actions {
             v.extend([Some(Act::Terminal), Some(Act::CopyPath)]);
         }
-        v.extend([Some(pin), Some(fav), None]);
+        v.push(Some(pin));
+        if c.multi_side_pages {
+            v.push(Some(Act::PinToPage));
+        }
+        if c.can_pin_start {
+            v.push(Some(Act::PinToStart));
+        }
+        v.push(Some(fav));
+        if c.has_tortoise {
+            v.push(Some(Act::TortoiseGit));
+        }
+        v.push(None);
     } else {
         v.push(Some(Act::Open));
+        if c.tag_view && c.items == 1 {
+            v.push(Some(Act::OpenContaining));
+        }
         if c.items == 1 && !c.folder {
             if c.executable && c.quick_actions {
                 v.push(Some(Act::RunAsAdmin));
@@ -217,7 +273,7 @@ pub fn entries(c: &Context) -> Vec<Entry> {
             v.push(Some(Act::OpenWith));
         }
         if c.folder && c.items == 1 {
-            v.push(Some(Act::OpenNewTab));
+            v.extend([Some(Act::OpenNewTab), Some(Act::OpenInOtherPane)]);
             if c.quick_actions {
                 v.push(Some(Act::Terminal));
             }
@@ -234,12 +290,28 @@ pub fn entries(c: &Context) -> Vec<Entry> {
         if c.items == 1 {
             if c.folder {
                 v.push(Some(pin));
+                if c.multi_side_pages {
+                    v.push(Some(Act::PinToPage));
+                }
+            }
+            if c.can_pin_start {
+                v.push(Some(Act::PinToStart));
             }
             v.push(Some(fav));
         }
         v.push(None);
-        v.push(Some(if c.zip { Act::Extract } else { Act::Compress }));
+        if c.zip {
+            v.push(Some(Act::Extract));
+        }
+        v.push(Some(Act::Compress));
         v.push(Some(Act::Share));
+        v.push(None);
+        v.push(Some(Act::AddToBookmarks));
+        v.push(Some(Act::AddToTags));
+        v.push(Some(Act::Extensions));
+        if c.has_tortoise {
+            v.push(Some(Act::TortoiseGit));
+        }
         if c.image && c.quick_actions {
             v.push(Some(Act::Wallpaper));
         }
@@ -266,65 +338,9 @@ pub fn recycle_entries(has_selection: bool) -> Vec<Entry> {
     }
 }
 
-fn search_entries(c: &Context) -> Vec<Entry> {
-    if c.background {
-        return vec![
-            Some(Act::CopyAllPaths),
-            Some(Act::ExportResults),
-            None,
-            Some(Act::Refresh),
-        ];
-    }
-    let mut v = vec![Some(Act::Open)];
-    if c.items == 1 {
-        v.push(Some(Act::OpenContaining));
-        v.push(Some(Act::OpenNewTab));
-    }
-    v.extend([
-        None,
-        Some(Act::HideResult),
-        None,
-        Some(Act::Cut),
-        Some(Act::Copy),
-    ]);
-    if c.quick_actions {
-        v.extend([
-            Some(Act::CopyPath),
-            Some(Act::CopyAllPaths),
-            Some(Act::ExportResults),
-        ]);
-    }
-    v.extend([None, Some(Act::Properties)]);
-    v
-}
-
-fn mtp_entries(c: &Context) -> Vec<Entry> {
-    if c.background {
-        let mut v = Vec::new();
-        if c.can_paste {
-            v.push(Some(Act::Paste));
-        }
-        v.extend([Some(Act::NewFolder), Some(Act::Refresh)]);
-        return v;
-    }
-    let mut v = vec![Some(Act::Open)];
-    if c.folder && c.items == 1 {
-        v.push(Some(Act::OpenNewTab));
-    }
-    v.extend([None, Some(Act::Copy)]);
-    if c.items == 1 {
-        v.push(Some(Act::Rename));
-    }
-    v.push(Some(Act::Delete));
-    if c.quick_actions && c.items == 1 {
-        v.extend([None, Some(Act::CopyName)]);
-    }
-    v
-}
-
 #[path = "ctxmenu_paint.rs"]
 mod paint_mod;
-pub use paint_mod::{hit, paint, place, size, step};
+pub use paint_mod::{hit, mtp_entries, paint_panel, place, rows, search_entries, size, step};
 #[cfg(test)]
 use paint_mod::{PAD_DIP, ROW_DIP, SEP_DIP, WIDTH_DIP};
 

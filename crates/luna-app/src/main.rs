@@ -6,6 +6,7 @@ mod app;
 mod columns;
 mod ctxmenu;
 mod display;
+mod filter_ui;
 mod grid;
 mod group_view;
 mod home;
@@ -39,8 +40,15 @@ mod setup;
 mod shortcuts;
 mod sidebar;
 mod tabstrip;
+mod tasks_view;
 mod textfield;
 mod thumb_store;
+mod tool_dup;
+mod tool_extract;
+mod tool_hub;
+mod tool_imgconv;
+mod tool_rename;
+mod tool_ui;
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -171,13 +179,19 @@ fn main() {
     if let Ok(exe) = std::env::current_exe() {
         luna_core::update::cleanup(&exe);
     }
-    let (start, select, cli_explicit) = match luna_core::shell_windows::resolve_launch_target(&args)
+    let launch_target = luna_core::shell_windows::resolve_launch_target(&args);
+    let open_launcher = args.iter().any(|a| a == "--launcher");
+    if !open_launcher
+        && !args.iter().any(|a| a == "--new-window")
+        && app::reveal_ctl::try_forward_launch(&launch_target)
     {
+        return;
+    }
+    let (start, select, cli_explicit) = match launch_target {
         luna_core::shell_windows::LaunchTarget::DefaultHome => (home::HOME.to_owned(), None, false),
         luna_core::shell_windows::LaunchTarget::Folder(f) => (f, None, true),
         luna_core::shell_windows::LaunchTarget::SelectFile { dir, name } => (dir, Some(name), true),
     };
-    let open_launcher = args.iter().any(|a| a == "--launcher");
     let result = luna_ui::host::run(
         w!("LunaExplorerMain"),
         w!("Luna Explorer"),

@@ -8,12 +8,14 @@ use crate::popup_menu::{CustomEntry, CustomItem};
 use windows::Win32::UI::WindowsAndMessaging::{LoadCursorW, SetCursor, IDC_SIZEWE};
 
 const RESET_ID: u32 = 100;
+const FIT_ALL_ID: u32 = 101;
 
 impl App {
-    /// Mouse down on a column edge.
+    /// Mouse down on a column edge: drag to resize, or double-click to auto-fit column contents.
     pub(super) fn start_col_drag(&mut self, col: Col, double: bool) -> Result<()> {
         if double {
-            set_cfg(cfg().with_width(col, col.default_w()));
+            let w = self.measure_fit_col_width(col);
+            set_cfg(cfg().with_width(col, w));
             return self.columns_changed();
         }
         self.col_drag = Some(col);
@@ -76,6 +78,11 @@ impl App {
         );
         items.push(None);
         items.push(Some(CustomItem::action(
+            FIT_ALL_ID,
+            "Size all columns to fit",
+            "\u{E9A6}",
+        )));
+        items.push(Some(CustomItem::action(
             RESET_ID,
             "Reset columns",
             "\u{E72C}",
@@ -85,6 +92,7 @@ impl App {
 
     pub(super) fn on_column_menu(&mut self, id: u32) -> Result<()> {
         match id {
+            FIT_ALL_ID => self.fit_all_columns(),
             RESET_ID => set_cfg(ColCfg::default()),
             id if (1..=ALL.len() as u32).contains(&id) => {
                 set_cfg(cfg().toggled(ALL[id as usize - 1]));
@@ -92,6 +100,53 @@ impl App {
             _ => return Ok(()),
         }
         self.columns_changed()
+    }
+
+    fn fit_all_columns(&self) {
+        let mut next = cfg();
+        for &c in &ALL {
+            if next.is_shown(c) {
+                next = next.with_width(c, self.measure_fit_col_width(c));
+            }
+        }
+        set_cfg(next);
+    }
+
+    fn measure_fit_col_width(&self, col: Col) -> f32 {
+        let s = self.scene.scale.max(1.0);
+        let mut max_dip = luna_ui::measure(
+            &self.gpu.dwrite,
+            &self.fonts.header,
+            crate::i18n::ts(col.title()),
+        )
+        .unwrap_or(60.0)
+            / s;
+        let sample_limit = self.model.entries.len().min(400);
+        for e in &self.model.entries[..sample_limit] {
+            let txt = if col == Col::Tags {
+                let n = self
+                    .view2
+                    .tags
+                    .entry_tags
+                    .get(&e.name.to_lowercase())
+                    .map_or(0, Vec::len);
+                if n > 0 {
+                    "MMMM".to_owned()
+                } else {
+                    String::new()
+                }
+            } else {
+                col.value(e)
+            };
+            if !txt.is_empty() {
+                let w =
+                    luna_ui::measure(&self.gpu.dwrite, &self.fonts.body, &txt).unwrap_or(0.0) / s;
+                if w > max_dip {
+                    max_dip = w;
+                }
+            }
+        }
+        (max_dip + 22.0).clamp(columns::MIN_W_DIP, columns::MAX_W_DIP)
     }
 
     /// Settings "Reset columns".

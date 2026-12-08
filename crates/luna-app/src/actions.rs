@@ -1,13 +1,8 @@
 //! File actions (delete, copy/cut/paste, new folder, copy path) and reload-in-place.
-//!
-//! Copy-engine work runs on its own COM STA thread so the UI never blocks; Windows shows its
-//! own progress, conflict and confirmation dialogs. Results come back through a channel and a
-//! posted message, after which the folder is reloaded keeping scroll position and selection.
-
 use super::App;
 use luna_core::elevate::AdminJob;
 use luna_core::ops::{OpKind, OpRequest};
-use luna_core::{clipboard, path, CoreError};
+use luna_core::{clipboard, CoreError};
 
 /// What to restore after the current folder is listed again.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -43,6 +38,7 @@ pub enum OpResult {
         job: AdminJob,
         error: String,
     },
+    NeedArchivePassword(crate::app::text_prompt::ArchiveRetry),
 }
 
 impl App {
@@ -54,7 +50,7 @@ impl App {
         }
         idx.into_iter()
             .filter_map(|i| self.model.entries.get(i))
-            .map(|e| path::join(&self.model.path, &e.name))
+            .map(|e| e.full_path(&self.model.path))
             .collect()
     }
 
@@ -101,8 +97,12 @@ impl App {
         self.vp.jump_to(r.offset);
         if let Some(f) = focus.filter(|_| r.reveal) {
             if let Some(row) = self.row_of(f) {
-                self.vp.ensure_visible(row);
-                self.vp.jump_to(self.vp.target);
+                self.vp.center_on(row);
+            }
+            if self.is_columns_view() {
+                if let Some(name) = self.model.entries.get(f).map(|e| e.name.clone()) {
+                    self.reveal_in_active_miller_col(&name);
+                }
             }
         }
     }
@@ -114,15 +114,38 @@ impl App {
 
     /// Queues a copy-engine operation with explicit shell interactivity.
     pub(super) fn run_op_mode(&mut self, req: OpRequest, interactive: bool) {
-        if !req.sources.is_empty() {
-            super::admin_ctl::spawn_tracked_op(
-                self.hwnd.0 as usize,
-                self.ops_tx.clone(),
-                self.view2.conflict_tx.clone(),
-                req,
-                interactive,
-            );
+        if req.sources.is_empty() {
+            return;
         }
+        let kind = match req.kind {
+            OpKind::Copy => luna_core::task_ops::TaskKind::Copy,
+            OpKind::Move => luna_core::task_ops::TaskKind::Move,
+            OpKind::Recycle | OpKind::Delete => luna_core::task_ops::TaskKind::Delete,
+        };
+        let first_name = req
+            .sources
+            .first()
+            .and_then(|s| std::path::Path::new(s).file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let title = if req.sources.len() == 1 {
+            format!("{}: {first_name}", kind.label())
+        } else {
+            format!("{}: {} items", kind.label(), req.sources.len())
+        };
+        let from_path = req.sources.first().cloned().unwrap_or_default();
+        let to_path = req.dest.clone().unwrap_or_else(|| "Recycle Bin".to_owned());
+        let (ctrl, reporter) =
+            self.start_managed_task(kind, title, from_path, to_path, 0, req.sources.len());
+        super::admin_ctl::spawn_tracked_op(
+            self.hwnd.0 as usize,
+            self.ops_tx.clone(),
+            self.view2.conflict_tx.clone(),
+            req,
+            interactive,
+            ctrl,
+            reporter,
+        );
     }
 
     /// Handles finished operations: shows failures in the status area and reloads.
@@ -131,6 +154,8 @@ impl App {
         let mut message = None;
         let mut select = None;
         let mut elevate_job = None;
+        let mut pw_retry = None;
+        let mut affected_dirs = Vec::new();
         while let Ok(op) = self.ops_rx.try_recv() {
             any = true;
             match op {
@@ -141,6 +166,9 @@ impl App {
                     select: s,
                     start_rename,
                 } => {
+                    if let Ok((_, ref changes)) = result {
+                        super::watch_ctl::collect_affected_dirs(changes, &mut affected_dirs);
+                    }
                     message = self.record_normal(result, label, stamps);
                     if s.is_some() {
                         select = s;
@@ -168,6 +196,9 @@ impl App {
                     message = Some(error);
                     elevate_job = Some(job);
                 }
+                OpResult::NeedArchivePassword(retry) => {
+                    pw_retry = Some(retry);
+                }
             }
         }
         if any {
@@ -181,9 +212,13 @@ impl App {
                     .map(|()| self.reload(None))
                     .and_then(|()| self.focus_other());
             }
+            self.refresh_non_notifying_dirs(&affected_dirs);
             self.flash = message;
             if let Some(job) = elevate_job {
                 self.ask_elevate(job);
+            }
+            if let Some(retry) = pw_retry {
+                self.open_archive_password_prompt(retry);
             }
         }
     }
@@ -306,7 +341,7 @@ impl App {
         }) else {
             return;
         };
-        let ext = e.ext();
+        let ext = e.ext().to_owned();
         let is_dir = e.is_dir;
         if self.is_mtp_view() {
             self.mtp_open_selected(full, is_dir);

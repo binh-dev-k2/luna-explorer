@@ -20,20 +20,53 @@ pub(super) struct View2State {
     pub miller: miller_ctl::MillerState,
     pub index: index_ctl::IndexState,
     pub freq: luna_core::launcher_freq::FreqMap,
+    pub launcher_prefs: luna_core::launcher_prefs::LauncherPrefs,
+    pub pages: luna_core::sidebar_pages::SidebarPages,
+    pub git: git_ctl::GitState,
+    pub drive: drive_ctl::DriveCtlState,
     pub confirm: Option<confirm_ctl::ConfirmDialog>,
     pub conflict: Option<conflict_ctl::ConflictModal>,
+    pub prompt: Option<text_prompt::TextPrompt>,
     pub conflict_tx: Sender<conflict_ctl::ConflictRequest>,
     pub conflict_rx: Receiver<conflict_ctl::ConflictRequest>,
+    pub reason_tx: Sender<(String, luna_core::folder_error::FolderAccessReason)>,
+    pub reason_rx: Receiver<(String, luna_core::folder_error::FolderAccessReason)>,
+    pub folder_reason: Option<(String, luna_core::folder_error::FolderAccessReason)>,
+    pub folder_err_hits: Vec<(luna_render::RectF, folder_err_view::FolderErrAction)>,
+    pub folder_err_hot: Option<folder_err_view::FolderErrAction>,
+    pub drive_hits: Vec<(luna_render::RectF, preview_drive_view::DriveAction)>,
+    pub drive_hot: Option<preview_drive_view::DriveAction>,
+    pub split_drag: bool,
     pub action_hot: Option<Action>,
+    pub filter_hot: bool,
+    pub filter: Option<crate::filter_ui::FilterPopup>,
+    pub tasks_hot: bool,
+    pub tasks: tasks_ctl::TasksState,
+    pub ext: luna_core::extensions::ExtRegistry,
+    pub active_tool: Option<tool_ctl::ActiveTool>,
+    pub dup_tx: Sender<(Vec<luna_core::dup_finder::DupGroup>, bool)>,
+    pub dup_rx: Receiver<(Vec<luna_core::dup_finder::DupGroup>, bool)>,
     pub search_field: crate::textfield::TextField,
     pub group_hot: bool,
     pub slider_hot: bool,
     pub slider_drag: bool,
+    pub bench: super::bench_ctl::BenchState,
+    pub gpu_health: super::gpu_ctl::GpuHealthState,
 }
 
 impl View2State {
-    pub fn new() -> Self {
+    pub fn new(legacy_pins: &[String]) -> Self {
         let (conflict_tx, conflict_rx) = channel();
+        let (reason_tx, reason_rx) = channel();
+        let (dup_tx, dup_rx) = channel();
+        let launcher_prefs = luna_core::launcher_prefs::LauncherPrefs::default_path()
+            .map(|p| luna_core::launcher_prefs::LauncherPrefs::load(&p))
+            .unwrap_or_default();
+        let pages = luna_core::sidebar_pages::SidebarPages::default_path()
+            .map(|p| luna_core::sidebar_pages::SidebarPages::load(&p, legacy_pins))
+            .unwrap_or_else(|| {
+                luna_core::sidebar_pages::SidebarPages::with_default_pins(legacy_pins.to_vec())
+            });
         Self {
             group_by: GroupBy::None,
             collapsed: HashSet::new(),
@@ -45,15 +78,50 @@ impl View2State {
             freq: luna_core::launcher_freq::default_path()
                 .map(|p| luna_core::launcher_freq::FreqMap::load(&p))
                 .unwrap_or_default(),
+            launcher_prefs,
+            pages,
+            git: git_ctl::GitState::load(),
+            drive: drive_ctl::DriveCtlState::new(),
             confirm: None,
             conflict: None,
+            prompt: None,
             conflict_tx,
             conflict_rx,
+            reason_tx,
+            reason_rx,
+            folder_reason: None,
+            folder_err_hits: Vec::new(),
+            folder_err_hot: None,
+            drive_hits: Vec::new(),
+            drive_hot: None,
+            split_drag: false,
             action_hot: None,
+            filter_hot: false,
+            filter: None,
+            tasks_hot: false,
+            tasks: tasks_ctl::TasksState::default(),
+            ext: luna_core::extensions::ExtRegistry::load_default(),
+            active_tool: None,
+            dup_tx,
+            dup_rx,
             search_field: crate::textfield::TextField::new(""),
             group_hot: false,
             slider_hot: false,
             slider_drag: false,
+            bench: super::bench_ctl::BenchState::default(),
+            gpu_health: super::gpu_ctl::GpuHealthState::default(),
+        }
+    }
+
+    pub fn save_launcher_prefs(&self) {
+        if let Some(p) = luna_core::launcher_prefs::LauncherPrefs::default_path() {
+            let _ = self.launcher_prefs.save(&p);
+        }
+    }
+
+    pub fn save_pages(&self) {
+        if let Some(p) = luna_core::sidebar_pages::SidebarPages::default_path() {
+            let _ = self.pages.save(&p);
         }
     }
 
@@ -182,6 +250,12 @@ impl App {
         self.view2
             .tags
             .sync_folder(&self.model.path, &self.model.entries);
+        self.model.tag_ranks = self.view2.tags.ranks_in_dir(&self.model.path);
+        if self.model.sort == luna_core::sort::SortKey::Tag {
+            self.model.resort();
+        }
+        self.probe_folder_error_if_failed();
+        self.sync_git_for_current_dir(false);
         if crate::display::opts().dir_sizes
             && !luna_core::shell_ns::is_shell_ns(&self.model.path)
             && !self.is_mtp_view()
@@ -225,12 +299,7 @@ impl App {
         if let Some(t) = self.model.targets.get(&e.name) {
             return Some(t.clone());
         }
-        let is_abs = e.name.contains(":\\") || e.name.starts_with(r"\\");
-        Some(if is_abs {
-            e.name.clone()
-        } else {
-            path::join(&self.model.path, &e.name)
-        })
+        Some(e.full_path(&self.model.path))
     }
 
     pub(super) fn action_target_paths(&self) -> Vec<String> {
@@ -270,6 +339,10 @@ impl App {
             enabled,
             hot: self.view2.action_hot,
             visible,
+            show_filter: visible,
+            filter_count: self.model.facet_filter().count(),
+            filter_open: self.view2.filter.is_some(),
+            filter_hot: self.view2.filter_hot,
         }
     }
 

@@ -111,6 +111,8 @@ pub struct Display {
     pub index_system_folders: bool,
     pub index_paused: bool,
     pub remember_history: bool,
+    pub git_status: bool,
+    pub split_ratio_pct: u8,
     // Group H
     pub launcher_global_hotkey: bool,
     // Live system state (not stored directly as booleans in Display).
@@ -165,6 +167,8 @@ impl Default for Display {
             index_system_folders: false,
             index_paused: false,
             remember_history: true,
+            git_status: true,
+            split_ratio_pct: 50,
             launcher_global_hotkey: true,
             default_fm: false,
             installed: false,

@@ -54,6 +54,7 @@ impl App {
             Choice::Language(l) => d.lang = l,
             Choice::IndexSystemFolders(b) => d.index_system_folders = b,
             Choice::RememberHistory(b) => d.remember_history = b,
+            Choice::GitStatus(b) => d.git_status = b,
             Choice::LauncherGlobal(b) => d.launcher_global_hotkey = b,
             Choice::ClearDirSizes => {
                 self.view2.dirsize.clear_cache();
@@ -161,6 +162,48 @@ impl App {
                 self.dirty_status = true;
                 return self.request_frame_ok();
             }
+            Choice::ClearGitTrust => {
+                self.view2.git.trust.clear();
+                self.view2.git.save_trust();
+                self.sync_git_for_current_dir(false);
+                self.dirty_list = true;
+                self.dirty_status = true;
+                self.flash = Some(crate::i18n::ts("Git trust list cleared").to_owned());
+                return self.request_frame_ok();
+            }
+            Choice::UnhideLauncherItem(idx) => {
+                if let Some(p) = self.view2.launcher_prefs.hidden.get(idx).cloned() {
+                    self.view2.launcher_prefs.unhide(&p);
+                    self.view2.save_launcher_prefs();
+                    self.dirty_chrome = true;
+                }
+                return self.request_frame_ok();
+            }
+            Choice::ClearLauncherHidden => {
+                self.view2.launcher_prefs.clear_hidden();
+                self.view2.save_launcher_prefs();
+                self.dirty_chrome = true;
+                return self.request_frame_ok();
+            }
+            Choice::ClearAdminLog => {
+                if let Some(p) = luna_core::admin_log::default_log_path() {
+                    let _ = luna_core::admin_log::clear_log(&p);
+                }
+                self.flash = Some(crate::i18n::ts("Administrator log cleared").to_owned());
+                self.dirty_chrome = true;
+                return self.request_frame_ok();
+            }
+            Choice::RunBenchmark => {
+                let idx = self.view2.index.index.clone();
+                self.view2.bench.start(idx, self.hwnd);
+                self.dirty_chrome = true;
+                return self.request_frame_ok();
+            }
+            Choice::StopBenchmark => {
+                self.view2.bench.stop();
+                self.dirty_chrome = true;
+                return self.request_frame_ok();
+            }
             Choice::Tab(_) | Choice::Close => return Ok(()),
         }
         if d == old {
@@ -231,6 +274,11 @@ impl App {
             } else {
                 self.view2.dirsize.cancel_and_clear_current();
             }
+        }
+        if d.git_status != old.git_status {
+            self.sync_git_for_current_dir(d.git_status);
+            self.dirty_list = true;
+            self.dirty_status = true;
         }
         if d.thumb_disk_cache != old.thumb_disk_cache
             || d.thumb_cache_limit_mb != old.thumb_cache_limit_mb

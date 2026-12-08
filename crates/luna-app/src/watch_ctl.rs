@@ -78,6 +78,7 @@ impl App {
             let notify = self.listing_notify();
             if path.eq_ignore_ascii_case(&self.model.path) {
                 self.refresh_in_place();
+                self.schedule_git_watch_refresh();
             } else if let Some(other) = self
                 .split_other
                 .as_mut()
@@ -111,5 +112,65 @@ impl App {
             reveal: false,
         });
         self.model.refresh(self.listing_notify());
+    }
+
+    /// Refreshes active/split/parked views on WSL or network paths (treating mapped drives & UNC
+    /// identically) when file operations complete without OS directory change notifications.
+    pub(super) fn refresh_non_notifying_dirs(&mut self, affected_dirs: &[String]) {
+        let targets: Vec<String> = affected_dirs
+            .iter()
+            .filter(|d| luna_core::netdrive::is_non_notifying_path(d))
+            .map(|d| luna_core::netdrive::canonical_unc_path(d))
+            .collect();
+        let matches = |p: &str| -> bool {
+            luna_core::netdrive::is_non_notifying_path(p) && {
+                let c = luna_core::netdrive::canonical_unc_path(p);
+                targets.is_empty() || targets.contains(&c)
+            }
+        };
+        if matches(&self.model.path) {
+            self.refresh_in_place();
+        }
+        let notify = self.listing_notify();
+        if let Some(other) = self.split_other.as_mut() {
+            if matches(other.path()) {
+                other.refresh(notify);
+            }
+        }
+        for (i, slot) in self.tabs.iter_mut().enumerate() {
+            if i == self.active_tab {
+                continue;
+            }
+            if let Some(tab) = slot.as_mut() {
+                if matches(tab.path()) && !tab.is_lazy() {
+                    tab.mark_stale();
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn collect_affected_dirs(
+    changes: &[luna_core::ops_track::Change],
+    out: &mut Vec<String>,
+) {
+    use luna_core::ops_track::Change;
+    let mut push_parent = |p: &str| {
+        if let Some(dir) = luna_core::path::parent(p) {
+            if !dir.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(&dir)) {
+                out.push(dir);
+            }
+        }
+    };
+    for c in changes {
+        match c {
+            Change::Renamed { from, to } | Change::Moved { from, to } => {
+                push_parent(from);
+                push_parent(to);
+            }
+            Change::Copied { to } => push_parent(to),
+            Change::Recycled { from, .. } => push_parent(from),
+            Change::Created { path } => push_parent(path),
+        }
     }
 }

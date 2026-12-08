@@ -15,6 +15,8 @@ impl App {
             || self.launcher_open()
             || self.confirm_open()
             || self.conflict_open()
+            || self.prompt_open()
+            || self.tool_open()
     }
 
     pub(super) fn toggle_settings(&mut self) {
@@ -53,6 +55,13 @@ impl App {
             launcher_hotkey: self.prefs.launcher_hotkey.clone(),
             recording_hotkey: self.recording_hotkey,
             hotkey_msg: self.hotkey_msg.clone(),
+            hidden_launcher: self.view2.launcher_prefs.hidden.clone(),
+            admin_logs: luna_core::admin_log::default_log_path()
+                .map(|p| luna_core::admin_log::read_recent(&p, 20))
+                .unwrap_or_default(),
+            bench_running: self.view2.bench.running,
+            bench_status: self.view2.bench.status.clone(),
+            bench_report: self.view2.bench.report.clone(),
         }
     }
 
@@ -272,7 +281,11 @@ impl App {
             // System state can change outside Luna; keep spring targets in sync.
             self.sync_settings_springs(false);
         }
-        if self.paint_confirm()? || self.paint_conflict()? {
+        if self.paint_confirm()?
+            || self.paint_conflict()?
+            || self.paint_text_prompt()?
+            || self.paint_tool_overlay()?
+        {
             return Ok(());
         }
         if self.paint_launcher()? {

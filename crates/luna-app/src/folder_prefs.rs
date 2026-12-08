@@ -4,17 +4,19 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::layout::View;
+use luna_core::file_category::FilterSpec;
 use luna_core::group::GroupBy;
 use luna_core::settings;
 use luna_core::sort::SortKey;
 
 pub const MAX_ENTRIES: usize = 2000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FolderPref {
     pub sort: Option<(SortKey, bool)>,
     pub group_by: Option<GroupBy>,
     pub view: Option<View>,
+    pub filter: Option<FilterSpec>,
     seq: u64,
 }
 
@@ -44,6 +46,8 @@ fn sort_to_str(s: SortKey) -> &'static str {
         SortKey::Type => "type",
         SortKey::Size => "size",
         SortKey::Created => "created",
+        SortKey::Tag => "tag",
+        SortKey::SyncStatus => "sync",
     }
 }
 
@@ -54,6 +58,8 @@ fn str_to_sort(s: &str) -> Option<SortKey> {
         "type" => SortKey::Type,
         "size" => SortKey::Size,
         "created" => SortKey::Created,
+        "tag" => SortKey::Tag,
+        "sync" => SortKey::SyncStatus,
         _ => return None,
     })
 }
@@ -116,15 +122,17 @@ impl FolderPrefs {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            // Format: seq|sort,desc|group|view|path
-            let mut it = line.splitn(5, '|');
-            let Some(seq) = it.next().and_then(|s| s.parse::<u64>().ok()) else {
+            // Format: v1 = seq|sort,desc|group|view|path, v2 = seq|sort,desc|group|view|filter|path
+            let parts: Vec<&str> = line.split('|').collect();
+            let (seq_col, sort_col, group_col, view_col, filter_col, raw_path) =
+                match parts.as_slice() {
+                    [seq, s, g, v, p] => (*seq, *s, *g, *v, "", *p),
+                    [seq, s, g, v, f, p] => (*seq, *s, *g, *v, *f, *p),
+                    _ => continue,
+                };
+            let Some(seq) = seq_col.parse::<u64>().ok() else {
                 continue;
             };
-            let Some(sort_col) = it.next() else { continue };
-            let Some(group_col) = it.next() else { continue };
-            let Some(view_col) = it.next() else { continue };
-            let Some(raw_path) = it.next() else { continue };
             let key = normalize_key(raw_path);
             if key.is_empty() {
                 continue;
@@ -135,7 +143,11 @@ impl FolderPrefs {
             });
             let group_by = str_to_group(group_col);
             let view = str_to_view(view_col);
-            if sort.is_none() && group_by.is_none() && view.is_none() {
+            let filter = {
+                let f = FilterSpec::from_compact(filter_col);
+                (!f.is_empty()).then_some(f)
+            };
+            if sort.is_none() && group_by.is_none() && view.is_none() && filter.is_none() {
                 continue;
             }
             prefs.next_seq = prefs.next_seq.max(seq + 1);
@@ -145,6 +157,7 @@ impl FolderPrefs {
                     sort,
                     group_by,
                     view,
+                    filter,
                     seq,
                 },
             );
@@ -164,7 +177,15 @@ impl FolderPrefs {
                 .unwrap_or_default();
             let g = pref.group_by.map(group_to_str).unwrap_or_default();
             let v = pref.view.map(view_to_str).unwrap_or_default();
-            out.push_str(&format!("{}|{s}|{g}|{v}|{path}\n", pref.seq));
+            if let Some(f) = pref.filter.as_ref().filter(|f| !f.is_empty()) {
+                out.push_str(&format!(
+                    "{}|{s}|{g}|{v}|{}|{path}\n",
+                    pref.seq,
+                    f.to_compact()
+                ));
+            } else {
+                out.push_str(&format!("{}|{s}|{g}|{v}|{path}\n", pref.seq));
+            }
         }
         out
     }
@@ -191,7 +212,29 @@ impl FolderPrefs {
         let p = self.entries.get_mut(&key)?;
         p.seq = self.next_seq;
         self.next_seq += 1;
-        Some(*p)
+        Some(p.clone())
+    }
+
+    pub fn peek_filter(&self, path: &str) -> Option<FilterSpec> {
+        let key = normalize_key(path);
+        self.entries.get(&key).and_then(|p| p.filter.clone())
+    }
+
+    pub fn set_filter(&mut self, path: &str, filter: Option<FilterSpec>) {
+        let clean = filter.filter(|f| !f.is_empty());
+        if clean.is_none() {
+            let key = normalize_key(path);
+            if let Some(e) = self.entries.get_mut(&key) {
+                e.filter = None;
+                if e.sort.is_none() && e.group_by.is_none() && e.view.is_none() {
+                    self.entries.remove(&key);
+                }
+            }
+            return;
+        }
+        self.upsert_with(path, MAX_ENTRIES, |p| {
+            p.filter = clean;
+        });
     }
 
     pub fn set_sort_group(
@@ -224,6 +267,7 @@ impl FolderPrefs {
             sort: None,
             group_by: None,
             view: None,
+            filter: None,
             seq,
         });
         entry.seq = seq;
@@ -260,6 +304,9 @@ mod tests {
         let mut prefs = FolderPrefs::default();
         prefs.set_sort_group(r"D:\Tmp\Work\", SortKey::Size, true, GroupBy::Type);
         prefs.set_view(r"d:\tmp\work", View::Grid);
+        let mut f = FilterSpec::default();
+        f.toggle_category(luna_core::file_category::FileCategory::Fonts);
+        prefs.set_filter(r"d:\tmp\work", Some(f.clone()));
         prefs.save(&path).unwrap();
 
         let mut loaded = FolderPrefs::load(&path);
@@ -267,6 +314,7 @@ mod tests {
         assert_eq!(got.sort, Some((SortKey::Size, true)));
         assert_eq!(got.group_by, Some(GroupBy::Type));
         assert_eq!(got.view, Some(View::Grid));
+        assert_eq!(got.filter, Some(f));
         assert!(loaded.get(r"D:\Tmp\Unvisited").is_none());
     }
 

@@ -61,7 +61,7 @@ impl App {
         let margin = TEAR_OFF_DIP * s;
         d.outside =
             self.tabs.len() > 1 && (y < -margin || y > h + margin || x < -margin || x > w + margin);
-        let strip = tabstrip::layout(self.tabs.len(), w, s);
+        let strip = tabstrip::layout_scrolled(self.tabs.len(), w, s, self.tab_scroll_x);
         let target = strip
             .tabs
             .iter()

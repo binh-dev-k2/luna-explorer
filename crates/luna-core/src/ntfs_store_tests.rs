@@ -80,4 +80,20 @@ fn filtered_search_skips_forbidden_parents_before_applying_limit() {
     let hits = idx.search_filtered("report", 1, |p| !p.contains("OtherUser"));
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].path, r"C:\Me\report_public.txt");
+    assert!(idx.memory_bytes() > 0);
+
+    let vi_idx = SearchIndex {
+        volumes: vec![VolumeIndex::new(
+            "D:",
+            1,
+            1,
+            vec![
+                ie(10, ROOT_REF, false, "Báo cáo 2026.pdf"),
+                ie(11, ROOT_REF, false, "Ba\u{0301}o ca\u{0301}o NFD.txt"),
+                ie(12, ROOT_REF, false, "Đường nội bộ.md"),
+            ],
+        )],
+    };
+    assert_eq!(vi_idx.search("bao cao", 10).len(), 2);
+    assert_eq!(vi_idx.search("duong", 10).len(), 1);
 }

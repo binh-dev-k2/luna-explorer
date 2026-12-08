@@ -1,4 +1,4 @@
-//! Painting for the sidebar rail, items, drive bars, and bottom collapse toggle.
+//! Painting for the sidebar rail, items, and drive bars.
 
 use super::{is_current, list_height, tag_rows, Item, ItemKind, SideHit};
 use luna_render::px_rect;
@@ -33,6 +33,32 @@ pub fn paint(
         }
         if let ItemKind::Section(sec, is_collapsed) = it.kind {
             tag_rows::paint_section(p, it, is_collapsed, hover == Some(SideHit::Section(sec)), w);
+            continue;
+        }
+        if let ItemKind::PageBar { active, total } = it.kind {
+            let r = px_rect(
+                10.0 * s,
+                it.top + 2.0 * s,
+                w - 10.0 * s,
+                it.bottom - 2.0 * s,
+            );
+            p.fill_round(r, 5.0 * s, pal.card);
+            let prev_r = px_rect(r.left, r.top, r.left + 26.0 * s, r.bottom);
+            let next_r = px_rect(r.right - 26.0 * s, r.top, r.right, r.bottom);
+            if hover == Some(SideHit::PagePrev) {
+                p.fill_round(prev_r, 4.0 * s, pal.hover);
+            } else if hover == Some(SideHit::PageNext) {
+                p.fill_round(next_r, 4.0 * s, pal.hover);
+            }
+            p.text("\u{E76B}", &fonts.icons, prev_r, pal.text_muted);
+            p.text("\u{E76C}", &fonts.icons, next_r, pal.text_muted);
+            let label = format!("{} ({}/{})", it.label, active + 1, total);
+            p.text(
+                &label,
+                &fonts.header_center,
+                px_rect(prev_r.right, r.top, next_r.left, r.bottom),
+                pal.text,
+            );
             continue;
         }
         let side_pad = if collapsed { 6.0 * s } else { 8.0 * s };
@@ -113,5 +139,4 @@ pub fn paint(
         tag_rows::paint_bar(p, cy, side_pad);
     }
     p.pop_clip();
-    tag_rows::paint_toggle(p, w, h, list_h, hover == Some(SideHit::Toggle), collapsed);
 }

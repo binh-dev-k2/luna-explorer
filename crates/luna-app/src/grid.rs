@@ -27,6 +27,7 @@ pub struct GridGeom {
     pub tile_w: f32,
     pub tile_h: f32,
     pub left: f32,
+    pub pad: f32,
     pub thumb_w: f32,
     pub thumb_h: f32,
     pub icon_px: f32,
@@ -49,6 +50,7 @@ impl GridGeom {
             tile_w,
             tile_h: (tile_h_dip * s).round(),
             left: edge,
+            pad: (5.0 * s).round(),
             thumb_w: thumb_w_dip * s,
             thumb_h: thumb_h_dip * s,
             icon_px: icon_dip * s,
@@ -59,14 +61,31 @@ impl GridGeom {
         n.div_ceil(self.cols)
     }
 
-    /// Item index at column position `x` in grid row `row`, if any.
-    pub fn item_at(&self, row: usize, x: f32, n: usize) -> Option<usize> {
-        if x < self.left {
+    /// Column index under `(x, y_in_row)` when inside an actual painted tile card (not gaps/margins).
+    pub fn col_at_xy(&self, x: f32, y_in_row: f32) -> Option<usize> {
+        if x < self.left || y_in_row < self.pad || y_in_row >= self.tile_h - self.pad {
             return None;
         }
-        let col = ((x - self.left) / self.tile_w) as usize;
+        let rel_x = x - self.left;
+        let col = (rel_x / self.tile_w) as usize;
+        if col >= self.cols {
+            return None;
+        }
+        let in_tile_x = rel_x - col as f32 * self.tile_w;
+        (in_tile_x >= self.pad && in_tile_x < self.tile_w - self.pad).then_some(col)
+    }
+
+    /// Item index at `(x, y_in_row)` in grid row `row`, returning `None` on margins and gaps.
+    pub fn item_at_xy(&self, row: usize, x: f32, y_in_row: f32, n: usize) -> Option<usize> {
+        let col = self.col_at_xy(x, y_in_row)?;
         let i = row * self.cols + col;
-        (col < self.cols && i < n).then_some(i)
+        (i < n).then_some(i)
+    }
+
+    /// Item index at horizontal `x` (assuming mid-row y) in grid row `row`, if any.
+    #[cfg(test)]
+    pub fn item_at(&self, row: usize, x: f32, n: usize) -> Option<usize> {
+        self.item_at_xy(row, x, self.tile_h * 0.5, n)
     }
 }
 
@@ -105,10 +124,10 @@ pub fn paint_tile(
     let x0 = g.left + col as f32 * g.tile_w;
     let y0 = row as f32 * g.tile_h;
     let tile = px_rect(
-        x0 + 4.0 * s,
-        y0 + 4.0 * s,
-        x0 + g.tile_w - 4.0 * s,
-        y0 + g.tile_h - 4.0 * s,
+        x0 + g.pad,
+        y0 + g.pad,
+        x0 + g.tile_w - g.pad,
+        y0 + g.tile_h - g.pad,
     );
     crate::paint::row_band(p, tile, i, st);
     let (bw, bh) = (g.thumb_w, g.thumb_h);
@@ -148,6 +167,18 @@ pub fn paint_tile(
             p,
             e.cloud_state(),
             px_rect(x0 + 8.0 * s, y0 + 8.0 * s, x0 + 24.0 * s, y0 + 24.0 * s),
+        );
+    }
+    if let Some(&b) = st.git_badges.and_then(|m| m.get(&e.name.to_lowercase())) {
+        crate::paint_rows::paint_git_badge(
+            p,
+            b,
+            px_rect(
+                x0 + g.tile_w - 24.0 * s,
+                by + bh - 18.0 * s,
+                x0 + g.tile_w - 8.0 * s,
+                by + bh - 2.0 * s,
+            ),
         );
     }
     if let Some(tags) = st.item_tags.and_then(|m| m.get(&e.name.to_lowercase())) {
@@ -197,7 +228,7 @@ fn thumbnail(
     if e.is_dir
         || st.dir == crate::home::HOME
         || !crate::display::opts().thumbnails
-        || !has_thumbnail(&e.ext())
+        || !has_thumbnail(e.ext())
     {
         return None;
     }
@@ -243,6 +274,26 @@ mod tests {
             "past the last item"
         );
         assert_eq!(g.item_at(0, 1.0, 17), None, "left margin");
+        assert_eq!(
+            g.item_at_xy(0, g.left + 1.0, g.tile_h * 0.5, 17),
+            None,
+            "left gap inside tile cell"
+        );
+        assert_eq!(
+            g.item_at_xy(0, g.left + g.tile_w - 1.0, g.tile_h * 0.5, 17),
+            None,
+            "right gap inside tile cell"
+        );
+        assert_eq!(
+            g.item_at_xy(0, g.left + g.tile_w * 0.5, 1.0, 17),
+            None,
+            "top gap between rows"
+        );
+        assert_eq!(
+            g.item_at_xy(0, g.left + g.tile_w * 0.5, g.tile_h - 1.0, 17),
+            None,
+            "bottom gap between rows"
+        );
         assert_eq!(GridGeom::new(50.0, 1.0, super::DEFAULT_THUMB_DIP).cols, 1);
         let xl = GridGeom::new(1000.0, 1.0, super::MAX_THUMB_DIP);
         assert!(xl.tile_w >= 256.0 && xl.tile_h > g.tile_h && xl.cols < g.cols);

@@ -4,6 +4,7 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -15,10 +16,13 @@ struct PerfState {
     rows: u64,
     thumbs: u64,
     busy_ns: u64,
+    frame_ns: Vec<u64>,
     adapter: String,
 }
 
 static PERF: OnceLock<Mutex<PerfState>> = OnceLock::new();
+static SLOW_FRAME_STREAK: AtomicU32 = AtomicU32::new(0);
+const OVERLOAD_FRAME_NS: u64 = 120_000_000;
 
 pub fn init() {
     let Some(val) = std::env::var_os("LUNA_PERF").filter(|v| !v.is_empty() && v != "0") else {
@@ -44,6 +48,7 @@ pub fn init() {
         rows: 0,
         thumbs: 0,
         busy_ns: 0,
+        frame_ns: Vec::with_capacity(128),
         adapter: String::new(),
     }));
 }
@@ -141,6 +146,54 @@ pub fn busy_span() -> BusySpan {
     BusySpan(PERF.get().map(|_| Instant::now()))
 }
 
+pub struct FrameSpan(Instant);
+
+impl Drop for FrameSpan {
+    fn drop(&mut self) {
+        let ns = self.0.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+        if ns >= OVERLOAD_FRAME_NS {
+            SLOW_FRAME_STREAK.fetch_add(1, Ordering::Relaxed);
+        } else {
+            SLOW_FRAME_STREAK.store(0, Ordering::Relaxed);
+        }
+        if let Some(lock) = PERF.get() {
+            if let Ok(mut g) = lock.lock() {
+                g.frame_ns.push(ns);
+            }
+        }
+    }
+}
+
+pub fn frame_span() -> FrameSpan {
+    FrameSpan(Instant::now())
+}
+
+pub fn sustained_gpu_overload() -> bool {
+    SLOW_FRAME_STREAK.load(Ordering::Relaxed) >= 10
+}
+
+pub fn reset_overload_streak() {
+    SLOW_FRAME_STREAK.store(0, Ordering::Relaxed);
+}
+
+pub fn percentiles_ms(samples_ns: &[u64]) -> (f64, f64, f64, f64) {
+    if samples_ns.is_empty() {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    let mut sorted = samples_ns.to_vec();
+    sorted.sort_unstable();
+    let pick = |pct: usize| -> f64 {
+        let idx = ((sorted.len() - 1) * pct) / 100;
+        sorted[idx] as f64 / 1_000_000.0
+    };
+    (
+        pick(50),
+        pick(95),
+        pick(99),
+        sorted[sorted.len() - 1] as f64 / 1_000_000.0,
+    )
+}
+
 pub fn flush_if_due(force: bool) {
     let Some(lock) = PERF.get() else {
         return;
@@ -154,13 +207,18 @@ pub fn flush_if_due(force: bool) {
             return;
         }
         let secs = dt.max(0.001);
+        let (med, p95, p99, worst) = percentiles_ms(&g.frame_ns);
         let line = format!(
-            "[perf] render/s={:.1} commit/s={:.1} rows/s={:.1} thumbs/s={:.1} busy_ms/s={:.1} adapter=\"{}\"",
+            "[perf] render/s={:.1} commit/s={:.1} rows/s={:.1} thumbs/s={:.1} busy_ms/s={:.1} frame_ms=({:.2}/{:.2}/{:.2}/{:.2}) adapter=\"{}\"",
             g.renders as f64 / secs,
             g.commits as f64 / secs,
             g.rows as f64 / secs,
             g.thumbs as f64 / secs,
             (g.busy_ns as f64 / 1_000_000.0) / secs,
+            med,
+            p95,
+            p99,
+            worst,
             g.adapter,
         );
         let path = g.log_path.clone();
@@ -170,6 +228,7 @@ pub fn flush_if_due(force: bool) {
         g.rows = 0;
         g.thumbs = 0;
         g.busy_ns = 0;
+        g.frame_ns.clear();
         (line, path)
     };
     eprintln!("{}", line.0);
@@ -177,5 +236,24 @@ pub fn flush_if_due(force: bool) {
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(p) {
             let _ = writeln!(f, "{}", line.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::percentiles_ms;
+
+    #[test]
+    fn computes_frame_percentiles_ms() {
+        let mut samples = Vec::new();
+        for ms in 1..=100u64 {
+            samples.push(ms * 1_000_000);
+        }
+        let (med, p95, p99, worst) = percentiles_ms(&samples);
+        assert!((med - 50.0).abs() < 1.5, "med={med}");
+        assert!((p95 - 95.0).abs() < 1.5, "p95={p95}");
+        assert!((p99 - 99.0).abs() < 1.5, "p99={p99}");
+        assert!((worst - 100.0).abs() < 0.01, "worst={worst}");
+        assert_eq!(percentiles_ms(&[]), (0.0, 0.0, 0.0, 0.0));
     }
 }

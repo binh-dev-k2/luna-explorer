@@ -23,6 +23,10 @@ pub(super) enum ConfirmAction {
         dev_id: String,
         items: Vec<Vec<String>>,
     },
+    ForceDisconnectDrive {
+        root: String,
+        forget: bool,
+    },
     RepairHelpers,
 }
 
@@ -175,6 +179,9 @@ impl App {
             ConfirmAction::DeleteRecycle(items) => self.exec_delete_recycle(items),
             ConfirmAction::EmptyRecycleBin => self.exec_empty_recycle(),
             ConfirmAction::DeleteMtp { dev_id, items } => self.exec_delete_mtp(dev_id, items),
+            ConfirmAction::ForceDisconnectDrive { root, forget } => {
+                self.net_disconnect_cmd(root, true, forget)
+            }
             ConfirmAction::RepairHelpers => self.repair_helpers_clicked(),
         }
         Ok(())

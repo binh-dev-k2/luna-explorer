@@ -24,7 +24,16 @@ impl App {
         if let Some(r) = self.conflict_key(vk) {
             return r;
         }
+        if let Some(r) = self.prompt_key(vk) {
+            return r;
+        }
+        if let Some(r) = self.tool_key(vk, ctrl) {
+            return r;
+        }
         if let Some(r) = self.menu_key(vk) {
+            return r;
+        }
+        if let Some(r) = self.filter_popup_key(vk) {
             return r;
         }
         if let Some(r) = self.launcher_key(vk, ctrl, shift) {
@@ -95,9 +104,36 @@ impl App {
             return self.toggle_sidebar().map(|()| true);
         }
         if ctrl && vk == VK_OEM_5 {
+            if shift {
+                return self
+                    .swap_split_panes()
+                    .and_then(|()| self.request_frame_ok())
+                    .map(|()| true);
+            }
             return self
                 .toggle_split()
                 .and_then(|()| self.request_frame_ok())
+                .map(|()| true);
+        }
+        if ctrl && shift && vk.0 == u16::from(b'O') {
+            if let Some(i) = self.sel.single().or(self.sel.focus) {
+                if let Some(target) = self.entry_full_path(i) {
+                    let is_dir = self.model.entries.get(i).is_some_and(|e| e.is_dir);
+                    let dest = if is_dir {
+                        target
+                    } else {
+                        path::parent(&target).unwrap_or(target)
+                    };
+                    return self
+                        .open_in_other_pane(dest)
+                        .and_then(|()| self.request_frame_ok())
+                        .map(|()| true);
+                }
+            }
+        }
+        if ctrl && alt && (vk == VK_LEFT || vk == VK_RIGHT) {
+            return self
+                .step_sidebar_page(if vk == VK_LEFT { -1 } else { 1 })
                 .map(|()| true);
         }
         if (vk == VK_F6 || (vk == VK_TAB && !ctrl)) && self.scene.split {
@@ -196,6 +232,9 @@ impl App {
 
     pub(super) fn on_char(&mut self, ch: char) -> Result<bool> {
         if self.confirm_open() || self.conflict_open() {
+            return Ok(true);
+        }
+        if self.prompt_char(ch) || self.tool_char(ch) {
             return Ok(true);
         }
         if let Some(r) = self.launcher_char(ch) {

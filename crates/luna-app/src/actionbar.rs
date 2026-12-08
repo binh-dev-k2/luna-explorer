@@ -66,40 +66,37 @@ impl Action {
             Self::Share | Self::Tag => None,
         }
     }
-
-    fn wide_dip(self) -> f32 {
-        match self {
-            Self::Cut => 62.0,
-            Self::Copy => 82.0,
-            Self::Paste => 60.0,
-            Self::Rename => 82.0,
-            Self::Delete => 62.0,
-            Self::Share => 78.0,
-            Self::Tag => 82.0,
-        }
-    }
 }
 
 pub struct ActionBarState {
     pub enabled: [bool; 7],
     pub hot: Option<Action>,
     pub visible: bool,
+    pub show_filter: bool,
+    pub filter_count: usize,
+    pub filter_open: bool,
+    pub filter_hot: bool,
 }
 
-pub fn compact(width: f32, s: f32) -> bool {
-    width < 680.0 * s
+const FILTER_W_DIP: f32 = 100.0;
+
+/// `(left, right)` of the Filter pill button at the right side of the action bar.
+pub fn filter_rect(width: f32, s: f32) -> Option<(f32, f32)> {
+    let min_x = layout(width, s)[ACTIONS.len() - 1].2 + 10.0 * s;
+    let right = width - 14.0 * s;
+    let left = right - FILTER_W_DIP * s;
+    (left >= min_x).then_some((left, right))
 }
 
-pub fn layout(width: f32, s: f32) -> [(Action, f32, f32); 7] {
-    let icon_only = compact(width, s);
+pub fn filter_hit(x: f32, width: f32, s: f32) -> bool {
+    filter_rect(width, s).is_some_and(|(a, b)| x >= a && x < b)
+}
+
+pub fn layout(_width: f32, s: f32) -> [(Action, f32, f32); 7] {
     let mut x = 14.0 * s;
     let gap = 4.0 * s;
+    let w = 34.0 * s;
     ACTIONS.map(|a| {
-        let w = if icon_only {
-            34.0 * s
-        } else {
-            a.wide_dip() * s
-        };
         let slot = (a, x, x + w);
         x += w + gap;
         slot
@@ -128,7 +125,6 @@ pub fn paint(p: &mut Painter, top: f32, bottom: f32, width: f32, st: &ActionBarS
     if !st.visible {
         return;
     }
-    let icon_only = compact(width, s);
     let slots = layout(width, s);
     let mut last_x = 0.0f32;
     for (act, x0, x1) in slots {
@@ -142,28 +138,23 @@ pub fn paint(p: &mut Painter, top: f32, bottom: f32, width: f32, st: &ActionBarS
             p.fill_round(r, 5.0 * s, pal.hover);
         }
         let fg = if enabled { pal.text } else { pal.text_disabled };
-        if icon_only {
-            p.text(act.glyph(), &fonts.icons, r, fg);
-        } else {
-            p.text(
-                act.glyph(),
-                &fonts.icons,
-                px_rect(x0 + 4.0 * s, r.top, x0 + 24.0 * s, r.bottom),
-                fg,
-            );
-            p.text(
-                act.label(),
-                &fonts.header,
-                px_rect(x0 + 24.0 * s, r.top, x1 - 4.0 * s, r.bottom),
-                fg,
-            );
-        }
+        p.text(act.glyph(), &fonts.icons, r, fg);
     }
+    let right_limit = if st.show_filter {
+        if let Some((fx0, fx1)) = filter_rect(width, s) {
+            paint_filter_pill(p, fx0, top, fx1, bottom, st);
+            fx0 - 8.0 * s
+        } else {
+            width - 12.0 * s
+        }
+    } else {
+        width - 12.0 * s
+    };
     if let Some(hot) = st.hot {
-        let tip_x0 = (last_x + 12.0 * s).max(width - 170.0 * s);
-        if tip_x0 + 70.0 * s < width {
+        let tip_x0 = (last_x + 12.0 * s).max(right_limit - 160.0 * s);
+        if tip_x0 + 70.0 * s < right_limit {
             let tip = tooltip_text(hot);
-            let r = px_rect(tip_x0, top + 4.0 * s, width - 12.0 * s, bottom - 5.0 * s);
+            let r = px_rect(tip_x0, top + 4.0 * s, right_limit, bottom - 5.0 * s);
             p.fill_round(r, 4.0 * s, pal.card);
             p.text_raw(
                 &tip,
@@ -175,17 +166,69 @@ pub fn paint(p: &mut Painter, top: f32, bottom: f32, width: f32, st: &ActionBarS
     }
 }
 
+fn paint_filter_pill(
+    p: &mut Painter,
+    x0: f32,
+    top: f32,
+    x1: f32,
+    bottom: f32,
+    st: &ActionBarState,
+) {
+    let (s, pal, fonts) = (p.scale, palette(), p.fonts);
+    let r = px_rect(x0, top + 3.0 * s, x1, bottom - 4.0 * s);
+    let active = st.filter_count > 0 || st.filter_open;
+    let fg = if active {
+        p.fill_round(r, 6.0 * s, pal.accent);
+        luna_ui::palette::on_accent(pal.accent)
+    } else {
+        if st.filter_hot {
+            p.fill_round(r, 6.0 * s, pal.hover);
+        } else {
+            p.draw_card(r, 6.0 * s, pal.card, pal.stroke);
+        }
+        pal.text
+    };
+    p.text_raw(
+        "\u{E71C}",
+        &fonts.icons,
+        px_rect(x0 + 7.0 * s, r.top, x0 + 23.0 * s, r.bottom),
+        fg,
+    );
+    let base = crate::i18n::ts("Filter");
+    let label = if st.filter_count > 0 {
+        format!("{base} ({})", st.filter_count)
+    } else {
+        base.to_owned()
+    };
+    p.text_raw(
+        &label,
+        &fonts.header,
+        px_rect(x0 + 24.0 * s, r.top, x1 - 18.0 * s, r.bottom),
+        fg,
+    );
+    let chev = if st.filter_open {
+        "\u{E70E}"
+    } else {
+        "\u{E70D}"
+    };
+    p.text_raw(
+        chev,
+        &fonts.icons,
+        px_rect(x1 - 18.0 * s, r.top, x1 - 5.0 * s, r.bottom),
+        fg,
+    );
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{compact, hit_at, layout, tooltip_text, Action};
+    use super::{hit_at, layout, tooltip_text, Action};
     use crate::i18n::{set_lang, Lang};
 
     #[test]
-    fn actionbar_hides_labels_when_narrow_and_hits_buttons() {
-        assert!(!compact(900.0, 1.0));
-        assert!(compact(520.0, 1.0));
+    fn actionbar_lays_out_icon_only_buttons_and_hits() {
         let wide = layout(900.0, 1.0);
         assert!(wide.windows(2).all(|w| w[0].2 < w[1].1));
+        assert_eq!(wide[6].2 - wide[6].1, 34.0);
         assert_eq!(hit_at(wide[0].1 + 5.0, 900.0, 1.0), Some(Action::Cut));
         assert_eq!(hit_at(wide[6].1 + 5.0, 900.0, 1.0), Some(Action::Tag));
         let narrow = layout(520.0, 1.0);

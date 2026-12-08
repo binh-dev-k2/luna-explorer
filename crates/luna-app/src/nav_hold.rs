@@ -62,14 +62,7 @@ impl App {
                     | home::CardKind::Drive(_)
                     | home::CardKind::Mtp(_) => self.icons.prefetch_path(&c.path),
                     home::CardKind::Recent { is_dir } | home::CardKind::Favorite { is_dir } => {
-                        let e = luna_core::FileEntry {
-                            name: c.label.clone(),
-                            is_dir,
-                            size: 0,
-                            modified: 0,
-                            created: 0,
-                            attrs: 0,
-                        };
+                        let e = luna_core::FileEntry::new(c.label.clone(), is_dir, 0, 0, 0, 0);
                         self.icons.prefetch_small(&e)
                     }
                 })

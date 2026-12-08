@@ -1,12 +1,13 @@
 //! Background worker threads for folder streaming/sorting and recursive subtree search.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
 use super::{Event, Payload, SEARCH_MAX};
 use luna_core::search::search_tree;
-use luna_core::sort::{sort_entries, SortKey};
+use luna_core::sort::{precompute_sort_ranks, sort_entries, SortKey};
 use luna_core::zip_vfs::{list_dir, split_zip_path};
 use luna_core::{stream_dir, CancelToken};
 
@@ -14,6 +15,7 @@ const FIRST_BATCH: usize = 512;
 
 pub(super) struct ListJob<N> {
     pub path: String,
+    pub dir_arc: Arc<str>,
     pub generation: u64,
     pub token: CancelToken,
     pub tx: Sender<Event>,
@@ -22,6 +24,7 @@ pub(super) struct ListJob<N> {
     pub descending: bool,
     pub show_hidden: bool,
     pub is_refresh: bool,
+    pub tag_ranks: HashMap<String, u8>,
     pub notify: N,
 }
 
@@ -32,6 +35,7 @@ where
     std::thread::spawn(move || {
         let ListJob {
             path,
+            dir_arc,
             generation,
             token,
             tx,
@@ -40,6 +44,7 @@ where
             descending,
             show_hidden,
             is_refresh,
+            tag_ranks,
             notify,
         } = job;
         let push = |payload: Payload| {
@@ -55,6 +60,7 @@ where
             match luna_core::shell_ns::list_namespace(&path, &token) {
                 Ok((mut entries, targets)) => {
                     entries.retain(|e| show_hidden || !e.is_hidden());
+                    precompute_sort_ranks(&mut entries, &tag_ranks);
                     sort_entries(&mut entries, sort, descending);
                     push(Payload::Namespace {
                         entries,
@@ -72,6 +78,7 @@ where
             match luna_core::wpd::list_folder(&dev_id, &segs, &token) {
                 Ok(mut entries) => {
                     entries.retain(|e| show_hidden || !e.is_hidden());
+                    precompute_sort_ranks(&mut entries, &tag_ranks);
                     sort_entries(&mut entries, sort, descending);
                     push(Payload::Complete {
                         entries,
@@ -88,6 +95,7 @@ where
             match list_dir(&zip_path, &inner) {
                 Ok(mut entries) => {
                     entries.retain(|e| show_hidden || !e.is_hidden());
+                    precompute_sort_ranks(&mut entries, &tag_ranks);
                     sort_entries(&mut entries, sort, descending);
                     push(Payload::Complete {
                         entries,
@@ -103,10 +111,24 @@ where
         let mut full = Vec::new();
         let mut sent_first = false;
         let result = stream_dir(&path, FIRST_BATCH, &token, |batch, done| {
-            full.extend(batch.into_iter().filter(|e| show_hidden || !e.is_hidden()));
+            full.extend(
+                batch
+                    .into_iter()
+                    .filter(|e| show_hidden || !e.is_hidden())
+                    .map(|mut e| {
+                        if e.parent.is_none()
+                            && !e.name.contains(":\\")
+                            && !e.name.starts_with(r"\\")
+                        {
+                            e.parent = Some(Arc::clone(&dir_arc));
+                        }
+                        e
+                    }),
+            );
             if !done && !is_refresh && !sent_first && !full.is_empty() {
                 sent_first = true;
                 let mut first = full.clone();
+                precompute_sort_ranks(&mut first, &tag_ranks);
                 sort_entries(&mut first, sort, descending);
                 push(Payload::First {
                     entries: first,
@@ -117,6 +139,7 @@ where
         });
         match result {
             Ok(()) if !token.is_cancelled() => {
+                precompute_sort_ranks(&mut full, &tag_ranks);
                 sort_entries(&mut full, sort, descending);
                 push(Payload::Complete {
                     entries: full,

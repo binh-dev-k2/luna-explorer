@@ -39,8 +39,9 @@ pub(super) fn specs(tab: SettingsTab, d: &Display, ctx: &SettingsContext) -> Vec
         SettingsTab::Files => files_specs(d, ctx),
         SettingsTab::Preview => super::settings_specs_extra::preview_specs(d),
         SettingsTab::System => super::settings_specs_extra::system_specs(d, ctx),
-        SettingsTab::Launcher => super::settings_specs_extra::launcher_specs(d, ctx),
-        SettingsTab::App => super::settings_specs_extra::app_specs(),
+        SettingsTab::Launcher => super::settings_specs_app::launcher_specs(d, ctx),
+        SettingsTab::Benchmark => super::settings_specs_app::benchmark_specs(ctx),
+        SettingsTab::App => super::settings_specs_app::app_specs(ctx),
     }
 }
 

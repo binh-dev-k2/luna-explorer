@@ -187,6 +187,10 @@ impl App {
     }
 
     pub(super) fn save_pins(&mut self, pins: Vec<String>) {
+        if let Some(pg) = self.view2.pages.pages.get_mut(self.view2.pages.active) {
+            pg.pins = pins.clone();
+            self.view2.save_pages();
+        }
         if let Err(e) = self.prefs.update(|s| s.set_all("pin", &pins)) {
             self.flash = Some(format!("Couldn't save settings: {}", e.message()));
         }

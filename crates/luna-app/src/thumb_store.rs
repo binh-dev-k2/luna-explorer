@@ -18,10 +18,10 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 /// Cached images kept at most (a 96 px thumbnail is ~36 KB of GPU memory).
 const MAX_SLOTS: usize = 2048;
 
-const THUMB_EXTS: [&str; 26] = [
+const THUMB_EXTS: [&str; 31] = [
     "png", "jpg", "jpeg", "jfif", "gif", "bmp", "tif", "tiff", "webp", "heic", "heif", "avif",
-    "dng", "cr2", "nef", "mp4", "mkv", "mov", "avi", "wmv", "webm", "m4v", "mpg", "mpeg", "3gp",
-    "pdf",
+    "dng", "cr2", "nef", "arw", "orf", "rw2", "pef", "srw", "mp4", "mkv", "mov", "avi", "wmv",
+    "webm", "m4v", "mpg", "mpeg", "3gp", "pdf",
 ];
 const ICON_EXTS: [&str; 7] = ["exe", "lnk", "ico", "url", "cur", "scr", "appref-ms"];
 

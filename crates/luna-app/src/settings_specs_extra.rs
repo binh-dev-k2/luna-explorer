@@ -271,76 +271,26 @@ pub(super) fn system_specs(d: &Display, ctx: &SettingsContext) -> Vec<CardSpec> 
                 ),
             ],
         },
+        CardSpec {
+            title: "Git",
+            rows: vec![
+                RowSpec::simple(
+                    "Show Git status badges",
+                    "Display branch, modified and untracked status inside repos",
+                    ControlKind::Toggle {
+                        on: d.git_status,
+                        choice: Choice::GitStatus(!d.git_status),
+                    },
+                ),
+                RowSpec::simple(
+                    "Reset Git trust decisions",
+                    "Ask again before reading status inside repositories",
+                    ControlKind::Button {
+                        choice: Choice::ClearGitTrust,
+                        label: "Reset",
+                    },
+                ),
+            ],
+        },
     ]
-}
-
-pub(super) fn launcher_specs(d: &Display, ctx: &SettingsContext) -> Vec<CardSpec> {
-    let hotkey_hint = ctx
-        .hotkey_msg
-        .clone()
-        .or_else(|| {
-            luna_core::hotkey::HotkeySpec::parse(&ctx.launcher_hotkey)
-                .ok()
-                .and_then(|s| s.warning())
-                .map(|w| crate::i18n::ts(w).to_owned())
-        })
-        .unwrap_or_else(|| {
-            crate::i18n::ts("Requires Ctrl, Alt or Win + key (Backspace clears)").to_owned()
-        });
-    vec![CardSpec {
-        title: "Quick Launcher",
-        rows: vec![
-            RowSpec::simple(
-                "Start with Windows",
-                "Run lightweight background helper at sign-in",
-                ControlKind::Toggle {
-                    on: d.autostart,
-                    choice: Choice::Autostart(!d.autostart),
-                },
-            ),
-            RowSpec::simple(
-                "Global launcher hotkey",
-                "Allow hotkey from any app (off = Ctrl+K inside Luna only)",
-                ControlKind::Toggle {
-                    on: d.launcher_global_hotkey,
-                    choice: Choice::LauncherGlobal(!d.launcher_global_hotkey),
-                },
-            ),
-            RowSpec {
-                label: Cow::Borrowed("Launcher shortcut"),
-                hint: Cow::Owned(hotkey_hint),
-                label_raw: false,
-                hint_raw: true,
-                control: ControlKind::HotkeyBox {
-                    text: ctx.launcher_hotkey.clone(),
-                    recording: ctx.recording_hotkey,
-                    reset: Choice::ResetHotkey,
-                },
-            },
-        ],
-    }]
-}
-
-pub(super) fn app_specs() -> Vec<CardSpec> {
-    vec![CardSpec {
-        title: "Luna Explorer",
-        rows: vec![
-            RowSpec::simple(
-                "Installation",
-                "Start menu, uninstall from Windows Settings",
-                ControlKind::Button {
-                    choice: Choice::Install,
-                    label: "Install",
-                },
-            ),
-            RowSpec::simple(
-                "Updates",
-                "Check GitHub releases for new versions",
-                ControlKind::Button {
-                    choice: Choice::Updates,
-                    label: "Updates",
-                },
-            ),
-        ],
-    }]
 }

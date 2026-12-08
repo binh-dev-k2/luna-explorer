@@ -23,28 +23,9 @@ pub struct Item {
     pub path: String,
 }
 
-/// How well `query` matches `title`: prefix beats word start beats substring beats
-/// in-order letters. `None` = no match.
+/// Scores `query` against `title` with Vietnamese diacritic folding, initials (`vsc`), and typo tolerance.
 pub fn score(query: &str, title: &str) -> Option<u32> {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return Some(1);
-    }
-    let t = title.to_lowercase();
-    if t.starts_with(&q) {
-        return Some(400 - t.len().min(300) as u32);
-    }
-    if t.split([' ', '-', '_', '.', '\\'])
-        .any(|w| w.starts_with(&q))
-    {
-        return Some(300 - t.len().min(200) as u32);
-    }
-    if t.contains(&q) {
-        return Some(200 - t.len().min(150) as u32);
-    }
-    // Letters in order ("vsc" → "Visual Studio Code").
-    let mut chars = t.chars();
-    q.chars().all(|c| chars.any(|tc| tc == c)).then_some(50)
+    luna_core::fuzzy::fuzzy_score(query, title)
 }
 
 #[cfg(test)]
@@ -165,6 +146,8 @@ pub fn hit(w: f32, s: f32, rows: usize, x: f32, y: f32) -> Result<Option<usize>,
 pub struct View<'a> {
     pub field: &'a crate::textfield::FieldView,
     pub results: Vec<&'a Item>,
+    pub pinned: Vec<bool>,
+    pub empty_query: bool,
     pub hot: Option<usize>,
     pub empty_hint: &'a str,
 }
@@ -201,7 +184,7 @@ pub fn paint(p: &mut Painter, w: f32, h: f32, v: &View) {
             p.fill_round(r, 6.0 * s, pal.selected);
         }
         let glyph = match item.kind {
-            Kind::Folder => "\u{E8B7}",
+            Kind::Folder => "\u{F12B}",
             Kind::File => "\u{E8A5}",
             Kind::App => "\u{E7FC}",
         };
@@ -211,18 +194,38 @@ pub fn paint(p: &mut Painter, w: f32, h: f32, v: &View) {
             px_rect(x0 + 16.0 * s, t, x0 + 48.0 * s, t + ROW_H_DIP * s),
             pal.accent,
         );
+        let is_pinned = v.pinned.get(i).copied().unwrap_or(false);
+        let pin_reserve = if is_pinned { 28.0 * s } else { 0.0 };
         p.text_raw(
             &item.title,
             &fonts.body,
-            px_rect(x0 + 56.0 * s, t + 4.0 * s, x1 - 20.0 * s, t + 26.0 * s),
+            px_rect(
+                x0 + 56.0 * s,
+                t + 4.0 * s,
+                x1 - 20.0 * s - pin_reserve,
+                t + 26.0 * s,
+            ),
             pal.text,
         );
         p.text(
             &item.detail,
             &fonts.header,
-            px_rect(x0 + 56.0 * s, t + 23.0 * s, x1 - 20.0 * s, t + 43.0 * s),
+            px_rect(
+                x0 + 56.0 * s,
+                t + 23.0 * s,
+                x1 - 20.0 * s - pin_reserve,
+                t + 43.0 * s,
+            ),
             pal.text_muted,
         );
+        if is_pinned {
+            p.text(
+                "\u{E718}",
+                &fonts.icons,
+                px_rect(x1 - 36.0 * s, t, x1 - 12.0 * s, t + ROW_H_DIP * s),
+                pal.accent,
+            );
+        }
     }
     p.fill(
         px_rect(
@@ -233,8 +236,19 @@ pub fn paint(p: &mut Painter, w: f32, h: f32, v: &View) {
         ),
         pal.divider,
     );
+    let hint = if v.empty_query {
+        if crate::i18n::vi() {
+            "Gần đây & Đã ghim  \u{2022}  Enter Mở  \u{2022}  Ctrl+P Ghim  \u{2022}  Del Ẩn"
+        } else {
+            "Recent & Pinned  \u{2022}  Enter Open  \u{2022}  Ctrl+P Pin  \u{2022}  Ctrl+H Hide"
+        }
+    } else if crate::i18n::vi() {
+        "Enter Mở  \u{2022}  Ctrl+P Ghim  \u{2022}  Ctrl+H Ẩn  \u{2022}  Esc Đóng"
+    } else {
+        "Enter Open  \u{2022}  Ctrl+P Pin  \u{2022}  Ctrl+H Hide  \u{2022}  Esc Close"
+    };
     p.text(
-        "Enter Open  \u{2022}  Ctrl+Enter Open folder  \u{2022}  Esc Close",
+        hint,
         &fonts.header,
         px_rect(
             x0 + 18.0 * s,
@@ -262,10 +276,10 @@ mod tests {
     #[test]
     fn scores_prefix_word_substring_letters() {
         let p = score("vis", "Visual Studio Code").unwrap();
+        let init = score("vsc", "Visual Studio Code").unwrap();
         let w = score("stu", "Visual Studio Code").unwrap();
         let c = score("dio", "Visual Studio Code").unwrap();
-        let l = score("vsc", "Visual Studio Code").unwrap();
-        assert!(p > w && w > c && c > l);
+        assert!(p > init && init > w && w > c);
         assert_eq!(score("xyz", "Visual Studio Code"), None);
         assert!(score("", "anything").is_some());
     }

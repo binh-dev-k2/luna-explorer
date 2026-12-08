@@ -205,14 +205,13 @@ impl App {
         let Some(parent) = path::parent(&full) else {
             return;
         };
-        let name = full.rsplit('\\').next().unwrap_or("").to_owned();
-        self.navigate(parent, true);
-        self.restore = Some(Restore {
-            offset: 0.0,
-            names: vec![name.clone()],
-            focus: Some(name),
-            reveal: true,
-        });
+        let name = full
+            .trim_end_matches('\\')
+            .rsplit('\\')
+            .next()
+            .unwrap_or("")
+            .to_owned();
+        self.open_and_reveal(parent, name, false, true);
     }
 
     pub(super) fn hide_selected_results(&mut self) {

@@ -109,6 +109,7 @@ impl App {
                         focus: Some(name),
                         reveal: true,
                     });
+                    self.activate_window();
                 }
             }
             StartupAction::Folder(target) => {

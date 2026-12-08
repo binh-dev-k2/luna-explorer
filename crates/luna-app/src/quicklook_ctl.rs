@@ -12,12 +12,12 @@ impl App {
     fn quicklook_target(&self) -> Option<(String, String, String, bool)> {
         if self.is_columns_view() {
             let (e, full) = self.miller_preview_target()?;
-            return Some((full, e.ext(), e.name, e.is_dir));
+            return Some((full, e.ext().to_owned(), e.name, e.is_dir));
         }
         let i = self.sel.single().or(self.sel.focus)?;
         let e = self.model.entries.get(i)?;
         let full = self.entry_full_path(i)?;
-        Some((full, e.ext(), e.name.clone(), e.is_dir))
+        Some((full, e.ext().to_owned(), e.name.clone(), e.is_dir))
     }
 
     /// Space.

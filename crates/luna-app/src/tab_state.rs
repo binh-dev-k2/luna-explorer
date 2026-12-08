@@ -97,6 +97,12 @@ impl TabState {
         (self.view, self.offset, &self.columns)
     }
 
+    pub(in super::super) fn mark_stale(&mut self) {
+        if !self.needs_open {
+            self.needs_open = true;
+        }
+    }
+
     pub(in super::super) fn is_lazy(&self) -> bool {
         self.needs_open
     }

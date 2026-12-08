@@ -16,7 +16,7 @@ pub struct LaunchArgs {
 impl App {
     pub fn new(hwnd: HWND, dpi: u32, launch: LaunchArgs) -> Result<Self> {
         let _span = crate::bench_span("app_new");
-        let prefs = {
+        let mut prefs = {
             let _s = crate::bench_span("prefs_load");
             prefs_ctl::Prefs::load()
         };
@@ -75,6 +75,10 @@ impl App {
         };
         let places = places::known_folders();
         let drives = places::drives();
+        let view2 = view2::View2State::new(&prefs.pins);
+        if !view2.pages.pages.is_empty() {
+            prefs.pins = view2.pages.active_pins().to_vec();
+        }
         let mut app = Self {
             hwnd,
             gpu,
@@ -138,6 +142,7 @@ impl App {
             active_tab: 0,
             closed: Vec::new(),
             tab_hot: None,
+            tab_scroll_x: 0.0,
             titlebar: titlebar::TitlebarState::default(),
             preview_open: false,
             preview_hot: false,
@@ -170,7 +175,7 @@ impl App {
             home_hover: None,
             recycle: recycle_ctl::RecycleState::new(),
             mtp: mtp_ctl::MtpState::new(),
-            view2: view2::View2State::new(),
+            view2,
             motion: motion_ctl::MotionState::default(),
             uia: uia::UiaTracker::default(),
             ops_tx,
@@ -267,10 +272,6 @@ impl App {
     /// Applies shell icon bitmaps decoded by the background worker in small slices so each
     /// message turn stays responsive for user input.
     pub(super) fn on_icons_ready(&mut self, _cont: bool) -> Result<()> {
-        if self.nav_hold.is_some() {
-            self.icons.drain_ready();
-            return self.request_frame_ok();
-        }
         let got_new = self.icons.drain_ready();
         if !got_new {
             return Ok(());
@@ -286,26 +287,36 @@ impl App {
             self.dirty_preview = true;
         }
         self.request_frame();
-        crate::bench_mark("icons_ready");
+        if self.nav_hold.is_none() {
+            crate::bench_mark("icons_ready");
+        }
         Ok(())
     }
 
     pub(super) fn navigate(&mut self, target: String, record: bool) {
+        if target.eq_ignore_ascii_case("::extensions") {
+            let _ = self.open_ext_tool("hub", &[]);
+            return;
+        }
         if record && !self.model.path.is_empty() && self.model.path != target {
             self.history.visit(self.model.path.clone());
         }
         self.view2.dirsize.cancel_all();
         self.view2.groups = None;
         self.view2.tags.entry_tags.clear();
+        self.view2.folder_reason = None;
+        self.view2.folder_err_hits.clear();
+        self.view2.drive.info = None;
+        self.view2.drive_hits.clear();
         let d = crate::display::opts();
         let special_target = target == HOME
             || target == crate::recycle::RECYCLE_BIN
             || target.starts_with(luna_core::tags::TAG_PREFIX)
             || luna_core::shell_ns::is_shell_ns(&target);
-        if !special_target {
+        let saved_filter = if !special_target {
             let pref = self.folder_prefs.get(&target);
             if d.per_folder_sort {
-                if let Some((sort, desc)) = pref.and_then(|p| p.sort) {
+                if let Some((sort, desc)) = pref.as_ref().and_then(|p| p.sort) {
                     self.model.sort = sort;
                     self.model.descending = desc;
                 } else {
@@ -313,18 +324,23 @@ impl App {
                     self.model.descending = false;
                 }
                 self.view2.group_by = pref
+                    .as_ref()
                     .and_then(|p| p.group_by)
                     .unwrap_or(luna_core::group::GroupBy::None);
             }
             if d.per_folder_view {
-                if let Some(v) = pref.and_then(|p| p.view) {
+                if let Some(v) = pref.as_ref().and_then(|p| p.view) {
                     self.view = v;
                 } else if self.first_frame_done {
                     self.view = d.view;
                 }
             }
-        }
+            pref.and_then(|p| p.filter)
+        } else {
+            None
+        };
         let _ = self.dismiss_tag_popup();
+        let _ = self.dismiss_filter_popup();
         let hwnd = self.hwnd.0 as usize;
         if target == HOME {
             self.view2.miller.clear();
@@ -353,6 +369,9 @@ impl App {
                     )
                 };
             });
+            if let Some(f) = saved_filter {
+                self.model.set_facet_filter(f);
+            }
             self.sync_miller_to_current();
         }
         self.sel.reset(0);
@@ -373,6 +392,7 @@ impl App {
         self.dirty_chrome = true;
         // Errors here only affect layout; the next resize retries.
         let _ = self.apply_preview_layout();
+        self.sync_git_for_current_dir(false);
         self.save_session();
     }
 }

@@ -205,6 +205,8 @@ impl App {
                     .record_with_stamps("new folder", changes, stamps);
                 self.edit.rename_when_listed = Some(name.clone());
                 self.reload(Some(name));
+                let cur_dir = self.model.path.clone();
+                self.refresh_non_notifying_dirs(std::slice::from_ref(&cur_dir));
             }
             Err(e) => {
                 self.flash = Some(e.to_string());
@@ -226,6 +228,8 @@ impl App {
                     .record_with_stamps("new file", changes, stamps);
                 self.edit.rename_when_listed = Some(name.clone());
                 self.reload(Some(name));
+                let cur_dir = self.model.path.clone();
+                self.refresh_non_notifying_dirs(std::slice::from_ref(&cur_dir));
             }
             Err(e) => {
                 self.flash = Some(e.to_string());

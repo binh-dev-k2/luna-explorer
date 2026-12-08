@@ -30,30 +30,9 @@ fn parses_plain_wildcard_and_regex_safely() {
 fn groups_name_matches_before_other_matches() {
     let q = SearchQuery::parse("bill").unwrap();
     let entries = vec![
-        FileEntry {
-            name: "old_bill.pdf".into(),
-            size: 10,
-            modified: 0,
-            created: 0,
-            attrs: 0,
-            is_dir: false,
-        },
-        FileEntry {
-            name: r"docs\billing_2025.xlsx".into(),
-            size: 20,
-            modified: 0,
-            created: 0,
-            attrs: 0,
-            is_dir: false,
-        },
-        FileEntry {
-            name: "bill.txt".into(),
-            size: 5,
-            modified: 0,
-            created: 0,
-            attrs: 0,
-            is_dir: false,
-        },
+        FileEntry::new("old_bill.pdf".into(), false, 10, 0, 0, 0),
+        FileEntry::new(r"docs\billing_2025.xlsx".into(), false, 20, 0, 0, 0),
+        FileEntry::new("bill.txt".into(), false, 5, 0, 0, 0),
     ];
     let secs = partition_search_groups(&entries, &q);
     assert_eq!(secs.len(), 2);
@@ -147,4 +126,16 @@ fn index_search_filters_by_real_windows_hidden_and_system_attributes() {
     let mut hidden_on = Vec::new();
     search_index_entries(&idx, &q, true, 100, &cancel, |b, _| hidden_on.extend(b));
     assert_eq!(hidden_on.len(), 3);
+}
+
+#[test]
+fn matches_vietnamese_nfc_and_nfd_without_accents() {
+    let q1 = SearchQuery::parse("bao cao").unwrap();
+    assert!(q1.matches_name("Báo cáo quý 4.xlsx"));
+    assert!(q1.matches_name("Ba\u{0301}o ca\u{0301}o NFD.docx"));
+    assert!(q1.is_name_match("Báo cáo.txt"));
+
+    let q2 = SearchQuery::parse("*duong*").unwrap();
+    assert!(q2.matches_name("Đường dẫn.txt"));
+    assert!(q2.matches_name("Du\u{031B}o\u{031B}\u{0300}ng di.md"));
 }

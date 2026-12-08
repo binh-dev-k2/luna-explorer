@@ -97,19 +97,16 @@ mod tests {
     fn sizes_and_types() {
         assert_eq!(bytes(0), "0 B");
         assert_eq!(bytes(1536), "1.5 KB");
-        let f = FileEntry {
-            name: "a.Png".into(),
-            is_dir: false,
-            size: 2048,
-            modified: 0,
-            created: 0,
-            attrs: 0,
-        };
+        let f = FileEntry::new("a.Png".into(), false, 2048, 0, 0, 0);
         assert_eq!(
             (size(&f).as_str(), type_label(&f).as_str()),
             ("2.0 KB", "PNG File")
         );
-        let d = FileEntry { is_dir: true, ..f };
+        let d = FileEntry {
+            is_dir: true,
+            ext: std::sync::Arc::from(""),
+            ..f
+        };
         assert_eq!(
             (size(&d).as_str(), type_label(&d).as_str()),
             ("", "File folder")

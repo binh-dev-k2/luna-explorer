@@ -5,14 +5,7 @@ use super::*;
 fn draw_icon(p: &mut Painter, icons: &IconCache, c: &Card, x: f32, y: f32, size: f32) {
     let bmp = match &c.kind {
         CardKind::Recent { is_dir } | CardKind::Favorite { is_dir } => {
-            let e = FileEntry {
-                name: c.label.clone(),
-                is_dir: *is_dir,
-                size: 0,
-                modified: 0,
-                created: 0,
-                attrs: 0,
-            };
+            let e = FileEntry::new(c.label.clone(), *is_dir, 0, 0, 0, 0);
             icons.get(p.dc, &e)
         }
         _ => icons.get_for_path(p.dc, &c.path),
@@ -37,14 +30,7 @@ fn draw_icon(p: &mut Painter, icons: &IconCache, c: &Card, x: f32, y: f32, size:
             CardKind::Drive(k) => (crate::paint::drive_glyph(*k), pal.accent),
             CardKind::Mtp(k) => (crate::paint::mtp_glyph(*k), pal.accent),
             CardKind::Recent { is_dir } | CardKind::Favorite { is_dir } => {
-                let e = FileEntry {
-                    name: c.label.clone(),
-                    is_dir: *is_dir,
-                    size: 0,
-                    modified: 0,
-                    created: 0,
-                    attrs: 0,
-                };
+                let e = FileEntry::new(c.label.clone(), *is_dir, 0, 0, 0, 0);
                 (crate::paint::entry_glyph(&e), crate::paint::icon_color(&e))
             }
         };

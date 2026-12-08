@@ -11,11 +11,12 @@ pub(super) const PIN_CMD: u32 = 1;
 const TERMINAL_CMD: u32 = 2;
 pub(super) const COPY_NAME_CMD: u32 = 3;
 
-/// `CREATE_NEW_CONSOLE`: a shell started from a GUI app gets its own window.
-const CREATE_NEW_CONSOLE: u32 = 0x10;
-
 impl App {
     /// Folder a terminal opens in for a menu on `names`: one selected folder, or the open folder.
+    pub(super) fn terminal_target_for(&self, names: &[String]) -> Option<String> {
+        self.terminal_target(names)
+    }
+
     fn terminal_target(&self, names: &[String]) -> Option<String> {
         if self.is_recycle() {
             return None;
@@ -79,23 +80,123 @@ impl App {
 
     /// Windows Terminal when installed, otherwise PowerShell, started in `dir`.
     fn open_terminal(&mut self, dir: &str) {
-        use std::os::windows::process::CommandExt;
-        let wt = std::process::Command::new("wt.exe")
-            .arg("-d")
-            .arg(dir)
-            .spawn();
-        if wt.is_ok() {
-            return;
-        }
-        let ps = std::process::Command::new("powershell.exe")
-            .arg("-NoExit")
-            .current_dir(dir)
-            .creation_flags(CREATE_NEW_CONSOLE)
-            .spawn();
-        if let Err(e) = ps {
+        if let Err(e) = luna_core::terminal::launch_profile(self.hwnd, None, dir, false) {
             self.flash = Some(format!("Couldn't open a terminal: {e}"));
             self.dirty_status = true;
         }
+    }
+
+    pub(super) fn open_terminal_menu(&mut self, names: &[String], at: POINT) -> Result<()> {
+        let Some(dir) = self
+            .terminal_target(names)
+            .or_else(|| self.terminal_target(&[]))
+        else {
+            return Ok(());
+        };
+        let profiles = luna_core::terminal::discover_profiles();
+        let mut items: Vec<crate::popup_menu::CustomEntry> = profiles
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                Some(crate::popup_menu::CustomItem::action(
+                    i as u32 + 1,
+                    p.name.clone(),
+                    "\u{E756}",
+                ))
+            })
+            .collect();
+        items.push(None);
+        items.push(Some(crate::popup_menu::CustomItem::action(
+            999,
+            "Open Terminal here as administrator",
+            "\u{E7EF}",
+        )));
+        self.open_custom_menu(
+            at,
+            items,
+            crate::app::ctxmenu_ctl::CustomAction::TerminalMenu { dir },
+        )
+    }
+
+    pub(super) fn run_extra_file_act(
+        &mut self,
+        act: crate::ctxmenu::Act,
+        names: &[String],
+        at: POINT,
+    ) -> Result<()> {
+        use crate::app::ctxmenu_ctl::CustomAction;
+        use crate::ctxmenu::Act;
+        let folder = names.len() == 1
+            && self
+                .model
+                .entries
+                .iter()
+                .any(|e| e.name == names[0] && e.is_dir);
+        let target = match names {
+            [one] if folder => path::join(&self.model.path, one),
+            _ => self.model.path.clone(),
+        };
+        match act {
+            Act::OpenInOtherPane => {
+                if let Some(full) = names.first().map(|n| path::join(&self.model.path, n)) {
+                    let t = if folder {
+                        full
+                    } else {
+                        path::parent(&full).unwrap_or(full)
+                    };
+                    self.open_in_other_pane(t)?;
+                }
+            }
+            Act::PinToStart => {
+                let res = luna_core::shellx::pin_to_start(self.hwnd, &self.model.path, names);
+                if let Err(e) = res {
+                    self.flash = Some(e.to_string());
+                    self.dirty_status = true;
+                }
+            }
+            Act::PinToPage => {
+                let items: Vec<crate::popup_menu::CustomEntry> = self
+                    .view2
+                    .pages
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .map(|(i, pg)| {
+                        Some(crate::popup_menu::CustomItem::action(
+                            i as u32 + 1,
+                            pg.name.clone(),
+                            "\u{E718}",
+                        ))
+                    })
+                    .collect();
+                return self.open_custom_menu(at, items, CustomAction::PinToPage { path: target });
+            }
+            Act::TortoiseGit => {
+                let ttarget = match names {
+                    [one] => path::join(&self.model.path, one),
+                    _ => self.model.path.clone(),
+                };
+                let items: Vec<crate::popup_menu::CustomEntry> =
+                    luna_core::tortoise_git::ALL_TORTOISE_CMDS
+                        .iter()
+                        .enumerate()
+                        .map(|(i, cmd)| {
+                            Some(crate::popup_menu::CustomItem::action(
+                                i as u32 + 1,
+                                cmd.label(),
+                                "\u{E943}",
+                            ))
+                        })
+                        .collect();
+                return self.open_custom_menu(
+                    at,
+                    items,
+                    CustomAction::TortoiseGit { target: ttarget },
+                );
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// Open with, ZIP, Share and wallpaper from Luna's context menu.
@@ -131,24 +232,11 @@ impl App {
                 self.flash = Some(ts("Desktop background changed").to_owned());
             }),
             (Act::Compress, Some(_)) => {
-                self.flash = Some(ts("Compressing\u{2026}").to_owned());
-                let dir = dir.clone();
-                let names = names.to_vec();
-                self.run_archive("compress", move || {
-                    let stem = luna_core::archive::archive_stem(&dir, &names);
-                    let zip = luna_core::archive::free_name(&dir, &stem, "zip");
-                    let path = luna_core::archive::compress(&dir, &names, &zip)?;
-                    Ok((path, zip))
-                });
+                self.compress_with_format(luna_core::archive::ArchiveFormat::Zip, names);
                 Ok(())
             }
             (Act::Extract, Some(p)) => {
-                self.flash = Some(ts("Extracting\u{2026}").to_owned());
-                self.run_archive("extract", move || {
-                    let folder = luna_core::archive::extract(&p)?;
-                    let name = folder.rsplit('\\').next().unwrap_or("").to_owned();
-                    Ok((folder, name))
-                });
+                self.launch_extract_archive(p, dir, None);
                 Ok(())
             }
             _ => Ok(()),
@@ -157,47 +245,6 @@ impl App {
             self.flash = Some(e.to_string());
         }
         self.dirty_status = true;
-    }
-
-    fn run_archive<F>(&self, label: &'static str, work: F)
-    where
-        F: FnOnce() -> std::result::Result<(String, String), luna_core::CoreError> + Send + 'static,
-    {
-        let tx = self.ops_tx.clone();
-        let hwnd = self.hwnd.0 as usize;
-        std::thread::spawn(move || {
-            let msg = match work() {
-                Ok((path, select)) => {
-                    let changes = vec![luna_core::ops_track::Change::Created { path }];
-                    let stamps = luna_core::ops::capture_stamps(&changes);
-                    OpResult::Normal {
-                        label: Some(label),
-                        result: Ok((luna_core::ops::OpOutcome::Done, changes)),
-                        stamps,
-                        select: Some(select),
-                        start_rename: None,
-                    }
-                }
-                Err(e) => OpResult::Normal {
-                    label: None,
-                    result: Err(e),
-                    stamps: Vec::new(),
-                    select: None,
-                    start_rename: None,
-                },
-            };
-            // A closed receiver only means the window is gone.
-            let _ = tx.send(msg);
-            // SAFETY: Posting to our own window from the archive worker.
-            let _ = unsafe {
-                PostMessageW(
-                    Some(HWND(hwnd as *mut c_void)),
-                    WM_OPDONE,
-                    WPARAM(0),
-                    LPARAM(0),
-                )
-            };
-        });
     }
 
     /// Alt+Enter: the shell's Properties for the selection, or for the open folder.
@@ -269,5 +316,28 @@ impl App {
                 self.dirty_chrome = true;
             }
         }
+    }
+
+    pub(super) fn open_selected_in_new_tab(&mut self, names: &[String]) -> Result<()> {
+        if let Some(full) =
+            self.entry_full_path(self.sel.single().or(self.sel.focus).unwrap_or(usize::MAX))
+        {
+            let is_dir = self
+                .sel
+                .single()
+                .or(self.sel.focus)
+                .and_then(|i| self.model.entries.get(i))
+                .is_some_and(|e| e.is_dir);
+            let target = if is_dir {
+                full
+            } else {
+                path::parent(&full).unwrap_or(full)
+            };
+            self.new_tab(target, false)?;
+        } else if let Some(n) = names.first() {
+            let target = path::join(&self.model.path, n);
+            self.new_tab(target, false)?;
+        }
+        Ok(())
     }
 }

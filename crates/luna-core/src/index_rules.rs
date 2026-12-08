@@ -2,7 +2,8 @@
 
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
-use crate::ntfs_store::{is_system_metafile, SearchIndex};
+use crate::ntfs_soa::ROOT_PARENT;
+use crate::ntfs_store::SearchIndex;
 
 const ROOT_SYSTEM_DIRS: [&str; 4] = [
     "windows",
@@ -12,13 +13,13 @@ const ROOT_SYSTEM_DIRS: [&str; 4] = [
 ];
 
 #[derive(Default)]
-struct SystemRules {
+pub(crate) struct SystemRules {
     temps: Vec<String>,
     current_profile: Option<String>,
 }
 
 impl SystemRules {
-    fn from_env() -> Self {
+    pub(crate) fn from_env() -> Self {
         let mut temps = Vec::new();
         for var in ["TEMP", "TMP"] {
             if let Some(val) = std::env::var_os(var) {
@@ -116,6 +117,24 @@ pub fn should_exclude_path(
         .any(|ex| !ex.is_empty() && dir_prefix(&lower, ex))
 }
 
+pub(crate) fn is_dir_excluded_fast(
+    dir: &std::path::Path,
+    skip_sys: bool,
+    custom_excludes_lower: &[String],
+    rules: &SystemRules,
+) -> bool {
+    let lower = normalize_exclude(&dir.to_string_lossy());
+    if lower.is_empty() {
+        return false;
+    }
+    if skip_sys && rules.matches(&lower) {
+        return true;
+    }
+    custom_excludes_lower
+        .iter()
+        .any(|ex| !ex.is_empty() && dir_prefix(&lower, ex))
+}
+
 /// Removes excluded and system-cache entries from `index` cleanly while preserving valid parent trees.
 pub fn prune_index(index: &mut SearchIndex, skip_system_cache: bool, excludes: &[String]) {
     let norm_excludes: Vec<String> = excludes
@@ -128,24 +147,34 @@ pub fn prune_index(index: &mut SearchIndex, skip_system_cache: bool, excludes: &
     }
     let rules = SystemRules::from_env();
     for vol in &mut index.volumes {
-        let mut keep = Vec::with_capacity(vol.entries.len());
-        for (i, e) in vol.entries.iter().enumerate() {
-            if e.name.is_empty() || is_system_metafile(&e.name, e.parent_ref) {
+        let len = vol.attrs.len();
+        for i in 0..len {
+            if !vol.is_alive(i) {
                 continue;
             }
-            if let Some(full) = vol.resolve_path(i) {
-                let lower = normalize_exclude(&full);
-                let hit_sys = skip_system_cache && rules.matches(&lower);
-                let hit_custom = norm_excludes
-                    .iter()
-                    .any(|ex| !ex.is_empty() && dir_prefix(&lower, ex));
-                if !hit_sys && !hit_custom {
-                    keep.push(e.clone());
-                }
+            let name = vol.name_of(i);
+            if name.is_empty()
+                || name == "."
+                || name == ".."
+                || (name.starts_with('$') && vol.parent_id[i] == ROOT_PARENT)
+            {
+                vol.mark_tombstone(i);
+                continue;
+            }
+            let Some(full) = vol.resolve_path(i) else {
+                vol.mark_tombstone(i);
+                continue;
+            };
+            let lower = normalize_exclude(&full);
+            let hit_sys = skip_system_cache && rules.matches(&lower);
+            let hit_custom = norm_excludes
+                .iter()
+                .any(|ex| !ex.is_empty() && dir_prefix(&lower, ex));
+            if hit_sys || hit_custom {
+                vol.mark_tombstone(i);
             }
         }
-        vol.entries = keep;
-        vol.rebuild_map();
+        vol.compact_tombstones();
     }
 }
 
@@ -156,8 +185,9 @@ pub fn build_or_update_with_rules(
     excludes: &[String],
     cancel: &std::sync::atomic::AtomicBool,
 ) -> crate::ntfs_index::BuildReport {
-    let mut report = crate::ntfs_index::build_or_update(existing, cancel);
-    if !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+    let mut report =
+        crate::ntfs_index::build_or_update_filtered(existing, skip_system_cache, excludes, cancel);
+    if !cancel.load(std::sync::atomic::Ordering::Relaxed) && !report.used_fallback {
         prune_index(&mut report.index, skip_system_cache, excludes);
     }
     report

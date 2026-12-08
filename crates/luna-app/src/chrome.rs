@@ -1,11 +1,13 @@
 //! Toolbar and content header painting.
-
 #[path = "chrome_status.rs"]
 mod status;
-
 use super::view::local_hour;
 use super::*;
 use status::up_target;
+
+pub(super) fn up_target_of(cur: &str) -> Option<String> {
+    up_target(cur)
+}
 
 impl App {
     pub(super) fn render(&mut self) -> Result<()> {
@@ -18,7 +20,7 @@ impl App {
             self.wait_initial_icons();
         }
         crate::perf::record_render();
-        let _rspan = crate::bench_span("render_total");
+        let (_fspan, _rspan) = (crate::perf::frame_span(), crate::bench_span("render_total"));
         let sync_watch = self.dirty_list || self.dirty_chrome;
         let sync_uia_now = sync_watch || !self.vp.is_animating();
         if self.is_columns_view()
@@ -57,6 +59,9 @@ impl App {
             unsafe { self.gpu.dcomp.Commit() }
         };
         crate::perf::flush_if_due(false);
+        if res.is_err() || crate::perf::sustained_gpu_overload() {
+            let _ = self.check_gpu_health();
+        }
         if notify_uia {
             self.after_dcomp_commit(sync_uia_now);
         }
@@ -81,12 +86,12 @@ impl App {
             self.paint_toolbar()?;
             self.paint_content_header()?;
             self.scene.set_home_mode(self.is_home())?;
-            self.scene
-                .set_notice(&self.gpu, &self.fonts, self.notice().as_deref())?;
+            self.paint_active_notice()?;
             self.paint_sidebar()?;
             self.paint_status()?;
             self.paint_preview()?;
             self.paint_tabs()?;
+            self.paint_tasks_panel()?;
             self.paint_overlay()?;
         } else {
             if self.dirty_toolbar {
@@ -111,6 +116,7 @@ impl App {
         self.dirty_status = false;
         self.dirty_preview = false;
         self.dirty_tabs = false;
+        self.icons.drain_ready();
         if self.is_columns_view() {
             self.view2.miller.scroll_dirty = false;
             self.view2.miller.dirty_col = None;
@@ -147,6 +153,8 @@ impl App {
                     .active_groups(self.view, special, self.model.searching.is_some()),
                 (!self.is_recycle()).then_some(&self.view2.dirsize.current),
                 (!self.is_recycle()).then_some(&self.view2.tags.entry_tags),
+                (!self.is_recycle() && !self.view2.git.dir_badges.is_empty())
+                    .then_some(&self.view2.git.dir_badges),
             );
             let _s = crate::bench_span("sync_list");
             let painted = self.scene.sync_list(
@@ -233,10 +241,11 @@ impl App {
         let tag_label = cur
             .strip_prefix(luna_core::tags::TAG_PREFIX)
             .and_then(|id| self.view2.tags.tag_display_name(id));
+        let root_glyph = super_menu::root_glyph(&cur, &self.drives);
         self.scene.paint_toolbar(
             &self.gpu,
             &self.fonts,
-            &cur,
+            (cur.as_str(), root_glyph),
             enabled,
             (
                 query,
@@ -289,18 +298,21 @@ impl App {
         } else {
             Hit::Nothing
         };
-        let (button, crumb) = match hit {
-            Hit::Button(b) => (Some(b), None),
-            Hit::Crumb(i) => (None, Some(i)),
-            _ => (None, None),
+        let (button, crumb, super_menu) = match hit {
+            Hit::Button(b) => (Some(b), None, false),
+            Hit::Crumb(i) => (None, Some(i), false),
+            Hit::SuperMenu => (None, None, true),
+            _ => (None, None, false),
         };
         let header = match hit {
             Hit::Header(k) if !self.is_home() => Some(k),
             _ => None,
         };
-        if button != self.hot.button || crumb != self.hot.crumb {
+        if button != self.hot.button || crumb != self.hot.crumb || super_menu != self.hot.super_menu
+        {
             self.hot = paint::Hot {
                 button,
+                super_menu,
                 crumb,
                 pressed: false,
             };
@@ -337,13 +349,17 @@ impl App {
             Hit::ActionBar(a) if !self.is_home() => Some(a),
             _ => None,
         };
-        if action_hot != self.view2.action_hot {
+        let filter_hot = hit == Hit::FilterToggle && !self.is_home();
+        if action_hot != self.view2.action_hot || filter_hot != self.view2.filter_hot {
             self.view2.action_hot = action_hot;
+            self.view2.filter_hot = filter_hot;
             self.dirty_header = true;
         }
         let group_hot = hit == Hit::GroupToggle;
-        if group_hot != self.view2.group_hot {
+        let tasks_hot = hit == Hit::TasksToggle;
+        if group_hot != self.view2.group_hot || tasks_hot != self.view2.tasks_hot {
             self.view2.group_hot = group_hot;
+            self.view2.tasks_hot = tasks_hot;
             self.dirty_status = true;
         }
         let slider_hot = hit == Hit::ThumbSlider;
@@ -359,29 +375,14 @@ impl App {
             self.header_hot = header;
             self.dirty_header = true;
         }
-        if self.dirty_toolbar
+        let dirty = self.dirty_toolbar
             || self.dirty_header
             || self.dirty_status
             || self.dirty_tabs
-            || self.dirty_preview
-        {
+            || self.dirty_preview;
+        if dirty {
             self.request_frame();
         }
         Ok(())
-    }
-
-    /// Home card under a window point (only while Home is shown).
-    pub(super) fn home_hit(&self, x: f32, y: f32) -> Option<usize> {
-        if !self.is_home() {
-            return None;
-        }
-        let (lx, ly) = (
-            x - self.scene.list_x() as f32,
-            y - self.scene.content_top() as f32,
-        );
-        if lx < 0.0 || ly < 0.0 {
-            return None;
-        }
-        home::hit(&self.home_cards, lx, ly)
     }
 }

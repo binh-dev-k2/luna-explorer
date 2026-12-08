@@ -128,6 +128,18 @@ impl GpuDevice {
         Self::from_d3d(d3d, is_software, adapter_name, adapter_luid)
     }
 
+    /// Creates a CPU WARP software device (used for fallback under device-lost storms or GPU overload).
+    pub fn new_warp() -> Result<Self> {
+        let d3d = create_d3d(None, D3D_DRIVER_TYPE_WARP)?;
+        let luid = device_adapter_info(&d3d).map_or((0, 0), |(_, l)| l);
+        Self::from_d3d(
+            d3d,
+            true,
+            "Microsoft Basic Render Driver (WARP)".to_owned(),
+            luid,
+        )
+    }
+
     /// Finishes UI-thread D2D/DComp/DirectWrite setup from a worker-created [`PendingD3d`].
     pub fn from_pending(pending: PendingD3d) -> Result<Self> {
         Self::from_d3d(

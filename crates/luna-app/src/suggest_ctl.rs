@@ -150,7 +150,7 @@ impl App {
                     p.fill_round(r, 5.0 * s, pal.selected);
                 }
                 p.text(
-                    "\u{E8B7}",
+                    "\u{F12B}",
                     &fonts.icons,
                     px_rect(8.0 * s, top, 32.0 * s, top + ROW_DIP * s),
                     pal.accent,

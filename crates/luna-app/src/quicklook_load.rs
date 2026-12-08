@@ -96,22 +96,15 @@ fn should_try_com(p: &PendingOpen, opts: &crate::display::Display) -> bool {
 
 fn build_entry(path: &str, title: &str, is_dir: bool) -> FileEntry {
     match std::fs::metadata(path) {
-        Ok(m) => FileEntry {
-            name: title.to_owned(),
-            is_dir: m.is_dir(),
-            size: m.len(),
-            modified: m.last_write_time(),
-            created: m.creation_time(),
-            attrs: m.file_attributes(),
-        },
-        Err(_) => FileEntry {
-            name: title.to_owned(),
-            is_dir,
-            size: 0,
-            modified: 0,
-            created: 0,
-            attrs: 0,
-        },
+        Ok(m) => FileEntry::new(
+            title.to_owned(),
+            m.is_dir(),
+            m.len(),
+            m.last_write_time(),
+            m.creation_time(),
+            m.file_attributes(),
+        ),
+        Err(_) => FileEntry::new(title.to_owned(), is_dir, 0, 0, 0, 0),
     }
 }
 

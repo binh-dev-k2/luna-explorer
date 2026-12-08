@@ -7,8 +7,10 @@ use std::time::UNIX_EPOCH;
 
 use regex::{Regex, RegexBuilder};
 
+use crate::fuzzy::fold_vi_ascii;
 use crate::group::GroupSection;
 use crate::list::{CancelToken, FileEntry};
+use crate::ntfs_soa::ROOT_PARENT;
 use crate::ntfs_store::SearchIndex;
 
 const REGEX_SIZE_LIMIT: usize = 256 * 1024;
@@ -48,8 +50,27 @@ impl SearchScope {
 #[derive(Clone, Debug)]
 enum QueryKind {
     Plain(String),
-    Wildcard(Regex),
+    Wildcard { raw: Regex, folded: Regex },
     Regex(Regex),
+}
+
+fn build_wildcard_regex(src: &str) -> Result<Regex, String> {
+    let mut pat = String::with_capacity(src.len() * 2 + 2);
+    pat.push('^');
+    for ch in src.chars() {
+        match ch {
+            '*' => pat.push_str(".*"),
+            '?' => pat.push('.'),
+            _ => pat.push_str(&regex::escape(&ch.to_string())),
+        }
+    }
+    pat.push('$');
+    RegexBuilder::new(&pat)
+        .case_insensitive(true)
+        .size_limit(REGEX_SIZE_LIMIT)
+        .dfa_size_limit(REGEX_SIZE_LIMIT)
+        .build()
+        .map_err(|e| format!("Invalid wildcard: {e}"))
 }
 
 #[derive(Clone, Debug)]
@@ -88,30 +109,19 @@ impl SearchQuery {
             });
         }
         if trimmed.contains('*') || trimmed.contains('?') {
-            let mut pat = String::with_capacity(trimmed.len() * 2 + 2);
-            pat.push('^');
-            for ch in trimmed.chars() {
-                match ch {
-                    '*' => pat.push_str(".*"),
-                    '?' => pat.push('.'),
-                    _ => pat.push_str(&regex::escape(&ch.to_string())),
-                }
-            }
-            pat.push('$');
-            let re = RegexBuilder::new(&pat)
-                .case_insensitive(true)
-                .size_limit(REGEX_SIZE_LIMIT)
-                .dfa_size_limit(REGEX_SIZE_LIMIT)
-                .build()
-                .map_err(|e| format!("Invalid wildcard: {e}"))?;
+            let raw_re = build_wildcard_regex(trimmed)?;
+            let folded_re = build_wildcard_regex(&fold_vi_ascii(trimmed))?;
             return Ok(Self {
                 raw: trimmed.to_owned(),
-                kind: QueryKind::Wildcard(re),
+                kind: QueryKind::Wildcard {
+                    raw: raw_re,
+                    folded: folded_re,
+                },
             });
         }
         Ok(Self {
             raw: trimmed.to_owned(),
-            kind: QueryKind::Plain(trimmed.to_lowercase()),
+            kind: QueryKind::Plain(fold_vi_ascii(trimmed)),
         })
     }
 
@@ -122,21 +132,30 @@ impl SearchQuery {
     pub fn matches_name(&self, name: &str) -> bool {
         let base = name.rsplit('\\').next().unwrap_or(name);
         match &self.kind {
-            QueryKind::Plain(needle) => needle.is_empty() || base.to_lowercase().contains(needle),
-            QueryKind::Wildcard(re) | QueryKind::Regex(re) => re.is_match(base),
+            QueryKind::Plain(needle) => needle.is_empty() || fold_vi_ascii(base).contains(needle),
+            QueryKind::Wildcard { raw, folded } => {
+                raw.is_match(base) || folded.is_match(&fold_vi_ascii(base))
+            }
+            QueryKind::Regex(re) => re.is_match(base) || re.is_match(&fold_vi_ascii(base)),
         }
     }
 
     /// True when the base filename itself begins with or matches the query directly ("Name matches").
     pub fn is_name_match(&self, name: &str) -> bool {
         let base = name.rsplit('\\').next().unwrap_or(name);
-        let low = base.to_lowercase();
+        let folded = fold_vi_ascii(base);
         match &self.kind {
             QueryKind::Plain(needle) => {
-                !needle.is_empty() && (low == *needle || low.starts_with(needle.as_str()))
+                !needle.is_empty() && (folded == *needle || folded.starts_with(needle.as_str()))
             }
-            QueryKind::Wildcard(re) | QueryKind::Regex(re) => {
-                re.find(&low).is_some_and(|m| m.start() == 0)
+            QueryKind::Wildcard { raw, folded: fre } => {
+                raw.find(base).is_some_and(|m| m.start() == 0)
+                    || fre.find(&folded).is_some_and(|m| m.start() == 0)
+            }
+            QueryKind::Regex(re) => {
+                re.find(&base.to_lowercase())
+                    .is_some_and(|m| m.start() == 0)
+                    || re.find(&folded).is_some_and(|m| m.start() == 0)
             }
         }
     }
@@ -182,7 +201,7 @@ fn unix_to_filetime(secs: u64) -> u64 {
     }
 }
 
-/// Queries the persistent NTFS [`SearchIndex`] in streaming batches, hydrating size/mtime for hits.
+/// Queries the persistent SoA [`SearchIndex`] using parallel unique-name matching, hydrating size/mtime.
 pub fn search_index_entries<F>(
     index: &SearchIndex,
     query: &SearchQuery,
@@ -196,11 +215,21 @@ pub fn search_index_entries<F>(
     let mut batch = Vec::new();
     let mut total = 0usize;
     for vol in &index.volumes {
-        for (i, e) in vol.entries.iter().enumerate() {
+        let name_hits = vol.names.match_parallel(&|name| {
+            if !name.is_empty() && name != "." && name != ".." && query.matches_name(name) {
+                1
+            } else {
+                0
+            }
+        });
+        for (i, (&nid, _)) in vol.name_id.iter().zip(vol.attrs.iter()).enumerate() {
             if cancel.is_cancelled() {
                 return;
             }
-            if !query.matches_name(&e.name) {
+            if !vol.is_alive(i) || name_hits.get(nid as usize).copied().unwrap_or(0) == 0 {
+                continue;
+            }
+            if vol.parent_id[i] == ROOT_PARENT && vol.names.get(nid).starts_with('$') {
                 continue;
             }
             let Some(full) = vol.resolve_path(i) else {
@@ -225,14 +254,14 @@ pub fn search_index_entries<F>(
             if !include_hidden && (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0 {
                 continue;
             }
-            batch.push(FileEntry {
-                name: full,
+            batch.push(FileEntry::new(
+                full,
+                vol.is_dir(i),
                 size,
                 modified,
-                created: 0,
+                0,
                 attrs,
-                is_dir: e.is_dir,
-            });
+            ));
             total += 1;
             if total >= max {
                 on_batch(std::mem::take(&mut batch), true);

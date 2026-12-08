@@ -65,6 +65,25 @@ pub fn fetch_box(path: &str, max_w: u32, max_h: u32, want: Want) -> Option<Image
                 });
             }
         }
+        if let Some((width, height, pixels)) =
+            crate::embedded_thumb::try_extract_preview(path, &ext, max_w, max_h)
+        {
+            return Some(Image {
+                width,
+                height,
+                pixels,
+            });
+        }
+        if matches!(ext.as_str(), "jpg" | "jpeg" | "jfif") {
+            if let Some((width, height, pixels)) = crate::jpeg_dc::try_decode_dc(path, max_w, max_h)
+            {
+                return Some(Image {
+                    width,
+                    height,
+                    pixels,
+                });
+            }
+        }
         if crate::preview::kind_of(&ext) == crate::preview::Kind::Image {
             if let Some((width, height, pixels)) =
                 crate::preview::load_image_box(path, max_w, max_h)

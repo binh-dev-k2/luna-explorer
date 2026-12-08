@@ -1,37 +1,38 @@
-//! Thumbnails and per-file icons from the shell (`IShellItemImageFactory`), produced on one
-//! background STA thread. The shell's thumbnail cache does the heavy lifting; the newest
-//! requests (what is on screen now) are served first and the queue is bounded.
+//! Multi-threaded thumbnail and icon pipeline (`2..=4` background workers with
+//! `THREAD_MODE_BACKGROUND_BEGIN`), generation-based cancellation on folder switch,
+//! visible-first prioritization, pure-Rust DC/EXIF fast path, and per-worker sandboxed
+//! helper process (`thumb_proc`) for third-party shell thumbnail handlers.
 
 use std::collections::{HashSet, VecDeque};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END,
+};
 
 #[path = "thumb_fetch.rs"]
 mod thumb_fetch;
-#[cfg(test)]
-use thumb_fetch::fix_alpha;
 pub use thumb_fetch::{fetch, fetch_box, pack_box, unpack_box};
 
 /// Requests beyond this many are dropped, oldest first (they scrolled away long ago).
 const MAX_QUEUE: usize = 64;
+const MIN_CACHE_GEN_TIME: Duration = Duration::from_millis(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Want {
-    /// Real content preview (photos, videos, PDFs); fails when the type has none.
     Thumb,
-    /// The file's own icon (`.exe`, `.lnk`, `.ico`…).
     Icon,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
-    /// Caller's cache key, echoed back with the result.
     pub key: String,
     pub path: String,
-    /// Longest side in pixels.
     pub px: u32,
     pub want: Want,
 }
@@ -47,219 +48,342 @@ pub struct Image {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     Ready(Image),
-    /// The shell has no image of that kind for this file.
     Missing,
-    /// Never produced (queue cleared or overflowed); ask again if still needed.
     Dropped,
 }
 
+#[allow(dead_code)]
 enum Cmd {
     Batch(Vec<Request>),
     Retain(HashSet<String>),
     Clear,
 }
 
+struct Queued {
+    gen: u64,
+    req: Request,
+}
+
+struct SharedQueue {
+    items: VecDeque<Queued>,
+    gen: u64,
+    closed: bool,
+}
+
 pub struct ThumbWorker {
-    tx: Option<Sender<Cmd>>,
-    thread: Option<JoinHandle<()>>,
-    pub disk: std::sync::Arc<crate::thumb_cache::ThumbDiskConfig>,
+    shared: Arc<(Mutex<SharedQueue>, Condvar)>,
+    out_tx: Sender<(String, Outcome)>,
+    notify: Arc<dyn Fn() + Send + Sync>,
+    generation: Arc<AtomicU64>,
+    threads: Vec<JoinHandle<()>>,
+    pub disk: Arc<crate::thumb_cache::ThumbDiskConfig>,
+}
+
+struct BgPriorityGuard(bool);
+
+impl BgPriorityGuard {
+    fn enter() -> Self {
+        // SAFETY: Sets calling worker thread into background CPU/IO priority until Drop.
+        let ok =
+            unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) }.is_ok();
+        Self(ok)
+    }
+}
+
+impl Drop for BgPriorityGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: Balances THREAD_MODE_BACKGROUND_BEGIN on the same thread.
+            let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END) };
+        }
+    }
 }
 
 impl ThumbWorker {
-    /// Starts the worker; `notify` runs on it after each result is queued on the receiver.
-    /// With `helper` (the path of `luna.exe`) images are made in a child process, so a
-    /// crashing thumbnail handler never takes the window down; without it, in-process.
     pub fn start(
         helper: Option<std::path::PathBuf>,
-        notify: impl Fn() + Send + 'static,
+        notify: impl Fn() + Send + Sync + 'static,
     ) -> (Self, Receiver<(String, Outcome)>) {
-        Self::start_with_config(helper, std::sync::Arc::default(), notify)
+        Self::start_with_config(helper, Arc::default(), notify)
     }
 
-    /// Starts the worker with shared live-updatable disk-cache configuration.
     pub fn start_with_config(
         helper: Option<std::path::PathBuf>,
-        disk: std::sync::Arc<crate::thumb_cache::ThumbDiskConfig>,
-        notify: impl Fn() + Send + 'static,
+        disk: Arc<crate::thumb_cache::ThumbDiskConfig>,
+        notify: impl Fn() + Send + Sync + 'static,
     ) -> (Self, Receiver<(String, Outcome)>) {
-        let (tx, rx) = channel();
+        let workers = std::thread::available_parallelism()
+            .map_or(2, |n| n.get() / 4)
+            .clamp(2, 4);
+        let shared = Arc::new((
+            Mutex::new(SharedQueue {
+                items: VecDeque::new(),
+                gen: 1,
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
+        let generation = Arc::new(AtomicU64::new(1));
         let (out_tx, out_rx) = channel();
-        let disk_w = disk.clone();
-        let thread = std::thread::spawn(move || {
-            // SAFETY: This thread owns its STA for the shell's image factories.
-            let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-            let mut helper = helper.map(crate::thumb_proc::Helper::new);
-            let cache_dir = crate::thumb_cache::default_dir();
-            let mut get = |r: &Request| {
-                if r.want == Want::Thumb
-                    && crate::motw::is_blocked_internet_pdf(
-                        &r.path,
-                        disk_w
-                            .pdf_internet_thumbs
-                            .load(std::sync::atomic::Ordering::Relaxed),
-                    )
-                {
-                    return None;
+        let notify_arc: Arc<dyn Fn() + Send + Sync> = Arc::new(notify);
+        let cache_dir = crate::thumb_cache::default_dir();
+        let last_notify = Arc::new(Mutex::new(Instant::now()));
+
+        let mut threads = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let q = shared.clone();
+            let gen_ref = generation.clone();
+            let otx = out_tx.clone();
+            let ncb = notify_arc.clone();
+            let dw = disk.clone();
+            let hpath = helper.clone();
+            let cdir = cache_dir.clone();
+            let lnot = last_notify.clone();
+            threads.push(std::thread::spawn(move || {
+                let _bg = BgPriorityGuard::enter();
+                // SAFETY: Each worker owns its STA for COM/WIC/Shell factories.
+                let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+                let mut h_proc = hpath.map(crate::thumb_proc::Helper::new);
+                worker_loop(
+                    &q,
+                    &gen_ref,
+                    &otx,
+                    &*ncb,
+                    &dw,
+                    cdir.as_deref(),
+                    &mut h_proc,
+                    &lnot,
+                );
+                if init.is_ok() {
+                    // SAFETY: Balances CoInitializeEx above.
+                    unsafe { CoUninitialize() };
                 }
-                let use_disk = disk_w.enabled.load(std::sync::atomic::Ordering::Relaxed);
-                let stamp = if use_disk && r.want == Want::Thumb {
-                    crate::thumb_cache::file_stamp(&r.path)
-                } else {
-                    None
-                };
-                if let (true, Some(ref dir), Some((modified, file_size))) =
-                    (use_disk, &cache_dir, stamp)
-                {
-                    let key = crate::thumb_cache::ThumbKey {
-                        path: &r.path,
-                        modified,
-                        file_size,
-                        px: r.px,
-                        want: r.want,
-                    };
-                    if let Some(hit) = crate::thumb_cache::read_cached(dir, key) {
-                        return Some(hit);
-                    }
-                }
-                let img = match helper.as_mut() {
-                    Some(h) => h.fetch(&r.path, r.px, r.want),
-                    None => fetch(&r.path, r.px, r.want),
-                };
-                if let (Some(ref im), true, Some(ref dir), Some((modified, file_size))) =
-                    (&img, use_disk, &cache_dir, stamp)
-                {
-                    let key = crate::thumb_cache::ThumbKey {
-                        path: &r.path,
-                        modified,
-                        file_size,
-                        px: r.px,
-                        want: r.want,
-                    };
-                    crate::thumb_cache::write_cached(dir, key, im, &disk_w);
-                }
-                img
-            };
-            run(&rx, &out_tx, &notify, &mut get);
-            if init.is_ok() {
-                // SAFETY: Balances the successful CoInitializeEx above.
-                unsafe { CoUninitialize() };
-            }
-        });
-        let worker = Self {
-            tx: Some(tx),
-            thread: Some(thread),
-            disk,
-        };
-        (worker, out_rx)
+            }));
+        }
+        (
+            Self {
+                shared,
+                out_tx,
+                notify: notify_arc,
+                generation,
+                threads,
+                disk,
+            },
+            out_rx,
+        )
     }
 
-    /// Queues requests ahead of older ones.
     pub fn request(&self, batch: Vec<Request>) {
-        if let Some(tx) = &self.tx {
-            // A closed channel means the worker is gone; nothing to do.
-            let _ = tx.send(Cmd::Batch(batch));
+        let mut dropped = Vec::new();
+        if let Ok(mut g) = self.shared.0.lock() {
+            let cur_gen = g.gen;
+            for r in batch.into_iter().rev() {
+                g.items.push_front(Queued {
+                    gen: cur_gen,
+                    req: r,
+                });
+            }
+            while g.items.len() > MAX_QUEUE {
+                if let Some(old) = g.items.pop_back() {
+                    dropped.push(old.req);
+                }
+            }
+            self.shared.1.notify_all();
+        }
+        if !dropped.is_empty() {
+            for r in dropped {
+                let _ = self.out_tx.send((r.key, Outcome::Dropped));
+            }
+            (self.notify)();
         }
     }
 
-    /// Drops every queued request (folder changed).
     pub fn clear(&self) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Cmd::Clear);
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut g) = self.shared.0.lock() {
+            g.gen = self.generation.load(Ordering::Acquire);
+            g.items.clear();
+            self.shared.1.notify_all();
         }
     }
 
-    /// Cancels queued `Want::Thumb` requests not in `keep` (e.g. scrolled away).
     pub fn retain_keys(&self, keep: HashSet<String>) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Cmd::Retain(keep));
+        let mut dropped = Vec::new();
+        if let Ok(mut g) = self.shared.0.lock() {
+            let mut i = 0;
+            while i < g.items.len() {
+                if g.items[i].req.want != Want::Thumb || keep.contains(&g.items[i].req.key) {
+                    i += 1;
+                } else if let Some(q) = g.items.remove(i) {
+                    dropped.push(q.req);
+                }
+            }
+        }
+        if !dropped.is_empty() {
+            for r in dropped {
+                let _ = self.out_tx.send((r.key, Outcome::Dropped));
+            }
+            (self.notify)();
         }
     }
 }
 
 impl Drop for ThumbWorker {
     fn drop(&mut self) {
-        // Closing the channel ends the loop after the image in progress.
-        self.tx = None;
-        if let Some(t) = self.thread.take() {
+        if let Ok(mut g) = self.shared.0.lock() {
+            g.closed = true;
+            g.items.clear();
+            self.shared.1.notify_all();
+        }
+        for t in self.threads.drain(..) {
             let _ = t.join();
         }
     }
 }
 
-/// Applies a command to the queue; returns the requests it dropped.
-fn apply(queue: &mut VecDeque<Request>, cmd: Cmd) -> Vec<Request> {
-    match cmd {
-        Cmd::Clear => queue.drain(..).collect(),
-        Cmd::Retain(keep) => {
-            let mut dropped = Vec::new();
-            let mut i = 0;
-            while i < queue.len() {
-                if queue[i].want != Want::Thumb || keep.contains(&queue[i].key) {
-                    i += 1;
-                } else if let Some(r) = queue.remove(i) {
-                    dropped.push(r);
-                }
+#[allow(clippy::too_many_arguments)]
+fn worker_loop(
+    shared: &(Mutex<SharedQueue>, Condvar),
+    gen_atomic: &AtomicU64,
+    out: &Sender<(String, Outcome)>,
+    notify: &(dyn Fn() + Send + Sync),
+    disk: &crate::thumb_cache::ThumbDiskConfig,
+    cache_dir: Option<&std::path::Path>,
+    helper: &mut Option<crate::thumb_proc::Helper>,
+    last_notify: &Mutex<Instant>,
+) {
+    loop {
+        let popped = {
+            let Ok(mut g) = shared.0.lock() else { return };
+            while g.items.is_empty() && !g.closed {
+                g = match shared.1.wait(g) {
+                    Ok(v) => v,
+                    Err(_) => return,
+                };
             }
-            dropped
+            if g.closed {
+                return;
+            }
+            g.items.pop_front()
+        };
+        let Some(job) = popped else { continue };
+        if job.gen != gen_atomic.load(Ordering::Acquire) {
+            continue;
         }
-        Cmd::Batch(batch) => {
-            for r in batch.into_iter().rev() {
-                queue.push_front(r);
+        let r = &job.req;
+        let outcome = decode_one(r, job.gen, gen_atomic, disk, cache_dir, helper);
+        if job.gen != gen_atomic.load(Ordering::Acquire) {
+            continue;
+        }
+        if out.send((r.key.clone(), outcome)).is_err() {
+            return;
+        }
+        let empty = shared.0.lock().map_or(true, |g| g.items.is_empty());
+        let elapsed_ok = last_notify
+            .lock()
+            .map_or(true, |t| t.elapsed() >= Duration::from_millis(20));
+        if empty || elapsed_ok {
+            if let Ok(mut t) = last_notify.lock() {
+                *t = Instant::now();
             }
-            let excess = queue.len().saturating_sub(MAX_QUEUE);
-            (0..excess).filter_map(|_| queue.pop_back()).collect()
+            notify();
         }
     }
 }
 
-fn run(
-    rx: &Receiver<Cmd>,
-    out: &Sender<(String, Outcome)>,
-    notify: &dyn Fn(),
-    get: &mut dyn FnMut(&Request) -> Option<Image>,
-) {
-    let mut queue = VecDeque::new();
-    let mut pending_notify = 0usize;
-    let mut last_notify = Instant::now();
-    loop {
-        // Block only while idle; otherwise just pick up whatever arrived meanwhile.
-        let wait = if queue.is_empty() {
-            Duration::from_secs(3600)
-        } else {
-            Duration::ZERO
+fn decode_one(
+    r: &Request,
+    job_gen: u64,
+    gen_atomic: &AtomicU64,
+    disk: &crate::thumb_cache::ThumbDiskConfig,
+    cache_dir: Option<&std::path::Path>,
+    helper: &mut Option<crate::thumb_proc::Helper>,
+) -> Outcome {
+    if r.want == Want::Thumb
+        && crate::motw::is_blocked_internet_pdf(
+            &r.path,
+            disk.pdf_internet_thumbs.load(Ordering::Relaxed),
+        )
+    {
+        return Outcome::Missing;
+    }
+    let use_disk = disk.enabled.load(Ordering::Relaxed);
+    let stamp = (use_disk && r.want == Want::Thumb)
+        .then(|| crate::thumb_cache::file_stamp(&r.path))
+        .flatten();
+    if let (true, Some(dir), Some((modified, file_size))) = (use_disk, cache_dir, stamp) {
+        let key = crate::thumb_cache::ThumbKey {
+            path: &r.path,
+            modified,
+            file_size,
+            px: r.px,
+            want: r.want,
         };
-        match rx.recv_timeout(wait) {
-            Ok(cmd) => {
-                let mut dropped = apply(&mut queue, cmd);
-                while let Ok(more) = rx.try_recv() {
-                    dropped.extend(apply(&mut queue, more));
-                }
-                if !dropped.is_empty() {
-                    for r in dropped {
-                        let _ = out.send((r.key, Outcome::Dropped));
-                    }
-                    notify();
-                    pending_notify = 0;
-                    last_notify = Instant::now();
-                }
-            }
-            Err(RecvTimeoutError::Disconnected) => return,
-            Err(RecvTimeoutError::Timeout) => {}
+        if let Some(hit) = crate::thumb_cache::read_cached(dir, key) {
+            return Outcome::Ready(hit);
         }
-        let Some(r) = queue.pop_front() else { continue };
-        let outcome = get(&r).map_or(Outcome::Missing, Outcome::Ready);
-        if out.send((r.key, outcome)).is_err() {
-            return;
+    }
+    if job_gen != gen_atomic.load(Ordering::Acquire) {
+        return Outcome::Dropped;
+    }
+
+    let t0 = Instant::now();
+    let img = decode_fast_or_helper(r, helper);
+    let elapsed = t0.elapsed();
+
+    if job_gen != gen_atomic.load(Ordering::Acquire) {
+        return Outcome::Dropped;
+    }
+    if let (Some(ref im), true, Some(dir), Some((modified, file_size))) =
+        (&img, use_disk, cache_dir, stamp)
+    {
+        if elapsed >= MIN_CACHE_GEN_TIME {
+            let key = crate::thumb_cache::ThumbKey {
+                path: &r.path,
+                modified,
+                file_size,
+                px: r.px,
+                want: r.want,
+            };
+            crate::thumb_cache::write_cached(dir, key, im, disk);
         }
-        pending_notify += 1;
-        if queue.is_empty()
-            || pending_notify >= 6
-            || last_notify.elapsed() >= Duration::from_millis(25)
+    }
+    img.map_or(Outcome::Missing, Outcome::Ready)
+}
+
+fn decode_fast_or_helper(
+    r: &Request,
+    helper: &mut Option<crate::thumb_proc::Helper>,
+) -> Option<Image> {
+    if r.want == Want::Thumb && !crate::wpd_path::is_mtp_path(&r.path) {
+        let (mw, mh) = unpack_box(r.px);
+        let ext = std::path::Path::new(&r.path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        if let Some((width, height, pixels)) =
+            crate::embedded_thumb::try_extract_preview(&r.path, &ext, mw, mh)
         {
-            notify();
-            pending_notify = 0;
-            last_notify = Instant::now();
+            return Some(Image {
+                width,
+                height,
+                pixels,
+            });
         }
+        if matches!(ext.as_str(), "jpg" | "jpeg" | "jfif") {
+            if let Some((width, height, pixels)) = crate::jpeg_dc::try_decode_dc(&r.path, mw, mh) {
+                return Some(Image {
+                    width,
+                    height,
+                    pixels,
+                });
+            }
+        }
+    }
+    match helper.as_mut() {
+        Some(h) => h.fetch(&r.path, r.px, r.want),
+        None => fetch(&r.path, r.px, r.want),
     }
 }
 

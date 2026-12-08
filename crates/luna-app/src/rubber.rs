@@ -50,16 +50,23 @@ pub(super) fn items_in(
         let cols = grid.cols.max(1);
         let col = |x: f32| (((x - grid.left).max(0.0)) / grid.tile_w.max(1.0)) as usize;
         let mut out = Vec::new();
-        for vr_item in &vr[r0..=r1] {
+        for (vr_idx, vr_item) in vr[r0..=r1].iter().enumerate() {
+            let r = r0 + vr_idx;
             match vr_item {
                 crate::group_view::VRow::Header { .. } => {}
                 crate::group_view::VRow::Item(i) => out.push(*i),
                 crate::group_view::VRow::GridRow(items) => {
-                    if x1 >= grid.left {
+                    let ry0 = r as f32 * grid.tile_h + grid.pad;
+                    let ry1 = (r + 1) as f32 * grid.tile_h - grid.pad;
+                    if x1 >= grid.left && y1 >= ry0 && y0 < ry1 {
                         let (c0, c1) = (col(x0), col(x1).min(cols - 1));
                         for c in c0..=c1 {
-                            if let Some(&idx) = items.get(c) {
-                                out.push(idx);
+                            let cx0 = grid.left + c as f32 * grid.tile_w + grid.pad;
+                            let cx1 = grid.left + (c + 1) as f32 * grid.tile_w - grid.pad;
+                            if x1 >= cx0 && x0 < cx1 {
+                                if let Some(&idx) = items.get(c) {
+                                    out.push(idx);
+                                }
                             }
                         }
                     }
@@ -81,10 +88,23 @@ pub(super) fn items_in(
                 return Vec::new();
             }
             let (r0, r1) = (row(y0, grid.tile_h), row(y1, grid.tile_h));
-            (r0..=r1)
-                .flat_map(|r| (c0..=c1).map(move |c| r * cols + c))
-                .filter(|&i| i < n)
-                .collect()
+            let mut out = Vec::new();
+            for r in r0..=r1 {
+                let ry0 = r as f32 * grid.tile_h + grid.pad;
+                let ry1 = (r + 1) as f32 * grid.tile_h - grid.pad;
+                if y1 < ry0 || y0 >= ry1 {
+                    continue;
+                }
+                for c in c0..=c1 {
+                    let cx0 = grid.left + c as f32 * grid.tile_w + grid.pad;
+                    let cx1 = grid.left + (c + 1) as f32 * grid.tile_w - grid.pad;
+                    let i = r * cols + c;
+                    if i < n && x1 >= cx0 && x0 < cx1 {
+                        out.push(i);
+                    }
+                }
+            }
+            out
         }
         View::Columns => Vec::new(),
     }
@@ -313,6 +333,19 @@ mod tests {
         assert!(
             items_in(View::Grid, g, 32.0, 20, None, (0.0, 0.0, 2.0, 5.0)).is_empty(),
             "margin"
+        );
+        let gap_x = g.left + g.tile_w;
+        assert!(
+            items_in(
+                View::Grid,
+                g,
+                32.0,
+                20,
+                None,
+                (gap_x - 2.0, 10.0, gap_x + 2.0, 40.0)
+            )
+            .is_empty(),
+            "inter-card horizontal gap"
         );
     }
 

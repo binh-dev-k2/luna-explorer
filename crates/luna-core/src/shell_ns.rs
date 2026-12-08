@@ -140,17 +140,7 @@ fn enum_shell_pidl(
             let is_dir = (folder.GetAttributesOf(&[child.0], &raw mut attrs).is_ok()
                 && (attrs & SFGAO_FOLDER.0) != 0)
                 || target.starts_with(r"\\");
-            out.push((
-                FileEntry {
-                    name,
-                    size: 0,
-                    modified: 0,
-                    created: 0,
-                    attrs: 0,
-                    is_dir,
-                },
-                target,
-            ));
+            out.push((FileEntry::new(name, is_dir, 0, 0, 0, 0), target));
         }
         Ok(out)
     }
@@ -194,17 +184,7 @@ fn wsl_cli_fallback(root: &str) -> Vec<(FileEntry, String)> {
         .into_iter()
         .map(|name| {
             let target = format!("{prefix}\\{name}");
-            (
-                FileEntry {
-                    name,
-                    size: 0,
-                    modified: 0,
-                    created: 0,
-                    attrs: 0,
-                    is_dir: true,
-                },
-                target,
-            )
+            (FileEntry::new(name, true, 0, 0, 0, 0), target)
         })
         .collect()
 }

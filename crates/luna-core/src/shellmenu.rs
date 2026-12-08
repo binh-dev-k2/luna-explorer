@@ -139,6 +139,47 @@ pub fn invoke_verb(owner: HWND, dir: &str, names: &[String], verb: &str) -> Resu
         .map_err(|e| win(&e, verb))
 }
 
+/// Returns `true` when the shell context menu for `names` in `dir` exposes `verb` (e.g. `pintostartscreen`).
+pub fn has_verb(owner: HWND, dir: &str, names: &[String], verb: &str) -> bool {
+    let Ok(menu) = for_items(owner, dir, names) else {
+        return false;
+    };
+    let Ok(hmenu) = populate(&menu, false) else {
+        return false;
+    };
+    use windows::Win32::UI::Shell::GCS_VERBW;
+    use windows::Win32::UI::WindowsAndMessaging::{GetMenuItemID, MENUITEMINFOW};
+    // SAFETY: Iterates populated HMENU owned by `hmenu`.
+    let count = unsafe { GetMenuItemCount(Some(hmenu.0)) };
+    for pos in 0..count {
+        // SAFETY: Queries command ID at `pos` within valid menu bounds.
+        let id = unsafe { GetMenuItemID(hmenu.0, pos) };
+        if id == u32::MAX || id < FIRST_CMD {
+            continue;
+        }
+        let mut buf = [0u16; 128];
+        // SAFETY: Queries canonical wide verb name into our stack buffer.
+        if unsafe {
+            menu.GetCommandString(
+                (id - FIRST_CMD) as usize,
+                GCS_VERBW,
+                None,
+                windows::core::PSTR(buf.as_mut_ptr().cast()),
+                buf.len() as u32,
+            )
+        }
+        .is_ok()
+        {
+            let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            if String::from_utf16_lossy(&buf[..len]).eq_ignore_ascii_case(verb) {
+                return true;
+            }
+        }
+    }
+    let _ = MENUITEMINFOW::default();
+    false
+}
+
 /// Number of top-level entries a menu produces (diagnostics/tests).
 pub fn item_count(menu: &IContextMenu) -> Result<i32, CoreError> {
     let hmenu = populate(menu, false)?;

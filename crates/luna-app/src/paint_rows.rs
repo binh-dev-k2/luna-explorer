@@ -34,6 +34,7 @@ pub struct RowStyle<'a> {
     pub vrows: Option<&'a [VRow]>,
     pub dir_sizes: Option<&'a HashMap<String, u64>>,
     pub item_tags: Option<&'a EntryTags>,
+    pub git_badges: Option<&'a HashMap<String, luna_core::git::GitBadge>>,
 }
 
 /// Tag colors indexed by lowercase entry name for the active directory.
@@ -48,7 +49,7 @@ impl RowStyle<'_> {
         e: &FileEntry,
         px: f32,
     ) -> Option<ID2D1Bitmap1> {
-        if e.is_dir || self.dir == crate::home::HOME || !has_own_icon(&e.ext()) {
+        if e.is_dir || self.dir == crate::home::HOME || !has_own_icon(e.ext()) {
             return None;
         }
         let full = path::join(self.dir, &e.name);
@@ -130,6 +131,13 @@ pub fn rows(
     }
 }
 
+pub fn detail_row_hit((lx, y_in_row): (f32, f32), (list_w, row_h, s): (f32, f32, f32)) -> bool {
+    lx >= 6.0 * s
+        && lx < (list_w - 18.0 * s).max(6.0 * s)
+        && y_in_row >= 1.5 * s
+        && y_in_row < row_h - 1.5 * s
+}
+
 fn paint_detail_row(
     p: &mut Painter,
     icons: &IconCache,
@@ -200,12 +208,33 @@ fn paint_detail_row(
             );
             crate::paint::field(p, r, view);
         }
-        _ => p.text_raw(
-            crate::display::shown_name(&e.name, e.is_dir),
-            &fonts.body,
-            px_rect(c.name.0, top, c.name.1, bottom),
-            name_color,
-        ),
+        _ => {
+            let badge = st
+                .git_badges
+                .and_then(|m| m.get(&e.name.to_lowercase()))
+                .copied();
+            let badge_reserve = if badge.is_some() { 24.0 * s } else { 0.0 };
+            p.text_raw(
+                crate::display::shown_name(&e.name, e.is_dir),
+                &fonts.body,
+                px_rect(
+                    c.name.0,
+                    top,
+                    (c.name.1 - badge_reserve).max(c.name.0 + 20.0 * s),
+                    bottom,
+                ),
+                name_color,
+            );
+            if let Some(b) = badge {
+                let br = px_rect(
+                    c.name.1 - 20.0 * s,
+                    top + (st.row_h - 16.0 * s) / 2.0,
+                    c.name.1 - 4.0 * s,
+                    top + (st.row_h + 16.0 * s) / 2.0,
+                );
+                paint_git_badge(p, b, br);
+            }
+        }
     }
     for &(col, (x0, x1)) in &c.cols {
         if col == Col::Tags {
@@ -298,4 +327,20 @@ pub(crate) fn paint_cloud_badge(p: &mut Painter, state: CloudState, rect: RectF)
     };
     p.fill_round(rect, 4.0 * p.scale, pal.base);
     p.text_raw(glyph, &p.fonts.icons, rect, color);
+}
+
+/// Compact Git status badge (`M`, `A`, `?`, `!`, `D`, `I`).
+pub(crate) fn paint_git_badge(p: &mut Painter, badge: luna_core::git::GitBadge, rect: RectF) {
+    use luna_core::git::GitBadge;
+    let pal = palette();
+    let (ch, color) = match badge {
+        GitBadge::Modified => ("M", rgba(245, 158, 11, 1.0)),
+        GitBadge::Added => ("A", rgba(16, 185, 129, 1.0)),
+        GitBadge::Untracked => ("?", rgba(59, 130, 246, 1.0)),
+        GitBadge::Conflict => ("!", rgba(239, 68, 68, 1.0)),
+        GitBadge::Deleted => ("D", rgba(239, 68, 68, 1.0)),
+        GitBadge::Ignored => ("I", pal.text_muted),
+    };
+    p.fill_round(rect, 4.0 * p.scale, pal.card);
+    p.text(ch, &p.fonts.header_center, rect, color);
 }

@@ -27,6 +27,8 @@ fn round_trips_all_settings_and_defaults() {
         thumb_disk_cache: false,
         thumb_cache_limit_mb: 2048,
         cloud_status: false,
+        git_status: false,
+        split_ratio_pct: 62,
         toolbar_bottom: true,
         sidebar_order: [
             SidebarSectionId::Drives,

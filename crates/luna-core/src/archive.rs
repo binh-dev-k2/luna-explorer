@@ -1,18 +1,38 @@
-//! ZIP files through Windows' own `tar.exe` (bsdtar, in System32 since Windows 10 1803):
-//! compress a selection, extract into a new folder. bsdtar refuses absolute paths and `..`
-//! in archives by default, so extraction stays inside the target folder.
+//! Multi-format archive compression and extraction: ZIP (`tar.exe` / `bsdtar`),
+//! `.7z` (`7z.exe` if installed), and `.rar` (`UnRAR.exe` / `Rar.exe` / `WinRAR.exe` / `7z.exe`).
 
-use std::os::windows::process::CommandExt;
+#[path = "archive_cmd.rs"]
+mod cmd;
+
 use std::path::Path;
 use std::process::Command;
 
 use crate::CoreError;
+pub use cmd::{detect_7z, detect_rar, detect_unrar, is_password_error};
+use cmd::{extract_with_7z_tool, extract_with_rar_tool, rar_pw_arg, run, tar_exe};
 
-const NO_WINDOW: u32 = 0x0800_0000;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArchiveFormat {
+    Zip,
+    SevenZ,
+    Rar,
+}
 
-fn tar() -> std::path::PathBuf {
-    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    Path::new(&root).join("System32").join("tar.exe")
+impl ArchiveFormat {
+    pub const fn ext(self) -> &'static str {
+        match self {
+            Self::Zip => "zip",
+            Self::SevenZ => "7z",
+            Self::Rar => "rar",
+        }
+    }
+}
+
+pub fn is_archive_ext(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "zip" | "7z" | "rar" | "tar" | "gz" | "bz2" | "xz" | "zst" | "tgz" | "tbz2" | "txz"
+    )
 }
 
 /// `name.ext`, or `name (2).ext`… so nothing is overwritten.
@@ -54,55 +74,214 @@ pub fn archive_stem(dir: &str, names: &[String]) -> String {
     }
 }
 
-fn run(cmd: &mut Command, what: &str) -> Result<(), CoreError> {
-    let out = cmd
-        .creation_flags(NO_WINDOW)
-        .output()
-        .map_err(|e| CoreError::InvalidPath(format!("{what}: {e}")))?;
-    if out.status.success() {
-        return Ok(());
-    }
-    let msg = String::from_utf8_lossy(&out.stderr);
-    let first = msg.lines().next().unwrap_or("failed").trim().to_owned();
-    Err(CoreError::InvalidPath(format!("{what}: {first}")))
-}
-
 /// Creates `dir\<zip_name>` holding `names` (relative to `dir`). Returns the archive path.
 pub fn compress(dir: &str, names: &[String], zip_name: &str) -> Result<String, CoreError> {
-    let out = Path::new(dir).join(zip_name);
-    let mut cmd = Command::new(tar());
-    cmd.arg("-a")
-        .arg("-c")
-        .arg("-f")
-        .arg(&out)
-        .arg("-C")
-        .arg(dir)
-        .arg("--")
-        .args(names);
-    run(&mut cmd, zip_name)?;
+    compress_with(dir, names, zip_name, ArchiveFormat::Zip)
+}
+
+/// Compresses `names` inside `dir` into `archive_name` using the requested format.
+pub fn compress_with(
+    dir: &str,
+    names: &[String],
+    archive_name: &str,
+    fmt: ArchiveFormat,
+) -> Result<String, CoreError> {
+    let out = Path::new(dir).join(archive_name);
+    match fmt {
+        ArchiveFormat::Zip => {
+            let mut cmd = Command::new(tar_exe());
+            cmd.arg("-a")
+                .arg("-c")
+                .arg("-f")
+                .arg(&out)
+                .arg("-C")
+                .arg(dir)
+                .arg("--")
+                .args(names);
+            run(&mut cmd, archive_name)?;
+        }
+        ArchiveFormat::SevenZ => {
+            let exe = detect_7z().ok_or_else(|| {
+                CoreError::InvalidPath("7-Zip (7z.exe) is not installed".to_owned())
+            })?;
+            let mut cmd = Command::new(exe);
+            cmd.current_dir(dir)
+                .arg("a")
+                .arg("-t7z")
+                .arg("--")
+                .arg(&out)
+                .args(names);
+            run(&mut cmd, archive_name)?;
+        }
+        ArchiveFormat::Rar => {
+            let exe = detect_rar().ok_or_else(|| {
+                CoreError::InvalidPath("WinRAR (Rar.exe) is not installed".to_owned())
+            })?;
+            let mut cmd = Command::new(&exe);
+            cmd.current_dir(dir).arg("a").arg("-ep1").arg("-r");
+            if exe
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("WinRAR.exe"))
+            {
+                cmd.arg("-ibck");
+            }
+            cmd.arg("--").arg(&out).args(names);
+            run(&mut cmd, archive_name)?;
+        }
+    }
     Ok(out.to_string_lossy().into_owned())
 }
 
-/// Validates `zip` (Zip Slip / Zip Bomb checks) and extracts its entries directly into `target`.
-pub fn extract_into(zip: &Path, target: &Path) -> Result<(), CoreError> {
-    let zip_s = zip.to_string_lossy();
-    crate::zip_vfs::validate_archive(&zip_s)?;
+/// Validates and extracts an archive into `target` (`.zip`/`.tar*` via bsdtar, `.7z`/`.rar` via UnRAR/7z/WinRAR).
+pub fn extract_into(archive: &Path, target: &Path) -> Result<(), CoreError> {
+    extract_into_with_password(archive, target, None)
+}
+
+/// Extracts an archive into `target`, passing an optional password non-interactively.
+pub fn extract_into_with_password(
+    archive: &Path,
+    target: &Path,
+    password: Option<&str>,
+) -> Result<(), CoreError> {
+    let ext = archive
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext == "zip" {
+        crate::zip_vfs::validate_archive(&archive.to_string_lossy())?;
+    }
     std::fs::create_dir_all(target)
         .map_err(|_| CoreError::AccessDenied(target.to_string_lossy().into_owned()))?;
-    let label = zip.file_name().map_or_else(
+    let label = archive.file_name().map_or_else(
         || "archive".to_owned(),
         |s| s.to_string_lossy().into_owned(),
     );
-    let mut cmd = Command::new(tar());
-    cmd.arg("-x").arg("-f").arg(zip).arg("-C").arg(target);
-    run(&mut cmd, &label)
+    match ext.as_str() {
+        "7z" => {
+            let exe = detect_7z().ok_or_else(|| {
+                CoreError::InvalidPath("7-Zip (7z.exe) is required for .7z archives".to_owned())
+            })?;
+            extract_with_7z_tool(&exe, archive, target, password, &label)?;
+        }
+        "rar" => {
+            if let Some(exe) = detect_unrar() {
+                extract_with_rar_tool(&exe, archive, target, password, &label)?;
+            } else if let Some(exe) = detect_7z() {
+                extract_with_7z_tool(&exe, archive, target, password, &label)?;
+            } else {
+                return Err(CoreError::InvalidPath(
+                    "WinRAR / UnRAR or 7-Zip is required for .rar archives".to_owned(),
+                ));
+            }
+        }
+        "zip" => {
+            if password.is_none() {
+                let mut cmd = Command::new(tar_exe());
+                cmd.arg("-x").arg("-f").arg(archive).arg("-C").arg(target);
+                if run(&mut cmd, &label).is_ok() {
+                    return Ok(());
+                } else if let Some(exe) = detect_7z() {
+                    extract_with_7z_tool(&exe, archive, target, None, &label)?;
+                    return Ok(());
+                } else if let Some(exe) = detect_unrar() {
+                    extract_with_rar_tool(&exe, archive, target, None, &label)?;
+                    return Ok(());
+                } else {
+                    let mut retry = Command::new(tar_exe());
+                    retry.arg("-x").arg("-f").arg(archive).arg("-C").arg(target);
+                    run(&mut retry, &label)?;
+                }
+            } else if let Some(exe) = detect_7z() {
+                extract_with_7z_tool(&exe, archive, target, password, &label)?;
+            } else if let Some(exe) = detect_unrar() {
+                extract_with_rar_tool(&exe, archive, target, password, &label)?;
+            } else {
+                return Err(CoreError::InvalidPath(
+                    "7-Zip or WinRAR is required to extract password-protected .zip archives"
+                        .to_owned(),
+                ));
+            }
+        }
+        _ => {
+            let mut cmd = Command::new(tar_exe());
+            cmd.arg("-x").arg("-f").arg(archive).arg("-C").arg(target);
+            run(&mut cmd, &label)?;
+        }
+    }
+    Ok(())
 }
 
-/// Extracts `zip` safely (after Zip Slip / Zip Bomb checks) into a new folder next to it,
-/// preserving any `Zone.Identifier` (Mark-of-the-Web) ADS onto extracted files.
-pub fn extract(zip: &str) -> Result<String, CoreError> {
-    let motw = std::fs::read(format!("{zip}:Zone.Identifier")).ok();
-    let p = Path::new(zip);
+/// Lists relative paths inside an archive (for Smart Extract planning and previews).
+pub fn list_entries(archive: &Path) -> Result<Vec<String>, CoreError> {
+    let ext = archive
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let label = archive.file_name().map_or_else(
+        || "archive".to_owned(),
+        |s| s.to_string_lossy().into_owned(),
+    );
+    if ext == "zip" {
+        let mut cmd = Command::new(tar_exe());
+        cmd.arg("-t").arg("-f").arg(archive);
+        let out = run(&mut cmd, &label)?;
+        return Ok(out
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(|l| l.replace('\\', "/"))
+            .collect());
+    }
+    if let Some(exe) = detect_7z() {
+        let mut cmd = Command::new(exe);
+        cmd.arg("l")
+            .arg("-slt")
+            .arg("-ba")
+            .arg("-p-")
+            .arg("--")
+            .arg(archive);
+        let out = run(&mut cmd, &label)?;
+        let mut paths = Vec::new();
+        for line in out.lines() {
+            if let Some(p) = line.strip_prefix("Path = ") {
+                let clean = p.trim().replace('\\', "/");
+                if !clean.is_empty() {
+                    paths.push(clean);
+                }
+            }
+        }
+        return Ok(paths);
+    }
+    if ext == "rar" {
+        if let Some(exe) = detect_unrar() {
+            let mut cmd = Command::new(exe);
+            cmd.arg("lb").arg(rar_pw_arg(None)).arg("--").arg(archive);
+            let out = run(&mut cmd, &label)?;
+            return Ok(out
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(|l| l.replace('\\', "/"))
+                .collect());
+        }
+    }
+    Err(CoreError::InvalidPath(format!(
+        "Archive listing requires 7-Zip for .{ext}"
+    )))
+}
+
+/// Extracts archive safely into a new folder next to it, preserving `Zone.Identifier` ADS.
+pub fn extract(archive_path: &str) -> Result<String, CoreError> {
+    extract_with_password(archive_path, None)
+}
+
+/// Extracts archive into a new folder next to it using an optional password.
+pub fn extract_with_password(
+    archive_path: &str,
+    password: Option<&str>,
+) -> Result<String, CoreError> {
+    let motw = std::fs::read(format!("{archive_path}:Zone.Identifier")).ok();
+    let p = Path::new(archive_path);
     let dir = p
         .parent()
         .map(|d| d.to_string_lossy().into_owned())
@@ -112,7 +291,7 @@ pub fn extract(zip: &str) -> Result<String, CoreError> {
         |s| s.to_string_lossy().into_owned(),
     );
     let target = Path::new(&dir).join(free_name(&dir, &stem, ""));
-    if let Err(e) = extract_into(p, &target) {
+    if let Err(e) = extract_into_with_password(p, &target, password) {
         let _ = std::fs::remove_dir_all(&target);
         return Err(e);
     }
@@ -153,18 +332,17 @@ mod tests {
         let zip_name = free_name(&d, &stem, "zip");
         let zip = compress(&d, &names, &zip_name).unwrap();
         assert!(Path::new(&zip).exists());
+        let listed = list_entries(Path::new(&zip)).unwrap();
+        assert!(listed.iter().any(|p| p.contains("a.txt")));
         let out = extract(&zip).unwrap();
         assert_eq!(
             std::fs::read_to_string(Path::new(&out).join("docs").join("a.txt")).unwrap(),
             "hello"
         );
-        assert_eq!(
-            free_name(&d, &stem, "zip"),
-            format!("{stem} (2).zip"),
-            "no overwrite"
-        );
+        assert_eq!(free_name(&d, &stem, "zip"), format!("{stem} (2).zip"));
         assert_eq!(archive_stem(&d, &["b.txt".to_owned()]), "b");
         assert_eq!(archive_stem(&d, &["docs".to_owned()]), "docs");
+        assert!(is_archive_ext("RAR") && is_archive_ext("7z") && !is_archive_ext("png"));
     }
 
     #[test]
@@ -173,19 +351,8 @@ mod tests {
         let d = dir.path().to_string_lossy().into_owned();
         std::fs::write(dir.path().join("--version"), "hello").unwrap();
         let zip = compress(&d, &["--version".to_owned()], "dash.zip").unwrap();
-        let list = Command::new(tar())
-            .arg("-t")
-            .arg("-f")
-            .arg(&zip)
-            .creation_flags(NO_WINDOW)
-            .output()
-            .unwrap();
-        assert!(list.status.success());
-        let listed = String::from_utf8_lossy(&list.stdout);
-        assert!(
-            listed.lines().any(|line| line.trim() == "--version"),
-            "expected --version in archive listing, got: {listed}"
-        );
+        let listed = list_entries(Path::new(&zip)).unwrap();
+        assert!(listed.iter().any(|line| line.trim() == "--version"));
     }
 
     #[test]

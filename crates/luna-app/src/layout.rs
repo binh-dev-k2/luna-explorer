@@ -97,6 +97,16 @@ impl View {
 
 pub const VIEWS: [View; 3] = [View::Details, View::Grid, View::Columns];
 
+/// `(left, right)` of the Tasks badge pill in the status bar, left of slider or group toggle.
+pub fn tasks_button_x(width: f32, s: f32, show_slider: bool) -> (f32, f32) {
+    let right = if show_slider {
+        thumb_slider_x(width, s).0 - 10.0 * s
+    } else {
+        group_button_x(width, s).0 - 8.0 * s
+    };
+    (right - 88.0 * s, right)
+}
+
 /// `(left, right)` of the thumbnail-size slider in Grid mode, left of `group_button_x`.
 pub fn thumb_slider_x(width: f32, s: f32) -> (f32, f32) {
     let right = group_button_x(width, s).0 - 10.0 * s;
@@ -187,12 +197,21 @@ pub fn search_scope_x(width: f32, s: f32) -> (f32, f32) {
 
 /// `(left, right)` of the address bar (breadcrumb or typed path).
 pub fn address_bar_x(width: f32, s: f32) -> (f32, f32) {
-    (crumbs_x(s) - 10.0 * s, search_box_x(width, s).0 - 10.0 * s)
+    (
+        button_x(BUTTONS.len() - 1, s).1 + 4.0 * s,
+        search_box_x(width, s).0 - 10.0 * s,
+    )
 }
 
-/// Where the breadcrumb starts.
+/// `(left, right)` of the root Super Menu trigger inside the left edge of the address bar.
+pub fn super_menu_x(s: f32) -> (f32, f32) {
+    let left = button_x(BUTTONS.len() - 1, s).1 + 7.0 * s;
+    (left, left + 26.0 * s)
+}
+
+/// Where the breadcrumb starts (after the Super Menu chip inside the address bar).
 pub fn crumbs_x(s: f32) -> f32 {
-    button_x(BUTTONS.len() - 1, s).1 + 14.0 * s
+    super_menu_x(s).1 + 10.0 * s
 }
 
 pub use crate::columns::columns;
@@ -233,10 +252,13 @@ pub fn header_column(x: f32, width: f32, s: f32) -> Option<SortKey> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
     Button(Button),
+    /// Root drive/places dropdown trigger at the left end of the address bar ("Super Menu").
+    SuperMenu,
     Crumb(usize),
     /// Empty part of the address bar: click to type a path.
     Address,
     ActionBar(crate::actionbar::Action),
+    FilterToggle,
     Header(SortKey),
     /// Resize grip on the left edge of a column header.
     ColumnEdge(Col),
@@ -251,6 +273,8 @@ pub enum Hit {
     Tab(crate::tabstrip::TabHit),
     /// Status bar toggle for Group by.
     GroupToggle,
+    /// Status bar toggle for the floating Tasks popover.
+    TasksToggle,
     /// Status bar slider for Grid thumbnail size.
     ThumbSlider,
     /// Status bar toggle for the preview pane.
@@ -293,6 +317,10 @@ pub fn hit_test(x: f32, y: f32, width: f32, s: f32, crumbs: &[(f32, f32)]) -> Hi
             return Hit::Search;
         }
         let (aa, ab) = address_bar_x(width, s);
+        let (sma, smb) = super_menu_x(s);
+        if x >= sma && x < smb {
+            return Hit::SuperMenu;
+        }
         let in_bar = x >= aa && x < ab;
         return crumbs
             .iter()
@@ -300,6 +328,9 @@ pub fn hit_test(x: f32, y: f32, width: f32, s: f32, crumbs: &[(f32, f32)]) -> Hi
             .map_or(if in_bar { Hit::Address } else { Hit::Nothing }, Hit::Crumb);
     }
     if y < actionbar {
+        if crate::actionbar::filter_hit(x, width, s) {
+            return Hit::FilterToggle;
+        }
         return crate::actionbar::hit_at(x, width, s).map_or(Hit::Nothing, Hit::ActionBar);
     }
     if y < header {

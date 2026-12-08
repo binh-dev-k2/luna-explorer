@@ -4,6 +4,9 @@ use super::*;
 use crate::i18n::ts;
 use crate::launcher::{self, Item, Kind};
 use crate::textfield::{FieldKey, FieldView, TextField};
+
+#[path = "launcher_ctl_ops.rs"]
+mod ops;
 use std::cell::RefCell;
 use windows::Win32::UI::WindowsAndMessaging::{
     IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
@@ -26,8 +29,8 @@ pub(super) struct LauncherState {
     field: TextField,
     view: FieldView,
     base_items: Vec<Item>,
-    items: Vec<Item>,
-    results: Vec<usize>,
+    pub(super) items: Vec<Item>,
+    pub(super) results: Vec<usize>,
     hot: Option<usize>,
 }
 
@@ -163,16 +166,24 @@ impl App {
         let (dwrite, font) = (&self.gpu.dwrite, &self.fonts.body);
         let index_state = &mut self.view2.index;
         let freq = &self.view2.freq;
+        let lp = &self.view2.launcher_prefs;
+        let recent_top = freq.top_recent_paths(12);
         if let Some(l) = self.launcher.as_mut() {
             let query = l.field.text().to_owned();
-            let mut pool = l.base_items.clone();
+            let mut pool: Vec<Item> = l
+                .base_items
+                .iter()
+                .filter(|it| !lp.is_hidden(&it.path))
+                .cloned()
+                .collect();
             if index_state.enabled && query.trim().chars().count() >= 2 {
                 for hit in
                     index_state
                         .index
                         .search_accessible(&query, 16, &mut index_state.access_cache)
                 {
-                    if !pool.iter().any(|it| same(&it.path, &hit.path)) {
+                    if !lp.is_hidden(&hit.path) && !pool.iter().any(|it| same(&it.path, &hit.path))
+                    {
                         pool.push(Item {
                             kind: if hit.is_dir { Kind::Folder } else { Kind::File },
                             title: hit.name,
@@ -183,8 +194,19 @@ impl App {
                 }
             }
             l.items = pool;
-            l.results =
-                launcher::rank_with(&query, &l.items, launcher::MAX_RESULTS, |p| freq.bonus(p));
+            let empty_q = query.trim().is_empty();
+            l.results = launcher::rank_with(&query, &l.items, launcher::MAX_RESULTS, |p| {
+                let mut b = freq.bonus(p);
+                if lp.is_pinned(p) {
+                    b = b.saturating_add(20_000);
+                }
+                if empty_q {
+                    if let Some(pos) = recent_top.iter().position(|r| same(r, p)) {
+                        b = b.saturating_add(10_000 - (pos as u32) * 200);
+                    }
+                }
+                b
+            });
             l.hot = (!l.results.is_empty()).then_some(0);
             let (fx0, _, fx1, _) = launcher::field_rect(w, s, l.results.len());
             let avail = fx1 - fx0 - 2.0 * paint::FIELD_PAD_DIP * s;
@@ -208,6 +230,8 @@ impl App {
         }
         let r = match vk {
             VK_ESCAPE => self.close_launcher(),
+            _ if ctrl && vk.0 == u16::from(b'P') => self.toggle_pin_selected_launcher(),
+            _ if ctrl && vk.0 == u16::from(b'H') => self.hide_selected_launcher(),
             VK_UP | VK_DOWN => {
                 if let Some(l) = self.launcher.as_mut() {
                     let n = l.results.len();
@@ -316,16 +340,11 @@ impl App {
         if reveal {
             let p = std::path::Path::new(&item.path);
             if let Some(parent) = p.parent().filter(|par| !par.as_os_str().is_empty()) {
-                let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
-                self.navigate(parent.to_string_lossy().into_owned(), true);
-                if let Some(name) = name {
-                    self.restore = Some(actions::Restore {
-                        offset: 0.0,
-                        names: vec![name.clone()],
-                        focus: Some(name),
-                        reveal: true,
-                    });
-                }
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.open_and_reveal(parent.to_string_lossy().into_owned(), name, false, true);
                 return self.request_frame_ok();
             }
         }
@@ -347,22 +366,5 @@ impl App {
             }
         }
         self.request_frame_ok()
-    }
-
-    /// Paints the launcher overlay. `false` when closed.
-    pub(super) fn paint_launcher(&mut self) -> Result<bool> {
-        let Some(l) = &self.launcher else {
-            return Ok(false);
-        };
-        let view = launcher::View {
-            field: &l.view,
-            results: l.results.iter().filter_map(|&i| l.items.get(i)).collect(),
-            hot: l.hot,
-            empty_hint: ts("Nothing matches"),
-        };
-        let paint = |p: &mut luna_ui::Painter, w: f32, h: f32| launcher::paint(p, w, h, &view);
-        self.scene
-            .paint_overlay(&self.gpu, &self.fonts, Some(&paint))?;
-        Ok(true)
     }
 }

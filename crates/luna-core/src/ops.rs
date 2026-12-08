@@ -70,6 +70,9 @@ pub(crate) fn flags(kind: OpKind, interactive: bool) -> FILEOPERATION_FLAGS {
         OpKind::Copy | OpKind::Move if !interactive => f |= FOF_RENAMEONCOLLISION.0,
         _ => {}
     }
+    if interactive && crate::task_ops::has_active_hook() {
+        f |= FOF_SILENT.0;
+    }
     FILEOPERATION_FLAGS(f)
 }
 

@@ -45,7 +45,17 @@ impl HostApp for App {
         }
         self.rebuild_sidebar();
         self.rebuild_groups();
+        let old_h = self.vp.height;
         self.vp.height = self.scene.list_height();
+        if old_h <= 0.0 && self.vp.height > 0.0 {
+            if let Some(f) = self.sel.focus {
+                if let Some(row) = self.row_of(f) {
+                    self.vp.row_h = self.row_height();
+                    self.vp.count = self.virtual_rows();
+                    self.vp.center_on(row);
+                }
+            }
+        }
         self.dirty_list = true;
         self.dirty_chrome = true;
         self.render()?;
@@ -62,6 +72,11 @@ impl HostApp for App {
         let _perf = crate::perf::busy_span();
         if msg == windows::Win32::UI::WindowsAndMessaging::WM_GETOBJECT {
             return self.uia_wm_getobject(hwnd, wparam, lparam);
+        }
+        if msg == windows::Win32::UI::WindowsAndMessaging::WM_COPYDATA {
+            if let Some(r) = self.handle_copydata(lparam) {
+                return Some(r);
+            }
         }
         self.titlebar_raw_message(hwnd, msg, wparam, lparam)
     }
@@ -149,13 +164,13 @@ impl HostApp for App {
                     // Completing a listing re-sorts entries, so keep selection/focus by name.
                     let finished = was_busy && !self.model.is_busy();
                     if finished {
+                        let _s = crate::bench_span("listing_after_ready");
+                        self.after_entries_ready();
                         self.sel.reset(self.model.entries.len());
                         if self.restore.is_none() {
                             self.restore = pre_sel;
                         }
                         self.apply_restore();
-                        let _s = crate::bench_span("listing_after_ready");
-                        self.after_entries_ready();
                         self.update_preview();
                     }
                     self.dirty_list = true;
@@ -216,11 +231,17 @@ impl HostApp for App {
             WM_CHAR => return self.on_char(char::from_u32(wparam.0 as u32).unwrap_or('\0')),
             WM_MOUSEMOVE if self.confirm_open() => self.confirm_hover(x, y)?,
             WM_MOUSEMOVE if self.conflict_open() => self.conflict_hover(x, y)?,
+            WM_MOUSEMOVE if self.prompt_open() => {
+                let _ = self.prompt_hover(x, y);
+            }
+            WM_MOUSEMOVE if self.tool_open() => self.tool_hover(x, y)?,
             WM_MOUSEMOVE if self.settings_open => self.settings_hover(x, y)?,
             WM_MOUSEMOVE
                 if self.menu_hover(x, y)?
                     || self.launcher_hover(x, y)?
-                    || self.tag_popup_hover(x, y)? => {}
+                    || self.tag_popup_hover(x, y)?
+                    || self.filter_popup_hover(x, y)?
+                    || self.tasks_hover(x, y)? => {}
             launcher_ctl::WM_HOTKEY | launcher_ctl::WM_WAKE_LAUNCHER => self.on_hotkey()?,
             index_ctl::WM_INDEX => self.on_index_ready()?,
             prefs_ctl::WM_PIN_STATUS => self.on_pin_status()?,
@@ -233,8 +254,24 @@ impl HostApp for App {
             recycle_ctl::WM_RECYCLE_CHANGED => self.on_recycle_changed(),
             dirsize_ctl::WM_DIRSIZE => self.on_dirsize()?,
             miller_ctl::WM_MILLER => self.on_miller_listing()?,
+            git_ctl::WM_GIT_READY => self.on_git_ready()?,
+            drive_ctl::WM_DRIVE_INFO => self.on_drive_info_ready()?,
+            drive_ctl::WM_DRIVE_OP => self.on_drive_op_done()?,
+            folder_err_view::WM_FOLDER_REASON => self.on_folder_reason()?,
+            tasks_ctl::WM_TASK_UPDATE => self.on_task_update()?,
+            tool_ctl::WM_DUP_DONE => self.on_dup_scan_done()?,
+            bench_ctl::WM_BENCH_DONE => {
+                if self.view2.bench.drain() {
+                    self.dirty_chrome = true;
+                    self.request_frame();
+                }
+            }
             crate::quicklook::WM_QL_NAV => self.on_quicklook_nav(wparam.0)?,
             WM_MOUSEMOVE => {
+                if self.view2.split_drag {
+                    self.drag_split_to(x, false)?;
+                    return Ok(true);
+                }
                 if self.on_caption_move(x, y) {
                     return Ok(true);
                 }
@@ -296,6 +333,7 @@ impl HostApp for App {
             }
             WM_TIMER if wparam.0 == 99 => {
                 crate::perf::flush_if_due(false);
+                let _ = self.check_gpu_health();
                 return Ok(false);
             }
             WM_TIMER if wparam.0 == session_ctl::SESSION_SAVE_TIMER => {
@@ -315,6 +353,7 @@ impl HostApp for App {
                 self.on_media_timer();
                 return Ok(true);
             }
+            WM_TIMER if wparam.0 == git_ctl::GIT_DEBOUNCE_TIMER => self.on_git_debounce_timer(),
             WM_CAPTURECHANGED | WM_CANCELMODE => {
                 if self.titlebar.pressed.take().is_some() {
                     self.titlebar.hot = None;
@@ -325,39 +364,7 @@ impl HostApp for App {
                 self.drag.mtp_drag = None;
                 return Ok(false);
             }
-            WM_LBUTTONUP => {
-                self.preview_ui.seeking = false;
-                self.preview_ui.vol_dragging = false;
-                if self.end_caption_press(x, y) {
-                    return Ok(true);
-                }
-                self.side_drag = None;
-                if self.view2.slider_drag {
-                    self.view2.slider_drag = false;
-                    // SAFETY: Releasing mouse capture taken on slider drag start.
-                    let _ = unsafe { ReleaseCapture() };
-                    let cur = crate::display::opts().thumb_size;
-                    self.set_thumb_size(cur, true)?;
-                    return Ok(true);
-                }
-                if self.end_rubber()?
-                    || self.end_field_drag()
-                    || self.end_col_drag()?
-                    || self.end_tab_drag()?
-                {
-                    return Ok(true);
-                }
-                self.release_row_at(x, y)?;
-                if self.hot.pressed {
-                    self.hot.pressed = false;
-                    self.dirty_toolbar = true;
-                    self.request_frame();
-                }
-                if self.drag_grab.take().is_some() {
-                    // SAFETY: Releasing the capture taken on mouse down.
-                    let _ = unsafe { ReleaseCapture() };
-                }
-            }
+            WM_LBUTTONUP => self.on_lbutton_up(x, y)?,
             WM_MBUTTONUP => self.on_middle_click(x, y)?,
             WM_XBUTTONUP => {
                 let which = ((wparam.0 >> 16) & 0xFFFF) as u16;

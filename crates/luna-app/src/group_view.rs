@@ -36,18 +36,32 @@ impl GroupLayout {
         }
     }
 
-    pub fn entry_at(&self, row: usize, grid: &GridGeom, lx: f32) -> Option<usize> {
+    pub fn entry_at_xy(
+        &self,
+        row: usize,
+        grid: &GridGeom,
+        (lx, y_in_row): (f32, f32),
+        (list_w, row_h, s): (f32, f32, f32),
+    ) -> Option<usize> {
         match self.rows.get(row)? {
             VRow::Header { .. } => None,
-            VRow::Item(i) => Some(*i),
-            VRow::GridRow(items) => {
-                if lx < grid.left {
-                    return None;
-                }
-                let col = ((lx - grid.left) / grid.tile_w.max(1.0)) as usize;
-                items.get(col).copied()
+            VRow::Item(i) => {
+                crate::paint_rows::detail_row_hit((lx, y_in_row), (list_w, row_h, s)).then_some(*i)
             }
+            VRow::GridRow(items) => grid
+                .col_at_xy(lx, y_in_row)
+                .and_then(|c| items.get(c).copied()),
         }
+    }
+
+    #[cfg(test)]
+    pub fn entry_at(&self, row: usize, grid: &GridGeom, lx: f32) -> Option<usize> {
+        self.entry_at_xy(
+            row,
+            grid,
+            (lx, grid.tile_h * 0.5),
+            (1000.0, grid.tile_h, 1.0),
+        )
     }
 }
 
@@ -173,14 +187,7 @@ mod tests {
     use std::collections::HashSet;
 
     fn file(name: &str, size: u64) -> FileEntry {
-        FileEntry {
-            name: name.into(),
-            size,
-            modified: 100,
-            created: 100,
-            attrs: 0x20,
-            is_dir: false,
-        }
+        FileEntry::new(name.into(), false, size, 100, 100, 0x20)
     }
 
     #[test]

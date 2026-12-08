@@ -185,6 +185,11 @@ pub(super) fn load(s: &Settings) -> Display {
         ),
         index_paused: flag(s, "index_paused", d.index_paused),
         remember_history: flag(s, "remember_history", d.remember_history),
+        git_status: flag(s, "git_status", d.git_status),
+        split_ratio_pct: s
+            .get("split_ratio_pct")
+            .and_then(|v| v.parse::<u8>().ok())
+            .map_or(d.split_ratio_pct, |v| v.clamp(25, 75)),
         launcher_global_hotkey: flag(s, "launcher_global_hotkey", d.launcher_global_hotkey),
         default_fm: false,
         installed: false,
@@ -247,6 +252,8 @@ pub(super) fn store(d: &Display, s: &mut Settings) {
     s.set("index_system_folders", bit(d.index_system_folders));
     s.set("index_paused", bit(d.index_paused));
     s.set("remember_history", bit(d.remember_history));
+    s.set("git_status", bit(d.git_status));
+    s.set("split_ratio_pct", &d.split_ratio_pct.to_string());
     s.set("launcher_global_hotkey", bit(d.launcher_global_hotkey));
     s.set("visual_effects", bit(d.visual_effects));
     s.set("smooth_scroll", bit(d.smooth_scroll));

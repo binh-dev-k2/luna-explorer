@@ -76,4 +76,53 @@ impl App {
         self.split_refresh_other = true;
         self.request_frame_ok()
     }
+
+    /// Opens `target` inside the opposite split pane (enabling split view if currently closed).
+    pub(super) fn open_in_other_pane(&mut self, target: String) -> Result<()> {
+        let mut model = DirModel::new();
+        if target == HOME {
+            model.show_home(HOME);
+        } else {
+            model.open(target, self.listing_notify());
+        }
+        self.split_other = Some(tabs::TabState::fresh(model, self.view));
+        if !self.scene.split {
+            self.scene.split = true;
+            self.scene.side = 0;
+            self.relayout()?;
+        }
+        self.refresh_other_pane()
+    }
+
+    /// Swaps the left and right panes while keeping focus in the active folder.
+    pub(super) fn swap_split_panes(&mut self) -> Result<()> {
+        if !self.scene.split || self.split_other.is_none() {
+            return Ok(());
+        }
+        let other = self.split_other.take().unwrap();
+        let cur = self.park_current();
+        self.split_other = Some(cur);
+        self.scene.swap_panes()?;
+        self.activate(other)?;
+        self.refresh_other_pane()
+    }
+
+    /// Updates split divider ratio from window `x` coordinate (`25..=75`%).
+    pub(super) fn drag_split_to(&mut self, x: f32, save: bool) -> Result<()> {
+        let cw = self.scene.content_w().max(1) as f32;
+        let lx = (x - self.scene.sidebar_w as f32).clamp(0.0, cw);
+        let pct = ((lx / cw) * 100.0).round().clamp(25.0, 75.0) as u8;
+        let mut d = crate::display::opts();
+        if d.split_ratio_pct != pct {
+            d.split_ratio_pct = pct;
+            crate::display::set(d);
+            self.relayout()?;
+            self.refresh_other_pane()?;
+            self.request_frame();
+        }
+        if save {
+            let _ = self.prefs.update(|s| d.store(s));
+        }
+        Ok(())
+    }
 }

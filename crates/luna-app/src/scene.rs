@@ -7,7 +7,6 @@ use crate::icons::IconCache;
 use crate::layout::{crumbs_x, toolbar_dip, HEADER_DIP};
 use crate::paint::{self, Crumb, RowStyle, ToolbarState};
 use luna_core::path;
-use luna_core::sort::SortKey;
 use luna_core::FileEntry;
 use luna_render::{draw_surface, DrawArea, GpuDevice};
 use luna_ui::theme::{palette, Fonts, SCROLLBAR_DIP};
@@ -69,6 +68,7 @@ pub struct SceneInner {
     preview: IDCompositionVisual2,
     preview_video: IDCompositionVisual2,
     tabs: IDCompositionVisual2,
+    tasks: IDCompositionVisual2,
     overlay: IDCompositionVisual2,
     /// Address-bar suggestions, above everything else.
     popup: IDCompositionVisual2,
@@ -121,7 +121,8 @@ impl Scene {
         unsafe {
             let target = dc.CreateTargetForHwnd(hwnd, true)?;
             let root = dc.CreateVisual()?;
-            let [toolbar, sidebar, home, status, preview, preview_video, tabs, overlay, popup] = [
+            let [toolbar, sidebar, home, status, preview, preview_video, tabs, tasks, overlay, popup] = [
+                dc.CreateVisual()?,
                 dc.CreateVisual()?,
                 dc.CreateVisual()?,
                 dc.CreateVisual()?,
@@ -150,6 +151,7 @@ impl Scene {
                 &pane.notice,
                 &other.notice,
                 &status,
+                &tasks,
                 &overlay,
                 &popup,
             ] {
@@ -170,6 +172,7 @@ impl Scene {
                 preview,
                 preview_video,
                 tabs,
+                tasks,
                 overlay,
                 popup,
                 preview_open: false,

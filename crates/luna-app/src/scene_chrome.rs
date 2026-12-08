@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[path = "scene_chrome_ext.rs"]
+mod ext;
+
 /// Paints an overlay or popup surface `(painter, width, height)`.
 pub type PaintFn<'a> = &'a dyn Fn(&mut Painter, f32, f32);
 
@@ -12,7 +15,7 @@ impl Scene {
         &mut self,
         gpu: &GpuDevice,
         fonts: &Fonts,
-        current: &str,
+        (current, root_glyph): (&str, &'static str),
         enabled: [bool; 4],
         search: (
             &str,
@@ -34,6 +37,7 @@ impl Scene {
         let st = ToolbarState {
             hot,
             enabled,
+            root_glyph,
             crumbs: &crumbs,
             truncated,
             search: paint::SearchBox {
@@ -243,6 +247,31 @@ impl Scene {
         }
     }
 
+    /// Paints an interactive notice/explanation/prompt banner into the pane notice surface.
+    pub fn paint_notice_panel(
+        &self,
+        gpu: &GpuDevice,
+        fonts: &Fonts,
+        y_px: f32,
+        h_px: u32,
+        draw: &mut dyn FnMut(&mut Painter, f32, f32),
+    ) -> Result<()> {
+        let w = self.list_w().max(1);
+        let h = h_px.max(1);
+        let surface = new_surface(gpu, w, h)?;
+        draw_surface(&surface, full(w, h), palette().transparent, |dc| {
+            let mut p = Painter::new(dc, fonts, self.scale)?;
+            draw(&mut p, w as f32, h as f32);
+            Ok(())
+        })?;
+        // SAFETY: Attaching and positioning our own notice visual.
+        unsafe {
+            self.pane.notice.SetContent(&surface)?;
+            self.pane.notice.SetOffsetX2(self.list_x() as f32)?;
+            self.pane.notice.SetOffsetY2(y_px)
+        }
+    }
+
     pub fn preview_video_visual(&self) -> &IDCompositionVisual2 {
         &self.preview_video
     }
@@ -287,96 +316,27 @@ impl Scene {
         Ok(video_rect)
     }
 
-    /// Paints the tab strip at the top of the window.
-    pub fn paint_tabs(
+    pub fn paint_custom_preview(
         &self,
         gpu: &GpuDevice,
         fonts: &Fonts,
-        view: &crate::tabstrip::TabsView,
+        draw: &mut dyn FnMut(&mut Painter, f32, f32),
     ) -> Result<()> {
-        let (w, h) = (self.width, self.tabs_h());
-        let surface = new_surface(gpu, w, h)?;
-        draw_surface(&surface, full(w, h), palette().transparent, |dc| {
-            let mut p = Painter::new(dc, fonts, self.scale)?;
-            crate::tabstrip::paint(&mut p, w as f32, h as f32, view);
-            Ok(())
-        })?;
-        // SAFETY: Attaching a surface from the same device to our own visual.
-        unsafe { self.tabs.SetContent(&surface) }
-    }
-
-    /// Shows a popup at `(x, y)` sized `w` x `h` painted by `paint`, or hides it (`None`).
-    pub fn paint_popup(
-        &self,
-        gpu: &GpuDevice,
-        fonts: &Fonts,
-        at: Option<(f32, f32, u32, u32)>,
-        paint: &dyn Fn(&mut Painter, f32, f32),
-    ) -> Result<()> {
-        let Some((x, y, w, h)) = at else {
-            // SAFETY: Hiding our own visual off-screen.
-            return unsafe { self.popup.SetOffsetX2(-100_000.0) };
-        };
-        let surface = new_surface(gpu, w.max(1), h.max(1))?;
-        draw_surface(&surface, full(w, h), palette().transparent, |dc| {
-            let mut p = Painter::new(dc, fonts, self.scale)?;
-            paint(&mut p, w as f32, h as f32);
-            Ok(())
-        })?;
-        // SAFETY: Attaching and placing our own visual.
-        unsafe {
-            self.popup.SetContent(&surface)?;
-            self.popup.SetOffsetX2(x.round())?;
-            self.popup.SetOffsetY2(y.round())
+        if self.preview_w == 0 {
+            let _ = self.hide_preview_video();
+            return Ok(());
         }
-    }
-
-    /// Paints a full-window overlay (shortcuts, settings) with `paint`, or hides it (`None`).
-    pub fn paint_overlay(
-        &self,
-        gpu: &GpuDevice,
-        fonts: &Fonts,
-        paint: Option<PaintFn>,
-    ) -> Result<()> {
-        let Some(paint) = paint else {
-            // SAFETY: Hiding our own visual off-screen.
-            return unsafe { self.overlay.SetOffsetX2(-100_000.0) };
-        };
-        let (w, h) = (self.width, self.height);
+        let (w, h) = (self.preview_w, self.side_height());
         let surface = new_surface(gpu, w, h)?;
         draw_surface(&surface, full(w, h), palette().transparent, |dc| {
             let mut p = Painter::new(dc, fonts, self.scale)?;
-            paint(&mut p, w as f32, h as f32);
+            draw(&mut p, w as f32, h as f32);
             Ok(())
         })?;
-        // SAFETY: Attaching and showing our own visual.
+        // SAFETY: Attaching custom preview surface and hiding unused video visual.
         unsafe {
-            self.overlay.SetContent(&surface)?;
-            self.overlay.SetOffsetX2(0.0)
+            self.preview.SetContent(&surface)?;
+            self.preview_video.SetOffsetX2(-100_000.0)
         }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn paint_header(
-        &self,
-        gpu: &GpuDevice,
-        fonts: &Fonts,
-        sort: SortKey,
-        descending: bool,
-        summary: &paint::Summary,
-        actionbar: &crate::actionbar::ActionBarState,
-        hot: Option<SortKey>,
-    ) -> Result<()> {
-        let (w, h) = (self.list_w(), self.header_h());
-        let surface = new_surface(gpu, w, h)?;
-        draw_surface(&surface, full(w, h), palette().transparent, |dc| {
-            let mut p = Painter::new(dc, fonts, self.scale)?;
-            paint::header(
-                &mut p, w as f32, h as f32, sort, descending, summary, actionbar, hot,
-            );
-            Ok(())
-        })?;
-        // SAFETY: Attaching a surface from the same device.
-        unsafe { self.pane.header.SetContent(&surface) }
     }
 }
