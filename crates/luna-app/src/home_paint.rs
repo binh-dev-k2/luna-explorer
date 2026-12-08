@@ -25,7 +25,7 @@ fn draw_icon(p: &mut Painter, icons: &IconCache, c: &Card, x: f32, y: f32, size:
                 &bmp,
                 Some(&raw const dest),
                 if c.missing { 0.45 } else { 1.0 },
-                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                D2D1_INTERPOLATION_MODE_LINEAR,
                 None,
                 None,
             )

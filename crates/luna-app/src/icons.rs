@@ -119,6 +119,14 @@ impl IconCache {
         had_pending
     }
 
+    /// Discards GPU-bound D2D bitmaps (e.g. adapter/device recreation) while keeping pending/raw state.
+    pub fn drop_gpu_bitmaps(&self) {
+        self.slots
+            .borrow_mut()
+            .retain(|_, s| !matches!(s, Slot::Bitmap(_)));
+        self.thumbs.drop_gpu_bitmaps();
+    }
+
     /// `true` if any previously requested key has not finished decoding yet.
     pub fn has_pending(&self) -> bool {
         self.slots

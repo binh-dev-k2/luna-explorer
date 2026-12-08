@@ -89,7 +89,7 @@ impl App {
                 dest.filter(|p| p != dnd::PIN_TARGET && !luna_core::wpd_path::is_mtp_path(p))
             {
                 self.mtp_download_to_pc(dev_id, items, d);
-                return self.render();
+                return self.request_frame_ok();
             }
             return Ok(());
         }
@@ -219,8 +219,8 @@ impl App {
         }
         let old = std::mem::replace(&mut self.drag.drop_row, row);
         let rows: Vec<usize> = [old, row].into_iter().flatten().collect();
-        self.repaint_rows(&rows)?;
-        self.render()
+        self.queue_row_repaint(&rows);
+        Ok(())
     }
 
     /// A drop or drag finished: refresh both panes now and once more after the shell's
@@ -240,7 +240,7 @@ impl App {
                 let _ = KillTimer(Some(self.hwnd), DROP_REFRESH_TIMER);
             }
         }
-        self.render()
+        self.request_frame_ok()
     }
 }
 

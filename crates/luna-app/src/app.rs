@@ -31,6 +31,8 @@ mod edit_ctl;
 mod extras_ctl;
 #[path = "folder_prefs.rs"]
 mod folder_prefs;
+#[path = "gpu_ctl.rs"]
+mod gpu_ctl;
 #[path = "host_impl.rs"]
 mod host_impl;
 #[path = "index_ctl.rs"]
@@ -65,6 +67,8 @@ mod quicklook_ctl;
 mod recycle_ctl;
 #[path = "rubber.rs"]
 mod rubber;
+#[path = "scroll_pace.rs"]
+mod scroll_pace;
 #[path = "search.rs"]
 mod search;
 #[path = "session_ctl.rs"]
@@ -168,10 +172,13 @@ const WM_CONTEXTMENU: u32 = 0x007B;
 pub struct App {
     hwnd: HWND,
     gpu: GpuDevice,
+    gpu_monitor: isize,
+    in_sizemove: bool,
     scene: Scene,
     fonts: Fonts,
     icons: IconCache,
     vp: Viewport,
+    scroll_pace: scroll_pace::ScrollPace,
     model: DirModel,
     history: History,
     sel: Selection,
@@ -212,9 +219,10 @@ pub struct App {
     dirty_status: bool,
     dirty_preview: bool,
     dirty_tabs: bool,
+    frame_dirty: bool,
+    dirty_rows: Vec<usize>,
     first_frame_done: bool,
     initial_icons_waited: bool,
-    icon_repaint: Option<std::ops::Range<usize>>,
     open_launcher_arg: bool,
     shortcuts_open: bool,
     settings_open: bool,
@@ -225,6 +233,7 @@ pub struct App {
     pub(super) hotkey_msg: Option<String>,
     /// Background pane state in split view.
     split_other: Option<tabs::TabState>,
+    split_refresh_other: bool,
     /// Draw the focus mark on the header (off while painting a pane going to the background).
     header_focus: bool,
     /// Parked tab states; the active slot is `None` (its state lives in the fields above).
@@ -238,6 +247,8 @@ pub struct App {
     preview_close_hot: bool,
     split_hot: bool,
     preview: luna_core::preview::Preview,
+    preview_ui: crate::preview_ui_state::PreviewUiState,
+    media_player: Option<crate::preview_media_ctl::MediaPlayer>,
     /// Path the pane currently describes.
     preview_for: Option<String>,
     preview_gen: u64,
@@ -300,27 +311,8 @@ impl App {
     ) -> Result<()> {
         self.sel.grow(self.model.entries.len());
         f(&mut self.sel);
-        let recycle = (self.model.path == crate::recycle::RECYCLE_BIN)
-            .then_some(self.recycle.visible.as_slice());
-        let special = self.is_home() || self.is_recycle();
-        let style = row_style(
-            &self.sel,
-            self.view,
-            self.grid(),
-            self.vp.row_h,
-            self.scene.list_w(),
-            self.hover,
-            self.drag.drop_row,
-            self.edit.rename_view(),
-            &self.model.path,
-            recycle,
-            self.view2
-                .active_groups(self.view, special, self.model.searching.is_some()),
-            (!self.is_recycle()).then_some(&self.view2.dirsize.current),
-            (!self.is_recycle()).then_some(&self.view2.tags.entry_tags),
-        );
-        self.scene
-            .repaint_visible(&self.fonts, &self.icons, &self.model.entries, &style)?;
+        let valid = self.scene.valid_rows();
+        self.queue_vrow_range(valid);
         self.sync_auto_preview()?;
         self.update_preview();
         if crate::quicklook::is_open() && self.rubber.is_none() {
@@ -329,8 +321,9 @@ impl App {
         if let Some(r) = reveal.and_then(|idx| self.row_of(idx)) {
             self.start_animation();
             self.vp.ensure_visible(r);
+            self.note_scroll_changed();
         }
         self.dirty_chrome = true;
-        self.render()
+        self.request_frame_ok()
     }
 }

@@ -256,17 +256,10 @@ impl App {
         )
     }
 
-    /// Repaints specific `rows` without resizing the surface.
-    pub(super) fn repaint_rows(&mut self, rows: &[usize]) -> Result<()> {
+    /// Repaints specific virtual `vrows` without resizing the surface.
+    pub(super) fn repaint_vrows_slice(&mut self, vrows: &[usize]) -> Result<()> {
         self.repaint_with(|scene, fonts, icons, entries, style| {
-            scene.repaint_rows(fonts, icons, entries, rows, style)
-        })
-    }
-
-    /// Repaints a contiguous virtual-row slice without resizing the surface.
-    pub(super) fn repaint_row_range(&mut self, range: std::ops::Range<usize>) -> Result<()> {
-        self.repaint_with(|scene, fonts, icons, entries, style| {
-            scene.paint_row_range(fonts, icons, entries, range, style)
+            scene.repaint_rows(fonts, icons, entries, vrows, style)
         })
     }
 
@@ -343,7 +336,6 @@ pub(super) fn row_style<'a>(
         edit,
         recycle,
         vrows: groups.map(|g| g.rows.as_slice()),
-        entry_to_vrow: groups.map(|g| g.entry_to_vrow.as_slice()),
         dir_sizes,
         item_tags,
     }

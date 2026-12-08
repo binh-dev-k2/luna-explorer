@@ -45,7 +45,7 @@ impl App {
         }
         if self.miller_preview_close_hit(x, y) {
             self.close_preview()?;
-            return self.render().map(|()| true);
+            return self.request_frame_ok().map(|()| true);
         }
         let s = self.scene.scale;
         let lx = x - self.scene.list_x() as f32;
@@ -98,7 +98,7 @@ impl App {
         self.update_preview();
         self.dirty_list = true;
         self.dirty_chrome = true;
-        self.render().map(|()| true)
+        self.request_frame_ok().map(|()| true)
     }
 
     pub(super) fn miller_hover(&mut self, x: f32, y: f32) -> Result<bool> {
@@ -124,7 +124,7 @@ impl App {
             self.view2.miller.hover = hit;
             self.preview_close_hot = close_hot;
             self.dirty_list = true;
-            self.render()?;
+            self.request_frame();
         }
         Ok(true)
     }
@@ -165,11 +165,15 @@ impl App {
                 .path
                 .eq_ignore_ascii_case(crate::recycle::NETWORK_SHELL)
         });
-        let info = PaneInfo {
+        let mut ui = std::mem::take(&mut self.preview_ui);
+        let player = self.media_player.as_ref();
+        let mut info = PaneInfo {
             entry: entry.as_ref(),
             preview: &preview,
             is_network,
             close_hot: self.preview_close_hot,
+            ui: &mut ui,
+            player,
         };
         let only_col = only_col.filter(|_| self.scene.custom_surface_ready());
         let show_preview = self.view2.miller.show_preview;
@@ -203,11 +207,15 @@ impl App {
             )
         });
         let icons = &self.icons;
-        let pane = show_preview.then_some(&info);
-        self.scene
-            .paint_custom_list(&self.fonts, dirty_x, |p, w, h| {
-                crate::miller::paint(p, icons, &col_views, h_scroll, pane, only_col, (w, h));
-            })
+        let res = {
+            let pane = show_preview.then_some(&mut info);
+            self.scene
+                .paint_custom_list(&self.fonts, dirty_x, |p, w, h| {
+                    crate::miller::paint(p, icons, &col_views, h_scroll, pane, only_col, (w, h));
+                })
+        };
+        self.preview_ui = ui;
+        res
     }
 
     pub(super) fn miller_preview_target(&self) -> Option<(luna_core::FileEntry, String)> {

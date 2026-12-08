@@ -221,6 +221,31 @@ impl App {
         Ok(need_settings || sidebar_moved)
     }
 
+    pub(super) fn request_frame(&mut self) {
+        self.frame_dirty = true;
+    }
+
+    pub(super) fn request_frame_ok(&mut self) -> Result<()> {
+        self.frame_dirty = true;
+        Ok(())
+    }
+
+    /// Queues entry indices for a single coalesced `BeginDraw`/`EndDraw` repaint on the next tick.
+    pub(super) fn queue_row_repaint(&mut self, rows: &[usize]) {
+        for &i in rows {
+            if let Some(vr) = self.row_of(i) {
+                self.dirty_rows.push(vr);
+            }
+        }
+        self.frame_dirty = true;
+    }
+
+    /// Queues a range of virtual row indices for coalesced repaint on the next tick.
+    pub(super) fn queue_vrow_range(&mut self, range: std::ops::Range<usize>) {
+        self.dirty_rows.extend(range);
+        self.frame_dirty = true;
+    }
+
     pub(super) fn tick_frame(&mut self) -> Result<()> {
         let now = Instant::now();
         // The first frame after idle has no real previous frame: a stale `last_tick` would make
@@ -240,6 +265,8 @@ impl App {
         if moved
             || settled
             || motion
+            || self.frame_dirty
+            || !self.dirty_rows.is_empty()
             || self.view2.miller.scroll_dirty
             || self.dirty_list
             || self.dirty_chrome

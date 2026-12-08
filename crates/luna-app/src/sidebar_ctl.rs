@@ -113,7 +113,7 @@ impl App {
         self.side_hover = None;
         self.side_drag = None;
         self.relayout()?;
-        self.render()?;
+        self.request_frame();
         self.refresh_other_pane()
     }
 
@@ -129,6 +129,6 @@ impl App {
         self.side_hover = None;
         self.rebuild_sidebar();
         self.paint_sidebar()?;
-        self.render()
+        self.request_frame_ok()
     }
 }

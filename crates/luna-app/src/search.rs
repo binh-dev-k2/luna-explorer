@@ -51,7 +51,7 @@ impl App {
             return self.deep_search(q.trim());
         }
         self.dirty_toolbar = true;
-        self.render()
+        self.request_frame_ok()
     }
 
     /// Replaces the live folder filter (used by UI Automation `IValueProvider::SetValue`).
@@ -65,7 +65,7 @@ impl App {
         }
         self.view2.search_field.set_text(query);
         self.apply_filter(query);
-        self.render()
+        self.request_frame_ok()
     }
 
     /// Applies the query (validating regex / wildcard syntax), resetting selection and scroll.
@@ -91,7 +91,7 @@ impl App {
             self.model.filter_error = Some(err);
             self.dirty_chrome = true;
             self.paint_search_error()?;
-            return self.render();
+            return self.request_frame_ok();
         }
         if self.model.search_scope == SearchScope::CurrentFolder {
             self.model.search_scope = SearchScope::Subfolders;
@@ -100,7 +100,7 @@ impl App {
         if scope == SearchScope::Everywhere && !crate::display::opts().search_index {
             self.flash = Some(crate::i18n::ts("Enable Search index in Settings").to_owned());
             self.dirty_status = true;
-            return self.render();
+            return self.request_frame_ok();
         }
         self.remember_search(query);
         self.search_active = false;
@@ -114,7 +114,7 @@ impl App {
         self.vp.jump_to(0.0);
         self.dirty_list = true;
         self.dirty_chrome = true;
-        self.render()
+        self.request_frame_ok()
     }
 
     /// Esc after a recursive/global search: cancels if running, else returns to the folder.
@@ -124,11 +124,11 @@ impl App {
             self.sel.reset(self.model.entries.len());
             self.dirty_list = true;
             self.dirty_chrome = true;
-            return self.render();
+            return self.request_frame_ok();
         }
         let path = self.model.path.clone();
         self.navigate(path, false);
-        self.render()
+        self.request_frame_ok()
     }
 
     /// Characters typed while the search box has focus.
@@ -147,7 +147,7 @@ impl App {
         let q = self.view2.search_field.text().to_owned();
         self.apply_filter(&q);
         self.paint_search_error()?;
-        self.render().map(|()| true)
+        self.request_frame_ok().map(|()| true)
     }
 
     pub(super) fn paint_search_error(&mut self) -> Result<()> {
@@ -244,7 +244,7 @@ impl App {
                 return Some(self.end_deep_search().map(|()| true));
             }
             self.apply_filter("");
-            return Some(self.render().map(|()| true));
+            return Some(self.request_frame_ok().map(|()| true));
         }
         let q_cur = self
             .model
@@ -265,7 +265,7 @@ impl App {
                         .map(|()| true),
                 );
             }
-            return Some(self.render().map(|()| true));
+            return Some(self.request_frame_ok().map(|()| true));
         }
         let Some(key) = key_of(vk, ctrl) else {
             return Some(Ok(true));
@@ -285,7 +285,7 @@ impl App {
         match res {
             FieldKey::Moved => {
                 self.dirty_toolbar = true;
-                Some(self.render().map(|()| true))
+                Some(self.request_frame_ok().map(|()| true))
             }
             FieldKey::Edited => {
                 if self.model.searching.is_some() {
@@ -299,7 +299,7 @@ impl App {
                 if let Err(e) = self.paint_search_error() {
                     return Some(Err(e));
                 }
-                Some(self.render().map(|()| true))
+                Some(self.request_frame_ok().map(|()| true))
             }
             _ => Some(Ok(true)),
         }

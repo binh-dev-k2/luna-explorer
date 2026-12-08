@@ -3,6 +3,14 @@
 use super::*;
 use windows::Win32::Graphics::DirectComposition::IDCompositionDesktopDevice;
 
+#[derive(Clone, Copy)]
+pub(super) struct WheelAnim {
+    pub started: Instant,
+    pub from: f32,
+    pub to: f32,
+    pub dur: f32,
+}
+
 pub(super) struct ListPane {
     pub clip: IDCompositionVisual2,
     pub content: IDCompositionVisual2,
@@ -14,6 +22,8 @@ pub(super) struct ListPane {
     pub notice: IDCompositionVisual2,
     pub valid: Range<usize>,
     pub custom_size: (u32, u32),
+    pub active_anim: Option<WheelAnim>,
+    pub pending_anim: Option<(f32, f32)>,
 }
 
 impl ListPane {
@@ -40,6 +50,8 @@ impl ListPane {
                 notice: dc.CreateVisual()?,
                 valid: 0..0,
                 custom_size: (0, 0),
+                active_anim: None,
+                pending_anim: None,
             })
         }
     }
@@ -103,7 +115,8 @@ impl Scene {
 
     /// Makes the other pane the focused one (visual swap only; the app swaps state).
     pub fn swap_panes(&mut self) -> Result<()> {
-        std::mem::swap(&mut self.pane, &mut self.other);
+        let inner = &mut **self;
+        std::mem::swap(&mut inner.pane, &mut inner.other);
         self.side = 1 - self.side;
         self.position_panes()
     }
@@ -156,10 +169,38 @@ impl Scene {
         } else {
             -1000.0
         };
-        let pos = (
-            x.round() as i32,
-            (self.list_top() as f32 + y).round() as i32,
-        );
+        let to_y = (self.list_top() as f32 + y).round();
+        let pos = (x.round() as i32, to_y as i32);
+        if let Some((from_off, to_off)) = self.pane.pending_anim.take() {
+            let max_off = vp.max_offset();
+            let track = (vp.height.max(1.0) - h).max(0.0);
+            let y_of = |off: f32| {
+                if max_off > 0.0 {
+                    (self.list_top() as f32 + (off / max_off) * track).round()
+                } else {
+                    to_y
+                }
+            };
+            let from_y = y_of(from_off);
+            let dst_y = y_of(to_off);
+            self.pane.thumb_pos = (pos.0, dst_y as i32);
+            // SAFETY: Binding X offset and compositor animation for Y offset on our own thumb visual.
+            unsafe {
+                self.pane.thumb.SetOffsetX2(pos.0 as f32)?;
+                if (dst_y - from_y).abs() >= 0.5 {
+                    let anim = scroll::build_ease_out_anim(
+                        &gpu.dcomp,
+                        from_y,
+                        dst_y,
+                        scroll::WHEEL_ANIM_SECS,
+                    )?;
+                    self.pane.thumb.SetOffsetY(&anim)?;
+                } else {
+                    self.pane.thumb.SetOffsetY2(dst_y)?;
+                }
+            }
+            return Ok(());
+        }
         if pos != self.pane.thumb_pos {
             self.pane.thumb_pos = pos;
             // SAFETY: Moving our own visual.
@@ -185,20 +226,14 @@ impl Scene {
     }
 
     /// `true` when `vp` is already covered by painted rows and does not need trimming yet.
-    pub fn covers_scroll(&self, vp: &Viewport, grid: bool) -> bool {
-        let need = vp.wanted_rows(4);
-        let slack = if grid { 8 } else { 48 };
-        self.pane.valid.start <= need.start
+    pub fn covers_scroll(&self, vp: &Viewport) -> bool {
+        let need = vp.visible_rows();
+        let (_, slack) = scroll::scroll_margins(vp);
+        !self.pane.valid.is_empty()
+            && self.pane.valid.start <= need.start
             && self.pane.valid.end >= need.end
-            && (self.pane.valid.is_empty()
-                || (need.start.saturating_sub(self.pane.valid.start) <= slack
-                    && self.pane.valid.end.saturating_sub(need.end) <= slack))
-    }
-
-    /// Updates only the vertical scroll offset when visible rows are already painted.
-    pub fn scroll_offset_only(&self, offset: f32) -> Result<()> {
-        // SAFETY: Integer offsets keep text crisp on our own visual.
-        unsafe { self.pane.content.SetOffsetY2(-offset.round()) }
+            && need.start.saturating_sub(self.pane.valid.start) <= slack
+            && self.pane.valid.end.saturating_sub(need.end) <= slack
     }
 
     pub fn paint_row_range(
@@ -209,6 +244,7 @@ impl Scene {
         range: Range<usize>,
         style: &RowStyle,
     ) -> Result<()> {
+        crate::perf::record_rows(range.len());
         let r = self.rows_rect(style.row_h, &range);
         let area = DrawArea {
             left: r.left,
@@ -271,28 +307,5 @@ impl Scene {
             draw(&mut p, w as f32, h as f32);
             Ok(())
         })
-    }
-}
-
-/// Shrinks `valid` to `target` without ever claiming unpainted rows are valid.
-pub(super) fn trim_valid_range(valid: &Range<usize>, target: &Range<usize>) -> Range<usize> {
-    let start = valid.start.max(target.start);
-    let end = valid.end.min(target.end);
-    if start < end {
-        start..end
-    } else {
-        0..0
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::trim_valid_range;
-
-    #[test]
-    fn trim_never_expands_unpainted_rows() {
-        assert_eq!(trim_valid_range(&(60..145), &(85..159)), 85..145);
-        assert_eq!(trim_valid_range(&(100..200), &(20..120)), 100..120);
-        assert_eq!(trim_valid_range(&(0..40), &(80..120)), 0..0);
     }
 }

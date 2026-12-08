@@ -57,7 +57,7 @@ impl App {
             if crate::preview_pane::close_hit(px, py, self.scene.preview_w as f32, s) {
                 return Hit::PreviewClose;
             }
-            return Hit::Nothing;
+            return Hit::PreviewArea;
         }
         let lx = x - self.scene.list_x() as f32;
         if lx < 0.0 || lx >= self.scene.list_w() as f32 || y >= status_y {
@@ -106,11 +106,11 @@ impl App {
         }
         if self.shortcuts_open {
             self.toggle_shortcuts();
-            return self.render();
+            return self.request_frame_ok();
         }
         if let Some(i) = self.home_hit(x, y) {
             self.open_card(i);
-            return self.render();
+            return self.request_frame_ok();
         }
         if matches!(self.hit(x, y), Hit::Button(_) | Hit::Crumb(_)) {
             self.hot.pressed = true;
@@ -138,7 +138,7 @@ impl App {
                 if self.side_items[i].missing {
                     self.flash = Some(crate::i18n::ts("Item no longer exists").to_owned());
                     self.dirty_status = true;
-                    return self.render();
+                    return self.request_frame_ok();
                 }
                 if let sidebar::ItemKind::Favorite { is_dir: false } = self.side_items[i].kind {
                     if let Some(p) = self.side_items[i].path.clone() {
@@ -148,25 +148,29 @@ impl App {
                 }
                 if let Some(path) = self.side_items[i].path.clone() {
                     self.navigate(path, true);
-                    return self.render();
+                    return self.request_frame_ok();
                 }
             }
             None => {}
         }
         let hit = self.hit(x, y);
         self.focus_search(hit == Hit::Search || hit == Hit::SearchScope);
+        if hit != Hit::PreviewArea {
+            self.preview_ui.focused = false;
+            self.preview_ui.hex_editing = false;
+        }
         match hit {
-            Hit::Search => self.render(),
+            Hit::Search => self.request_frame_ok(),
             Hit::SearchScope => self.open_search_scope_menu(),
             Hit::Button(b) => {
                 self.press(b);
-                self.render()
+                self.request_frame_ok()
             }
             Hit::Crumb(i) => {
                 if let Some(p) = self.scene.crumb_path(i).map(str::to_owned) {
                     self.navigate(p, true);
                 }
-                self.render()
+                self.request_frame_ok()
             }
             Hit::Header(key) => {
                 self.model.set_sort(key);
@@ -190,7 +194,7 @@ impl App {
                 self.sel.reset(self.model.entries.len());
                 self.dirty_list = true;
                 self.dirty_chrome = true;
-                self.render()
+                self.request_frame_ok()
             }
             Hit::ActionBar(act) => self.on_action(act),
             Hit::GroupToggle => self.cycle_group_by(),
@@ -214,7 +218,7 @@ impl App {
                 // SAFETY: Capture the mouse for our window during the drag.
                 unsafe { SetCapture(self.hwnd) };
                 self.drag_to(local - grab);
-                self.render()
+                self.request_frame_ok()
             }
             Hit::List => {
                 if self.miller_click(x, y, double)? {
@@ -249,7 +253,7 @@ impl App {
                 )?;
                 if double && row.is_some() && !ctrl && !shift {
                     self.open_selected();
-                    return self.render();
+                    return self.request_frame_ok();
                 }
                 if row.is_none() && !double {
                     self.start_rubber(x, y, ctrl);
@@ -262,24 +266,25 @@ impl App {
                 if let crate::tabstrip::TabHit::Tab(i) = t {
                     self.press_tab(i, x);
                 }
-                self.render()
+                self.request_frame_ok()
             }
             Hit::ColumnEdge(col) => self.start_col_drag(col, double),
             Hit::SplitToggle => {
                 self.toggle_split()?;
-                self.render()
+                self.request_frame_ok()
             }
             Hit::PreviewToggle => {
                 self.toggle_preview()?;
-                self.render()
+                self.request_frame_ok()
             }
             Hit::PreviewClose => {
                 self.close_preview()?;
-                self.render()
+                self.request_frame_ok()
             }
+            Hit::PreviewArea => self.preview_click(x, y),
             Hit::ViewButton(v) => {
                 self.set_view(v);
-                self.render()
+                self.request_frame_ok()
             }
             Hit::Nothing => Ok(()),
         }

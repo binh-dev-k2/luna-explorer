@@ -8,7 +8,7 @@ use luna_core::FileEntry;
 use luna_render::px_rect;
 use luna_ui::theme::palette;
 use luna_ui::Painter;
-use windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
+use windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_LINEAR;
 
 use crate::icons::IconCache;
 

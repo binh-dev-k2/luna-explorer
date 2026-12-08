@@ -213,7 +213,7 @@ impl App {
                 self.dirty_status = true;
                 self.dirty_chrome = true;
             }
-            return self.render();
+            return self.request_frame_ok();
         }
         if mode != 2 {
             return Ok(());
@@ -266,7 +266,7 @@ impl App {
         self.dirty_status = true;
         self.dirty_chrome = true;
         self.save_session();
-        self.render()
+        self.request_frame_ok()
     }
 
     fn snapshot_session(&self) -> SessionState {

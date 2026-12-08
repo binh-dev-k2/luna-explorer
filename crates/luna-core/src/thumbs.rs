@@ -2,23 +2,18 @@
 //! background STA thread. The shell's thumbnail cache does the heavy lifting; the newest
 //! requests (what is on screen now) are served first and the queue is bounded.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::path::to_wide_z;
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::SIZE;
-use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
-};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
-use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF, SIIGBF_ICONONLY,
-    SIIGBF_THUMBNAILONLY,
-};
+
+#[path = "thumb_fetch.rs"]
+mod thumb_fetch;
+#[cfg(test)]
+use thumb_fetch::fix_alpha;
+pub use thumb_fetch::{fetch, fetch_box, pack_box, unpack_box};
 
 /// Requests beyond this many are dropped, oldest first (they scrolled away long ago).
 const MAX_QUEUE: usize = 64;
@@ -60,6 +55,7 @@ pub enum Outcome {
 
 enum Cmd {
     Batch(Vec<Request>),
+    Retain(HashSet<String>),
     Clear,
 }
 
@@ -171,6 +167,13 @@ impl ThumbWorker {
             let _ = tx.send(Cmd::Clear);
         }
     }
+
+    /// Cancels queued `Want::Thumb` requests not in `keep` (e.g. scrolled away).
+    pub fn retain_keys(&self, keep: HashSet<String>) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Cmd::Retain(keep));
+        }
+    }
 }
 
 impl Drop for ThumbWorker {
@@ -187,6 +190,18 @@ impl Drop for ThumbWorker {
 fn apply(queue: &mut VecDeque<Request>, cmd: Cmd) -> Vec<Request> {
     match cmd {
         Cmd::Clear => queue.drain(..).collect(),
+        Cmd::Retain(keep) => {
+            let mut dropped = Vec::new();
+            let mut i = 0;
+            while i < queue.len() {
+                if queue[i].want != Want::Thumb || keep.contains(&queue[i].key) {
+                    i += 1;
+                } else if let Some(r) = queue.remove(i) {
+                    dropped.push(r);
+                }
+            }
+            dropped
+        }
         Cmd::Batch(batch) => {
             for r in batch.into_iter().rev() {
                 queue.push_front(r);
@@ -244,121 +259,6 @@ fn run(
             notify();
             pending_notify = 0;
             last_notify = Instant::now();
-        }
-    }
-}
-
-/// Asks the shell (or in-proc WIC for raster images under Low IL) for the image; `None` when missing.
-pub fn fetch(path: &str, px: u32, want: Want) -> Option<Image> {
-    if crate::wpd_path::is_mtp_path(path) {
-        return (want == Want::Thumb)
-            .then(|| crate::wpd::fetch_thumbnail_by_path(path, px))
-            .flatten();
-    }
-    if want == Want::Thumb {
-        let ext = std::path::Path::new(path)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_default();
-        if crate::preview::kind_of(&ext) == crate::preview::Kind::Image {
-            if let Some((width, height, pixels)) = crate::preview::load_image_data(path, px) {
-                return Some(Image {
-                    width,
-                    height,
-                    pixels,
-                });
-            }
-        }
-    }
-    let wide = to_wide_z(path);
-    let flags: SIIGBF = match want {
-        Want::Thumb => SIIGBF_THUMBNAILONLY,
-        Want::Icon => SIIGBF_ICONONLY,
-    };
-    let side = i32::try_from(px.clamp(16, 1024)).ok()?;
-    // SAFETY: `wide` is NUL-terminated; COM is initialized on this thread.
-    let hbmp = unsafe {
-        let factory: IShellItemImageFactory =
-            SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()?;
-        factory.GetImage(SIZE { cx: side, cy: side }, flags).ok()?
-    };
-    let image = pixels_of(hbmp);
-    // SAFETY: We own the bitmap the factory returned and delete it once.
-    let _ = unsafe { DeleteObject(hbmp.into()) };
-    image
-}
-
-/// Copies a 32-bit DIB section into premultiplied top-down BGRA.
-fn pixels_of(hbmp: HBITMAP) -> Option<Image> {
-    let mut bm = BITMAP::default();
-    // SAFETY: `bm` is a correctly sized out struct for a bitmap handle.
-    let got = unsafe {
-        GetObjectW(
-            hbmp.into(),
-            size_of::<BITMAP>() as i32,
-            Some((&raw mut bm).cast()),
-        )
-    };
-    if got == 0 || bm.bmWidth <= 0 || bm.bmHeight == 0 {
-        return None;
-    }
-    let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
-    let mut info = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            biHeight: -h,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let mut pixels = vec![0u8; (w * h * 4) as usize];
-    // SAFETY: A memory DC for GetDIBits; `pixels` holds `h` rows of `w * 4` bytes.
-    let lines = unsafe {
-        let dc = CreateCompatibleDC(None);
-        let n = GetDIBits(
-            dc,
-            hbmp,
-            0,
-            h as u32,
-            Some(pixels.as_mut_ptr().cast()),
-            &raw mut info,
-            DIB_RGB_COLORS,
-        );
-        let _ = DeleteDC(dc);
-        n
-    };
-    if lines == 0 {
-        return None;
-    }
-    fix_alpha(&mut pixels);
-    Some(Image {
-        width: w as u32,
-        height: h as u32,
-        pixels,
-    })
-}
-
-/// Shell bitmaps come opaque with alpha 0 (photos), premultiplied, or straight alpha (some
-/// icons). Normalizes all three to premultiplied.
-fn fix_alpha(px: &mut [u8]) {
-    if px.chunks_exact(4).all(|p| p[3] == 0) {
-        px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
-        return;
-    }
-    let straight = px
-        .chunks_exact(4)
-        .any(|p| p[0] > p[3] || p[1] > p[3] || p[2] > p[3]);
-    if straight {
-        for p in px.chunks_exact_mut(4) {
-            let a = u16::from(p[3]);
-            for c in &mut p[..3] {
-                *c = ((u16::from(*c) * a + 127) / 255) as u8;
-            }
         }
     }
 }

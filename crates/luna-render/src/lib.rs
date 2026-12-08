@@ -6,7 +6,10 @@ mod device;
 mod surface;
 
 pub use color::{rgba, Color};
-pub use device::{spawn_d3d, GpuDevice, PendingD3d};
+pub use device::{
+    adapter_luid_for_monitor, monitor_for_window, monitor_from_point, monitor_from_rect, spawn_d3d,
+    spawn_d3d_with_guess, GpuDevice, PendingD3d,
+};
 pub use surface::{
     draw_surface, push_offset_x, push_scale_center, push_xy, px_rect, restore_transform, DrawArea,
     RectF, SavedTransform,

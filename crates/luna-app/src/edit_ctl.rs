@@ -108,7 +108,7 @@ impl App {
     /// F2: edit the focused (or single selected) entry's name, stem pre-selected.
     pub(super) fn start_rename(&mut self) -> Result<()> {
         if self.guard_zip_writable() {
-            return self.render();
+            return self.request_frame_ok();
         }
         let Some(index) = self.sel.single().or(self.sel.focus) else {
             return Ok(());
@@ -125,7 +125,7 @@ impl App {
             // A search result from a subfolder: rename it where it lives.
             self.flash = Some("Open its folder to rename this item".to_owned());
             self.dirty_status = true;
-            return self.render();
+            return self.request_frame_ok();
         }
         // With extensions hidden only the shown name is edited; the extension is kept.
         let shown = crate::display::shown_name(&e.name, e.is_dir);
@@ -163,7 +163,7 @@ impl App {
         let s = self.scene.scale;
         let pad = 2.0 * paint::FIELD_PAD_DIP * s;
         let (avail, rename_row) = match &self.edit.active {
-            None => return self.render(),
+            None => return self.request_frame_ok(),
             Some((Target::Rename { index, .. }, _)) => {
                 let w = match self.view {
                     crate::layout::View::Details | crate::layout::View::Columns => {
@@ -184,11 +184,11 @@ impl App {
             self.edit.view = field.view(avail, |t| measure(dwrite, font, t).unwrap_or(0.0));
         }
         match rename_row {
-            Some(i) => self.repaint_rows(&[i])?,
+            Some(i) => self.queue_row_repaint(&[i]),
             None => self.dirty_toolbar = true,
         }
         self.paint_suggestions()?;
-        self.render()
+        self.request_frame_ok()
     }
 
     /// Leaves editing without applying anything.
@@ -202,12 +202,12 @@ impl App {
         match self.edit.active.take() {
             None => Ok(()),
             Some((Target::Rename { index, .. }, _)) => {
-                self.repaint_rows(&[index])?;
-                self.render()
+                self.queue_row_repaint(&[index]);
+                Ok(())
             }
             Some((Target::Address, _)) => {
                 self.dirty_toolbar = true;
-                self.render()
+                self.request_frame_ok()
             }
         }
     }
@@ -221,7 +221,7 @@ impl App {
             Target::Address => {
                 self.end_edit()?;
                 self.go_to_typed(&text);
-                self.render()
+                self.request_frame_ok()
             }
             Target::Rename { name, ext, .. } => {
                 let old = name.clone();
@@ -230,7 +230,7 @@ impl App {
                     Err(msg) => {
                         self.flash = Some(msg.to_owned());
                         self.dirty_status = true;
-                        self.render()
+                        self.request_frame_ok()
                     }
                     Ok(new) if new == old => self.end_edit(),
                     Ok(new) => {

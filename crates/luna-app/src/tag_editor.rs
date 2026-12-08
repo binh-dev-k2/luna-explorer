@@ -64,7 +64,7 @@ impl App {
             hover: None,
         });
         self.paint_tag_popup()?;
-        self.render()
+        self.request_frame_ok()
     }
 
     pub(super) fn paint_tag_editor(&self, ed: &TagEditor) -> Result<()> {
@@ -93,7 +93,7 @@ impl App {
         if hit != ed.hover {
             ed.hover = hit;
             self.paint_tag_popup()?;
-            self.render()?;
+            self.request_frame();
         }
         Ok(true)
     }
@@ -112,7 +112,7 @@ impl App {
                 }
             }
             self.dismiss_tag_popup()?;
-            self.render()?;
+            self.request_frame();
             return Ok(true);
         };
         match hit {
@@ -126,18 +126,18 @@ impl App {
                     ed.field.select(i, i);
                 }
                 self.paint_tag_popup()?;
-                self.render()?;
+                self.request_frame();
             }
             EditorHit::Swatch(i) => {
                 if let Some(ed) = &mut self.view2.tags.editor {
                     ed.rgb = PALETTE[i];
                 }
                 self.paint_tag_popup()?;
-                self.render()?;
+                self.request_frame();
             }
             EditorHit::Cancel => {
                 self.dismiss_tag_popup()?;
-                self.render()?;
+                self.request_frame();
             }
             EditorHit::Save => self.commit_tag_editor()?,
             EditorHit::Delete => {
@@ -162,7 +162,7 @@ impl App {
         if vk == VK_ESCAPE {
             return Some(
                 self.dismiss_tag_popup()
-                    .and_then(|()| self.render())
+                    .and_then(|()| self.request_frame_ok())
                     .map(|()| true),
             );
         }
@@ -183,7 +183,7 @@ impl App {
         }
         Some(
             self.paint_tag_popup()
-                .and_then(|()| self.render())
+                .and_then(|()| self.request_frame_ok())
                 .map(|()| true),
         )
     }
@@ -200,7 +200,7 @@ impl App {
         }
         Some(
             self.paint_tag_popup()
-                .and_then(|()| self.render())
+                .and_then(|()| self.request_frame_ok())
                 .map(|()| true),
         )
     }
@@ -235,6 +235,6 @@ impl App {
             self.dirty_toolbar = true;
         }
         self.refresh_after_tag_change();
-        self.render()
+        self.request_frame_ok()
     }
 }

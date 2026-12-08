@@ -169,7 +169,7 @@ impl App {
                 if active != self.titlebar.active {
                     self.titlebar.active = active;
                     self.dirty_tabs = true;
-                    let _ = self.render();
+                    self.request_frame();
                 }
                 Some(LRESULT(1))
             }
@@ -237,13 +237,13 @@ impl App {
                 if next != self.titlebar.hot {
                     self.titlebar.hot = next;
                     self.dirty_tabs = true;
-                    let _ = self.render();
+                    self.request_frame();
                 } else if self.dirty_tabs
                     || self.dirty_toolbar
                     || self.dirty_status
                     || self.dirty_header
                 {
-                    let _ = self.render();
+                    self.request_frame();
                 }
                 // Let `DefWindowProcW` see `HTMAXBUTTON` hover so Win11 Snap Layouts activates.
                 None
@@ -254,7 +254,7 @@ impl App {
                     self.titlebar.hot = None;
                     if self.titlebar.pressed.is_none() {
                         self.dirty_tabs = true;
-                        let _ = self.render();
+                        self.request_frame();
                     }
                 }
                 None
@@ -266,7 +266,7 @@ impl App {
                 // SAFETY: Captures mouse so release outside the button cancels cleanly.
                 unsafe { SetCapture(hwnd) };
                 self.dirty_tabs = true;
-                let _ = self.render();
+                self.request_frame();
                 Some(LRESULT(0))
             }
             WM_ACTIVATE => {
@@ -274,7 +274,7 @@ impl App {
                 if active != self.titlebar.active {
                     self.titlebar.active = active;
                     self.dirty_tabs = true;
-                    let _ = self.render();
+                    self.request_frame();
                 }
                 None
             }
@@ -286,7 +286,7 @@ impl App {
         let Some(pressed) = self.titlebar.pressed else {
             if self.titlebar.hot.take().is_some() {
                 self.dirty_tabs = true;
-                let _ = self.render();
+                self.request_frame();
             }
             return false;
         };
@@ -298,7 +298,7 @@ impl App {
         if over != self.titlebar.hot {
             self.titlebar.hot = over;
             self.dirty_tabs = true;
-            let _ = self.render();
+            self.request_frame();
         }
         true
     }
@@ -318,7 +318,7 @@ impl App {
         if over == Some(pressed) {
             self.exec_caption_button(pressed);
         }
-        let _ = self.render();
+        self.request_frame();
         true
     }
 

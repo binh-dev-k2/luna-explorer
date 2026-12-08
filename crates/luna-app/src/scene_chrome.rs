@@ -243,26 +243,48 @@ impl Scene {
         }
     }
 
-    /// Paints the preview pane at the right edge of the window.
+    pub fn preview_video_visual(&self) -> &IDCompositionVisual2 {
+        &self.preview_video
+    }
+
+    pub fn hide_preview_video(&self) -> Result<()> {
+        // SAFETY: Moves video overlay visual off-screen when not playing video.
+        unsafe { self.preview_video.SetOffsetX2(-100_000.0) }
+    }
+
+    /// Paints the preview pane at the right edge of the window; returns video box in surface coords.
     pub fn paint_preview(
         &self,
         gpu: &GpuDevice,
         fonts: &Fonts,
         icons: &IconCache,
-        info: &crate::preview_pane::PaneInfo,
-    ) -> Result<()> {
+        info: &mut crate::preview_pane::PaneInfo,
+    ) -> Result<Option<luna_render::RectF>> {
         if self.preview_w == 0 {
-            return Ok(());
+            let _ = self.hide_preview_video();
+            return Ok(None);
         }
         let (w, h) = (self.preview_w, self.side_height());
         let surface = new_surface(gpu, w, h)?;
+        let mut video_rect = None;
         draw_surface(&surface, full(w, h), palette().transparent, |dc| {
             let mut p = Painter::new(dc, fonts, self.scale)?;
-            crate::preview_pane::paint(&mut p, icons, info, w as f32, h as f32);
+            video_rect = crate::preview_pane::paint(&mut p, Some(icons), info, w as f32, h as f32);
             Ok(())
         })?;
-        // SAFETY: Attaching a surface from the same device to our own visual.
-        unsafe { self.preview.SetContent(&surface) }
+        // SAFETY: Attaching a surface from the same device and positioning optional video overlay.
+        unsafe {
+            self.preview.SetContent(&surface)?;
+            if let Some(vr) = video_rect {
+                let vx = (self.width - self.preview_w) as f32 + vr.left;
+                let vy = self.content_top() as f32 + vr.top;
+                self.preview_video.SetOffsetX2(vx.round())?;
+                self.preview_video.SetOffsetY2(vy.round())?;
+            } else {
+                self.preview_video.SetOffsetX2(-100_000.0)?;
+            }
+        }
+        Ok(video_rect)
     }
 
     /// Paints the tab strip at the top of the window.

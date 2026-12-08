@@ -8,6 +8,7 @@ impl App {
         let track = (self.vp.height - h).max(1.0);
         self.vp
             .jump_to((thumb_top / track).clamp(0.0, 1.0) * self.vp.max_offset());
+        self.note_scroll_changed();
     }
 
     pub(super) fn on_mouse_move(&mut self, x: f32, y: f32) -> Result<()> {
@@ -26,19 +27,19 @@ impl App {
                 self.home_hover = hover;
                 // Only the Home surface changes on hover.
                 self.dirty_header = true;
-                self.render()?;
+                self.request_frame();
             }
         }
         let top = self.scene.list_top() as f32;
         if let Some(grab) = self.drag_grab {
             self.drag_to(y - top - grab);
-            return self.render();
+            return self.request_frame_ok();
         }
         let side = self.sidebar_hit(x, y);
         if side != self.side_hover {
             self.side_hover = side;
             self.paint_sidebar()?;
-            self.render()?;
+            self.request_frame();
         }
         if self.miller_hover(x, y)? {
             return Ok(());
@@ -54,7 +55,7 @@ impl App {
         }
         let old = std::mem::replace(&mut self.hover, row);
         let rows: Vec<usize> = [old, row].into_iter().flatten().collect();
-        self.repaint_rows(&rows)?;
-        self.render()
+        self.queue_row_repaint(&rows);
+        Ok(())
     }
 }

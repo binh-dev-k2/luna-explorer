@@ -170,7 +170,7 @@ impl App {
         self.update_preview();
         self.dirty_list = true;
         self.dirty_chrome = true;
-        self.render()
+        self.request_frame_ok()
     }
 
     pub(super) fn open_child_column_if_dir(&mut self) {
@@ -276,7 +276,7 @@ impl App {
                 self.update_preview();
                 self.dirty_list = true;
                 self.dirty_chrome = true;
-                self.render().map(|()| true)
+                self.request_frame_ok().map(|()| true)
             }
             VK_RIGHT | VK_RETURN => {
                 let target = cur.and_then(|i| col.model.entries.get(i)).cloned();
@@ -295,7 +295,7 @@ impl App {
                         self.update_preview();
                         self.dirty_list = true;
                         self.dirty_chrome = true;
-                        return self.render().map(|()| true);
+                        return self.request_frame_ok().map(|()| true);
                     } else if vk == VK_RETURN && !e.is_dir {
                         let wide = path::to_wide_z(&path::join(&dir, &e.name));
                         // SAFETY: Launches file's registered shell handler on UI thread.
@@ -316,19 +316,19 @@ impl App {
             }
             VK_DOWN if n > 0 => {
                 self.select_in_active_col(cur.map_or(0, |c| (c + 1).min(n - 1)));
-                self.render().map(|()| true)
+                self.request_frame_ok().map(|()| true)
             }
             VK_UP if n > 0 => {
                 self.select_in_active_col(cur.map_or(0, |c| c.saturating_sub(1)));
-                self.render().map(|()| true)
+                self.request_frame_ok().map(|()| true)
             }
             VK_HOME if n > 0 => {
                 self.select_in_active_col(0);
-                self.render().map(|()| true)
+                self.request_frame_ok().map(|()| true)
             }
             VK_END if n > 0 => {
                 self.select_in_active_col(n - 1);
-                self.render().map(|()| true)
+                self.request_frame_ok().map(|()| true)
             }
             _ => Ok(false),
         }

@@ -67,7 +67,7 @@ impl App {
             self.settings_scroll = next;
             self.settings_hot = None;
             self.dirty_chrome = true;
-            self.render()?;
+            self.request_frame();
         }
         Ok(())
     }
@@ -79,11 +79,11 @@ impl App {
                 self.recording_hotkey = false;
                 self.hotkey_msg = None;
                 self.dirty_chrome = true;
-                return Some(self.render().map(|()| true));
+                return Some(self.request_frame_ok().map(|()| true));
             }
             if vk == VK_BACK {
                 self.apply_hotkey_spec(luna_core::hotkey::HotkeySpec::default());
-                return Some(self.render().map(|()| true));
+                return Some(self.request_frame_ok().map(|()| true));
             }
             let current = luna_core::hotkey::HotkeySpec::parse(&self.prefs.launcher_hotkey)
                 .unwrap_or_default();
@@ -100,7 +100,7 @@ impl App {
                     self.dirty_chrome = true;
                 }
             }
-            return Some(self.render().map(|()| true));
+            return Some(self.request_frame_ok().map(|()| true));
         }
         let comma = ctrl && vk.0 == VK_COMMA;
         if !self.settings_open && !comma {
@@ -108,7 +108,7 @@ impl App {
         }
         if comma || vk == VK_ESCAPE {
             self.toggle_settings();
-            return Some(self.render().map(|()| true));
+            return Some(self.request_frame_ok().map(|()| true));
         }
         // Everything else is swallowed while the card is open.
         Some(Ok(true))
@@ -165,7 +165,7 @@ impl App {
             }
             None => return Ok(()),
         }
-        self.render()
+        self.request_frame_ok()
     }
 
     pub(super) fn settings_hover(&mut self, x: f32, y: f32) -> Result<()> {
@@ -179,7 +179,7 @@ impl App {
         if hot != self.settings_hot {
             self.settings_hot = hot;
             self.dirty_chrome = true;
-            self.render()?;
+            self.request_frame();
         }
         Ok(())
     }

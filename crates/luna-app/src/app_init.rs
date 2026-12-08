@@ -22,28 +22,39 @@ impl App {
         };
         let scale = dpi as f32 / 96.0;
         let (session, initial_rect) = session_ctl::load_session_and_placement(launch.at, scale);
-        let d3d_job = launch.d3d_job;
+        let target_mon = if let Some((x, y, w, h, _)) = initial_rect {
+            luna_render::monitor_from_rect(x, y, x + w, y + h)
+        } else if let Some((x, y)) = launch.at {
+            luna_render::monitor_from_point(x, y)
+        } else {
+            luna_render::monitor_for_window(hwnd)
+        };
+        let gpu = match launch.d3d_job {
+            Some(job) => match job.join() {
+                Ok(Ok(pending)) => {
+                    let want_luid = luna_render::adapter_luid_for_monitor(target_mon);
+                    if want_luid.is_some_and(|l| l != pending.adapter_luid) {
+                        GpuDevice::new_for_monitor(target_mon)?
+                    } else {
+                        GpuDevice::from_pending(pending)?
+                    }
+                }
+                Ok(Err(e)) => return Err(e),
+                Err(_) => GpuDevice::new_for_monitor(target_mon)?,
+            },
+            None => GpuDevice::new_for_monitor(target_mon)?,
+        };
         let icon_job = launch.icon_job;
-        let gpu = {
-            let _s = crate::bench_span("gpu_new");
-            match d3d_job {
-                Some(job) => match job.join() {
-                    Ok(Ok(pending)) => GpuDevice::from_pending(pending)?,
-                    Ok(Err(e)) => return Err(e),
-                    Err(_) => GpuDevice::new()?,
-                },
-                None => GpuDevice::new()?,
-            }
-        };
         crate::bench_note("gpu_adapter", &gpu.adapter_name);
-        let scene = {
-            let _s = crate::bench_span("scene_new");
-            Scene::new(&gpu, hwnd)?
-        };
-        let fonts = {
-            let _s = crate::bench_span("fonts_new");
-            Fonts::new(&gpu.dwrite, scale)?
-        };
+        crate::perf::set_adapter(&gpu.adapter_name);
+        if crate::perf::enabled() {
+            // SAFETY: 1-second timer on our own window for LUNA_PERF=1 periodic reports.
+            unsafe {
+                windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(hwnd), 99, 1000, None)
+            };
+        }
+        let scene = Scene::new(&gpu, hwnd)?;
+        let fonts = Fonts::new(&gpu.dwrite, scale)?;
         let icons = IconCache::from_pending(icon_job.unwrap_or_else(crate::icons::spawn_early));
         let (ops_tx, ops_rx) = channel();
         let (recent_tx, recent_rx) = channel();
@@ -62,21 +73,18 @@ impl App {
             )
             .ok()
         };
-        let places = {
-            let _s = crate::bench_span("places_known");
-            places::known_folders()
-        };
-        let drives = {
-            let _s = crate::bench_span("places_drives");
-            places::drives()
-        };
+        let places = places::known_folders();
+        let drives = places::drives();
         let mut app = Self {
             hwnd,
             gpu,
+            gpu_monitor: target_mon.0 as isize,
+            in_sizemove: false,
             scene,
             fonts,
             icons,
             vp: Viewport::new(row_height_px(crate::display::opts().density, scale), 0, 1.0),
+            scroll_pace: scroll_pace::ScrollPace::default(),
             model: DirModel::new(),
             history: History::default(),
             sel: Selection::default(),
@@ -111,9 +119,10 @@ impl App {
             dirty_status: false,
             dirty_preview: false,
             dirty_tabs: false,
+            frame_dirty: true,
+            dirty_rows: Vec::new(),
             first_frame_done: false,
             initial_icons_waited: false,
-            icon_repaint: None,
             open_launcher_arg: launch.open_launcher,
             shortcuts_open: false,
             settings_open: false,
@@ -123,6 +132,7 @@ impl App {
             recording_hotkey: false,
             hotkey_msg: None,
             split_other: None,
+            split_refresh_other: false,
             header_focus: true,
             tabs: vec![None],
             active_tab: 0,
@@ -134,6 +144,8 @@ impl App {
             preview_close_hot: false,
             split_hot: false,
             preview: luna_core::preview::Preview::None,
+            preview_ui: crate::preview_ui_state::PreviewUiState::default(),
+            media_player: None,
             preview_for: None,
             preview_gen: 0,
             preview_cancel: None,
@@ -254,58 +266,27 @@ impl App {
 
     /// Applies shell icon bitmaps decoded by the background worker in small slices so each
     /// message turn stays responsive for user input.
-    pub(super) fn on_icons_ready(&mut self, cont: bool) -> Result<()> {
+    pub(super) fn on_icons_ready(&mut self, _cont: bool) -> Result<()> {
         if self.nav_hold.is_some() {
             self.icons.drain_ready();
-            return self.render();
+            return self.request_frame_ok();
         }
-        let _s = crate::bench_span("post_icons_render");
         let got_new = self.icons.drain_ready();
-        if !got_new && !cont {
+        if !got_new {
             return Ok(());
         }
         if self.is_home() {
-            if got_new {
-                self.dirty_header = true;
-            }
+            self.dirty_header = true;
         } else if self.is_columns_view() {
-            if got_new {
-                self.dirty_list = true;
-            }
+            self.dirty_list = true;
         } else {
-            let valid = self.scene.valid_rows();
-            let range = if got_new {
-                valid
-            } else if let Some(rest) = self.icon_repaint.take() {
-                rest.start.max(valid.start)..rest.end.min(valid.end)
-            } else {
-                0..0
-            };
-            const BATCH: usize = 8;
-            if !range.is_empty() {
-                let mid = (range.start + BATCH).min(range.end);
-                self.repaint_row_range(range.start..mid)?;
-                if mid < range.end {
-                    self.icon_repaint = Some(mid..range.end);
-                    // SAFETY: Queues remaining icon-row repaint slice so input can interleave.
-                    let _ = unsafe {
-                        PostMessageW(
-                            Some(self.hwnd),
-                            crate::icons::WM_ICONS_READY,
-                            WPARAM(1),
-                            LPARAM(0),
-                        )
-                    };
-                }
-            }
+            self.queue_vrow_range(self.scene.valid_rows());
         }
-        if got_new && self.preview_open {
+        if self.preview_open {
             self.dirty_preview = true;
         }
-        self.render()?;
-        if self.icon_repaint.is_none() {
-            crate::bench_mark("icons_ready");
-        }
+        self.request_frame();
+        crate::bench_mark("icons_ready");
         Ok(())
     }
 
@@ -384,7 +365,8 @@ impl App {
         self.hover = None;
         self.edit.reset();
         self.clear_thumb_queue();
-        self.icon_repaint = None;
+        self.reset_scroll_pace();
+        self.dirty_rows.clear();
         self.vp.count = 0;
         self.vp.jump_to(0.0);
         self.dirty_list = true;

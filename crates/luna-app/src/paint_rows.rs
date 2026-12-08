@@ -14,9 +14,7 @@ use luna_core::{path, FileEntry};
 use luna_render::{px_rect, rgba, RectF};
 use luna_ui::theme::palette;
 use luna_ui::Painter;
-use windows::Win32::Graphics::Direct2D::{
-    ID2D1Bitmap1, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-};
+use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap1, D2D1_INTERPOLATION_MODE_LINEAR};
 
 pub struct RowStyle<'a> {
     pub view: crate::layout::View,
@@ -34,7 +32,6 @@ pub struct RowStyle<'a> {
     /// Items for the virtual Recycle Bin view, when active.
     pub recycle: Option<&'a [luna_core::recycle::RecycleItem]>,
     pub vrows: Option<&'a [VRow]>,
-    pub entry_to_vrow: Option<&'a [Option<usize>]>,
     pub dir_sizes: Option<&'a HashMap<String, u64>>,
     pub item_tags: Option<&'a EntryTags>,
 }
@@ -43,17 +40,6 @@ pub struct RowStyle<'a> {
 pub type EntryTags = HashMap<String, Vec<(u8, u8, u8)>>;
 
 impl RowStyle<'_> {
-    /// Virtual row that contains item `i`.
-    pub fn row_of(&self, i: usize) -> Option<usize> {
-        if let Some(map) = self.entry_to_vrow {
-            return map.get(i).copied().flatten();
-        }
-        Some(match self.view {
-            crate::layout::View::Grid => i / self.grid.cols.max(1),
-            crate::layout::View::Details | crate::layout::View::Columns => i,
-        })
-    }
-
     /// The file's own icon (`.exe`, `.lnk`…) at `px`, once the worker produced it.
     pub fn own_icon(
         &self,
@@ -72,7 +58,7 @@ impl RowStyle<'_> {
     }
 }
 
-/// Draws `bmp` into `dest`.
+/// Draws `bmp` into `dest` using bilinear filtering (1:1 pixel-matched for cell thumbnails).
 pub fn draw(p: &Painter, bmp: &ID2D1Bitmap1, dest: RectF) {
     // SAFETY: Bitmap was created on this context's device; `dest` is a local.
     unsafe {
@@ -80,7 +66,7 @@ pub fn draw(p: &Painter, bmp: &ID2D1Bitmap1, dest: RectF) {
             bmp,
             Some(&raw const dest),
             1.0,
-            D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+            D2D1_INTERPOLATION_MODE_LINEAR,
             None,
             None,
         );

@@ -64,19 +64,16 @@ impl App {
             return Ok(false);
         }
         self.focus_other()?;
-        self.render()?;
+        self.request_frame();
         Ok(true)
     }
 
-    /// Re-renders the background pane (after resize, theme or split changes).
+    /// Schedules re-rendering the background pane on the next frame (after resize, theme or split changes).
     pub(super) fn refresh_other_pane(&mut self) -> Result<()> {
         if !self.scene.split || self.split_other.is_none() {
             return Ok(());
         }
-        self.render()?;
-        self.focus_other()?;
-        self.render()?;
-        self.focus_other()?;
-        self.render()
+        self.split_refresh_other = true;
+        self.request_frame_ok()
     }
 }

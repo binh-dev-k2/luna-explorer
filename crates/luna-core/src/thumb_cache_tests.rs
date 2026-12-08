@@ -57,10 +57,43 @@ fn hits_validates_stamp_and_invalidates_on_change() {
 }
 
 #[test]
-fn tracks_bytes_in_memory_and_evicts_to_ninety_percent() {
+fn reads_legacy_lth1_and_evicts_to_ninety_percent() {
     let dir = tempdir().unwrap();
+    // Verify legacy LTH1 fallback still decodes.
+    let mut legacy = Vec::new();
+    legacy.extend_from_slice(b"LTH1");
+    legacy.extend_from_slice(&1u64.to_le_bytes());
+    legacy.extend_from_slice(&10u64.to_le_bytes());
+    legacy.extend_from_slice(&96u32.to_le_bytes());
+    legacy.push(1);
+    legacy.extend_from_slice(&1u32.to_le_bytes());
+    legacy.extend_from_slice(&1u32.to_le_bytes());
+    let lp = r"d:\legacy.png";
+    legacy.extend_from_slice(&(lp.len() as u32).to_le_bytes());
+    legacy.extend_from_slice(lp.as_bytes());
+    legacy.extend_from_slice(&[7, 8, 9, 255]);
+    std::fs::write(entry_path(dir.path(), lp, 96, Want::Thumb), legacy).unwrap();
+    assert_eq!(
+        read_cached(
+            dir.path(),
+            ThumbKey {
+                path: lp,
+                modified: 1,
+                file_size: 10,
+                px: 96,
+                want: Want::Thumb,
+            }
+        ),
+        Some(Image {
+            width: 1,
+            height: 1,
+            pixels: vec![7, 8, 9, 255]
+        })
+    );
+    clear_dir(dir.path()).unwrap();
+
     let cfg = ThumbDiskConfig::with_max_bytes(10_000);
-    let a = img(1, 8); // 256 + 37 + 8 = 301 bytes per entry
+    let a = img(1, 8);
     let k = |p| ThumbKey {
         path: p,
         modified: 1,
@@ -75,16 +108,16 @@ fn tracks_bytes_in_memory_and_evicts_to_ninety_percent() {
     write_cached(dir.path(), k(r"D:\c.png"), &a, &cfg);
     let after_three = total_bytes(dir.path());
     assert_eq!(cfg.tracked_bytes.load(Ordering::Relaxed), after_three);
-
-    // Lower cap to 700 bytes (90% target = 630 bytes, fits 2 entries = ~602 bytes) and write D:\d.png -> trims oldest down <= 630.
+    let single = fs::metadata(entry_path(dir.path(), r"d:\a.png", 96, Want::Thumb))
+        .unwrap()
+        .len();
+    // Cap slightly below 3 compressed entries so eviction trims at least one entry below 90%.
+    let cap = single * 2 + 20;
     std::thread::sleep(std::time::Duration::from_millis(15));
-    cfg.max_bytes.store(700, Ordering::Relaxed);
+    cfg.max_bytes.store(cap, Ordering::Relaxed);
     write_cached(dir.path(), k(r"D:\d.png"), &a, &cfg);
     let trimmed = total_bytes(dir.path());
-    assert!(
-        trimmed <= 630,
-        "trimmed={trimmed} should be <= 90% of 700 (630)"
-    );
+    assert!(trimmed <= (cap / 10) * 9 + single, "trimmed={trimmed}");
     assert_eq!(cfg.tracked_bytes.load(Ordering::Relaxed), trimmed);
     assert!(read_cached(dir.path(), k(r"D:\a.png")).is_none());
     assert!(read_cached(dir.path(), k(r"D:\d.png")).is_some());

@@ -155,11 +155,29 @@ pub fn sha256_file(path: &Path) -> Option<String> {
     Some(out.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+static NEXT_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn next_tmp_seq() -> u64 {
+    NEXT_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 fn fetch_manifest(manifest_url: &str) -> Result<Manifest, CoreError> {
-    let tmp = std::env::temp_dir().join(format!("luna-manifest-{}.json", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!(
+        "luna-manifest-{}-{}.json",
+        std::process::id(),
+        next_tmp_seq()
+    ));
+    let _guard = TempFileGuard(tmp.clone());
     download(manifest_url, &tmp)?;
     let text = std::fs::read_to_string(&tmp).unwrap_or_default();
-    let _ = std::fs::remove_file(&tmp);
     parse_manifest(&text).ok_or_else(|| CoreError::InvalidPath(manifest_url.to_owned()))
 }
 
@@ -240,7 +258,11 @@ pub fn missing_helpers(exe: &Path) -> Vec<&'static str> {
 
 fn prepare_stage(dir: &Path) -> Result<(PathBuf, TempDirGuard), CoreError> {
     // Keep staging inside `dir` so final `rename` calls stay on the same filesystem/volume.
-    let stage = dir.join(format!(".luna-update-{}", std::process::id()));
+    let stage = dir.join(format!(
+        ".luna-update-{}-{}",
+        std::process::id(),
+        next_tmp_seq()
+    ));
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(&stage)
         .map_err(|_| CoreError::AccessDenied(stage.to_string_lossy().into_owned()))?;

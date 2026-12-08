@@ -11,23 +11,23 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeMedianCut,
-    WICDecodeMetadataCacheOnDemand,
+    WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapInterpolationModeLinear,
+    WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
 /// Text previews read at most this many bytes.
-pub const TEXT_LIMIT: usize = 64 * 1024;
+pub const TEXT_LIMIT: usize = 2 * 1024 * 1024;
 /// Images larger than this on disk are not decoded.
 pub const IMAGE_FILE_LIMIT: u64 = 64 * 1024 * 1024;
 
-const IMAGE_EXTS: [&str; 9] = [
-    "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "ico", "webp",
+const IMAGE_EXTS: [&str; 10] = [
+    "png", "jpg", "jpeg", "jfif", "gif", "bmp", "tif", "tiff", "ico", "webp",
 ];
-const TEXT_EXTS: [&str; 30] = [
-    "txt", "md", "log", "ini", "cfg", "conf", "json", "toml", "yaml", "yml", "xml", "csv", "rs",
-    "js", "ts", "tsx", "jsx", "py", "php", "java", "c", "h", "cpp", "cs", "go", "html", "css",
-    "sql", "sh", "ps1",
+const TEXT_EXTS: [&str; 31] = [
+    "txt", "md", "markdown", "log", "ini", "cfg", "conf", "json", "toml", "yaml", "yml", "xml",
+    "csv", "rs", "js", "ts", "tsx", "jsx", "py", "php", "java", "c", "h", "cpp", "cs", "go",
+    "html", "css", "sql", "sh", "ps1",
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +39,19 @@ pub enum Preview {
         pixels: Vec<u8>,
     },
     Text(String),
+    PartialText {
+        text: String,
+        total_bytes: u64,
+    },
+    Markdown(crate::preview_md::MarkdownDoc),
+    Font(crate::preview_font::FontPreview),
+    Hex(crate::preview_hex::HexPreview),
+    Signed(crate::preview_sign::ExeSafetyInfo),
+    Zip(crate::preview_zip::ZipPreview),
+    Audio(crate::preview_media::AudioMeta),
+    Video {
+        path: String,
+    },
     /// A folder's recursive size, while counting (`done == false`) and when finished.
     Folder {
         bytes: u64,
@@ -74,6 +87,73 @@ pub fn load(path: &str, ext: &str, max_px: u32) -> Preview {
     load_with_options(path, ext, max_px, true, true)
 }
 
+/// Loads rich preview content supporting Video/Audio, Font, Hex, Signatures, Markdown, ZIP, PSD, Image, Text.
+pub fn load_rich(
+    path: &str,
+    ext: &str,
+    max_px: u32,
+    pretty: bool,
+    markdown: bool,
+    force_hex: bool,
+) -> Preview {
+    let ext_low = ext.to_ascii_lowercase();
+    if force_hex {
+        return crate::preview_hex::load_hex_preview(path, 64).map_or(Preview::None, Preview::Hex);
+    }
+    if let Some(mk) = crate::preview_media::media_kind(&ext_low) {
+        return match mk {
+            crate::preview_media::MediaKind::Video => Preview::Video {
+                path: path.to_owned(),
+            },
+            crate::preview_media::MediaKind::Audio => {
+                Preview::Audio(crate::preview_media::load_audio_meta(path, max_px.min(360)))
+            }
+        };
+    }
+    if crate::preview_font::is_font_ext(&ext_low) {
+        if let Some(fp) = crate::preview_font::load_font_preview(path) {
+            return Preview::Font(fp);
+        }
+    }
+    if crate::preview_sign::is_sign_ext(&ext_low) {
+        if let Some(sig) = crate::preview_sign::inspect_executable(path) {
+            return Preview::Signed(sig);
+        }
+    }
+    if markdown && matches!(ext_low.as_str(), "md" | "markdown") {
+        if let Some(doc) = crate::preview_md::load_markdown_file(path) {
+            return Preview::Markdown(doc);
+        }
+    }
+    if crate::preview_zip::is_zip_preview_ext(&ext_low) {
+        if let Ok(zp) = crate::preview_zip::load_zip_preview(path) {
+            return Preview::Zip(zp);
+        }
+    }
+    if crate::preview_psd::is_psd_ext(&ext_low) {
+        if let Some((width, height, pixels)) = crate::preview_psd::load_psd_composite(path, max_px)
+        {
+            return Preview::Image {
+                width,
+                height,
+                pixels,
+            };
+        }
+    }
+    match kind_of(&ext_low) {
+        Kind::Image => load_image(path, max_px)
+            .or_else(|| shell_image(path, max_px))
+            .or_else(|| crate::preview_hex::load_hex_preview(path, 64).map(Preview::Hex))
+            .unwrap_or(Preview::None),
+        Kind::Text => load_text_rich(path, &ext_low, pretty, markdown)
+            .or_else(|| crate::preview_hex::load_hex_preview(path, 64).map(Preview::Hex))
+            .unwrap_or(Preview::None),
+        Kind::Other => shell_image(path, max_px)
+            .or_else(|| crate::preview_hex::load_hex_preview(path, 64).map(Preview::Hex))
+            .unwrap_or(Preview::None),
+    }
+}
+
 /// Loads a preview for `path` with optional JSON/XML pretty-printing and Markdown formatting.
 pub fn load_with_options(
     path: &str,
@@ -103,6 +183,28 @@ fn shell_image(path: &str, max_px: u32) -> Option<Preview> {
     })
 }
 
+fn load_text_rich(path: &str, ext: &str, pretty: bool, markdown: bool) -> Option<Preview> {
+    let f = std::fs::File::open(path).ok()?;
+    let total_bytes = f.metadata().ok()?.len();
+    let mut buf = Vec::with_capacity(total_bytes.min(TEXT_LIMIT as u64) as usize);
+    f.take(TEXT_LIMIT as u64).read_to_end(&mut buf).ok()?;
+    if buf.contains(&0) {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&buf)
+        .replace("\r\n", "\n")
+        .replace('\t', "    ");
+    let formatted = crate::preview_fmt::format_text_preview(ext, &text, pretty, markdown);
+    if total_bytes > TEXT_LIMIT as u64 {
+        Some(Preview::PartialText {
+            text: formatted,
+            total_bytes,
+        })
+    } else {
+        Some(Preview::Text(formatted))
+    }
+}
+
 fn load_text(path: &str, ext: &str, pretty: bool, markdown: bool) -> Option<Preview> {
     let mut buf = Vec::with_capacity(TEXT_LIMIT);
     std::fs::File::open(path)
@@ -120,20 +222,27 @@ fn load_text(path: &str, ext: &str, pretty: bool, markdown: bool) -> Option<Prev
     Some(Preview::Text(formatted))
 }
 
-/// Size that fits `(w, h)` inside a `max` square, never upscaling.
-pub fn fit(w: u32, h: u32, max: u32) -> (u32, u32) {
-    if w <= max && h <= max {
+/// Size that fits `(w, h)` inside a `(max_w, max_h)` box, never upscaling.
+pub fn fit_box(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    if w <= max_w && h <= max_h {
         return (w.max(1), h.max(1));
     }
-    let scale = f64::from(max) / f64::from(w.max(h));
+    let mw = max_w.max(1);
+    let mh = max_h.max(1);
+    let scale = (f64::from(mw) / f64::from(w.max(1))).min(f64::from(mh) / f64::from(h.max(1)));
     (
-        ((f64::from(w) * scale).round() as u32).max(1),
-        ((f64::from(h) * scale).round() as u32).max(1),
+        ((f64::from(w) * scale).round() as u32).clamp(1, mw),
+        ((f64::from(h) * scale).round() as u32).clamp(1, mh),
     )
 }
 
+/// Size that fits `(w, h)` inside a `max` square, never upscaling.
+pub fn fit(w: u32, h: u32, max: u32) -> (u32, u32) {
+    fit_box(w, h, max, max)
+}
+
 fn load_image(path: &str, max_px: u32) -> Option<Preview> {
-    let (width, height, pixels) = load_image_data(path, max_px)?;
+    let (width, height, pixels) = load_image_box(path, max_px, max_px)?;
     Some(Preview::Image {
         width,
         height,
@@ -141,8 +250,8 @@ fn load_image(path: &str, max_px: u32) -> Option<Preview> {
     })
 }
 
-/// Decodes an image file via in-proc WIC scaled to fit `max_px` (works inside Low IL sandbox).
-pub(crate) fn load_image_data(path: &str, max_px: u32) -> Option<(u32, u32, Vec<u8>)> {
+/// Decodes an image file via in-proc WIC scaled to fit `max_w x max_h` (works inside Low IL sandbox).
+pub(crate) fn load_image_box(path: &str, max_w: u32, max_h: u32) -> Option<(u32, u32, Vec<u8>)> {
     if std::fs::metadata(path).ok()?.len() > IMAGE_FILE_LIMIT {
         return None;
     }
@@ -163,11 +272,14 @@ pub(crate) fn load_image_data(path: &str, max_px: u32) -> Option<(u32, u32, Vec<
         let frame = decoder.GetFrame(0).ok()?;
         let (mut w, mut h) = (0u32, 0u32);
         frame.GetSize(&raw mut w, &raw mut h).ok()?;
-        let (tw, th) = fit(w, h, max_px);
+        let (tw, th) = fit_box(w, h, max_w, max_h);
+        let interp = if max_w.max(max_h) <= 256 {
+            WICBitmapInterpolationModeLinear
+        } else {
+            WICBitmapInterpolationModeFant
+        };
         let scaler = wic.CreateBitmapScaler().ok()?;
-        scaler
-            .Initialize(&frame, tw, th, WICBitmapInterpolationModeFant)
-            .ok()?;
+        scaler.Initialize(&frame, tw, th, interp).ok()?;
         let converter = wic.CreateFormatConverter().ok()?;
         converter
             .Initialize(

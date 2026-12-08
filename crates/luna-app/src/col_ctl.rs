@@ -40,7 +40,7 @@ impl App {
                 set_cfg(next);
                 self.dirty_list = true;
                 self.dirty_header = true;
-                self.render()?;
+                self.request_frame();
             }
         }
         Ok(true)
@@ -108,7 +108,7 @@ impl App {
         }
         self.dirty_list = true;
         self.dirty_chrome = true;
-        self.render()?;
+        self.request_frame();
         self.refresh_other_pane()
     }
 }

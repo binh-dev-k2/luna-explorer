@@ -13,12 +13,13 @@ use luna_render::{draw_surface, DrawArea, GpuDevice};
 use luna_ui::theme::{palette, Fonts, SCROLLBAR_DIP};
 use luna_ui::viewport::{missing_ranges, thumb_geometry, Viewport};
 use luna_ui::{measure, Painter};
+use std::ops::{Deref, DerefMut};
 use windows::core::Result;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::DirectComposition::{
-    IDCompositionSurface, IDCompositionTarget, IDCompositionVirtualSurface, IDCompositionVisual,
-    IDCompositionVisual2,
+    IDCompositionDesktopDevice, IDCompositionSurface, IDCompositionTarget,
+    IDCompositionVirtualSurface, IDCompositionVisual, IDCompositionVisual2,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -35,9 +36,24 @@ pub struct HomePage<'a> {
 }
 const NOTICE_DIP: f32 = 60.0;
 
-pub struct Scene {
-    _target: IDCompositionTarget,
-    _root: IDCompositionVisual2,
+pub struct Scene(Option<Box<SceneInner>>);
+
+impl Deref for Scene {
+    type Target = SceneInner;
+    fn deref(&self) -> &Self::Target {
+        self.0.as_deref().expect("scene detached")
+    }
+}
+
+impl DerefMut for Scene {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0.as_deref_mut().expect("scene detached")
+    }
+}
+
+pub struct SceneInner {
+    target: IDCompositionTarget,
+    root: IDCompositionVisual2,
     /// Focused list pane (all list painting goes here).
     pane: pane::ListPane,
     /// Second pane, visible only in split view.
@@ -51,6 +67,7 @@ pub struct Scene {
     home: IDCompositionVisual2,
     status: IDCompositionVisual2,
     preview: IDCompositionVisual2,
+    preview_video: IDCompositionVisual2,
     tabs: IDCompositionVisual2,
     overlay: IDCompositionVisual2,
     /// Address-bar suggestions, above everything else.
@@ -93,6 +110,9 @@ fn full(w: u32, h: u32) -> DrawArea {
 mod chrome;
 #[path = "scene_pane.rs"]
 mod pane;
+#[path = "scene_scroll.rs"]
+mod scroll;
+use std::time::Instant;
 
 impl Scene {
     pub fn new(gpu: &GpuDevice, hwnd: HWND) -> Result<Self> {
@@ -101,7 +121,8 @@ impl Scene {
         unsafe {
             let target = dc.CreateTargetForHwnd(hwnd, true)?;
             let root = dc.CreateVisual()?;
-            let v: [IDCompositionVisual2; 8] = [
+            let [toolbar, sidebar, home, status, preview, preview_video, tabs, overlay, popup] = [
+                dc.CreateVisual()?,
                 dc.CreateVisual()?,
                 dc.CreateVisual()?,
                 dc.CreateVisual()?,
@@ -111,7 +132,6 @@ impl Scene {
                 dc.CreateVisual()?,
                 dc.CreateVisual()?,
             ];
-            let [toolbar, sidebar, home, status, preview, tabs, overlay, popup] = v;
             let (pane, other) = (pane::ListPane::new(dc)?, pane::ListPane::new(dc)?);
             other.hide()?;
             for child in [
@@ -121,6 +141,7 @@ impl Scene {
                 &pane.header,
                 &other.header,
                 &preview,
+                &preview_video,
                 &sidebar,
                 &tabs,
                 &toolbar,
@@ -137,9 +158,9 @@ impl Scene {
                 root.AddVisual(child, false, None::<&IDCompositionVisual>)?;
             }
             target.SetRoot(&root)?;
-            Ok(Self {
-                _target: target,
-                _root: root,
+            Ok(Self(Some(Box::new(SceneInner {
+                target,
+                root,
                 pane,
                 other,
                 split: false,
@@ -147,6 +168,7 @@ impl Scene {
                 toolbar,
                 sidebar,
                 preview,
+                preview_video,
                 tabs,
                 overlay,
                 popup,
@@ -161,7 +183,21 @@ impl Scene {
                 width: 1,
                 height: 1,
                 scale: 1.0,
-            })
+            }))))
+        }
+    }
+
+    /// Detaches and commits empty DComp state so a new `IDCompositionTarget` can bind to `hwnd`.
+    pub fn release(&mut self, dcomp: &IDCompositionDesktopDevice) {
+        if let Some(s) = self.0.take() {
+            // SAFETY: Releases DComp target association and flushes before device recreation.
+            unsafe {
+                let _ = s.target.SetRoot(None);
+                let _ = s.root.RemoveAllVisuals();
+                drop(s);
+                let _ = dcomp.Commit();
+                let _ = dcomp.WaitForCommitCompletion();
+            }
         }
     }
 
@@ -256,12 +292,16 @@ impl Scene {
         };
         // SAFETY: Positioning our own visual (hidden off-screen when closed).
         unsafe {
-            self.preview.SetOffsetX2(if self.preview_w > 0 {
+            let px = if self.preview_w > 0 {
                 (self.width - self.preview_w) as f32
             } else {
                 -100_000.0
-            })?;
+            };
+            self.preview.SetOffsetX2(px)?;
             self.preview.SetOffsetY2(self.content_top() as f32)?;
+            if self.preview_w == 0 {
+                self.preview_video.SetOffsetX2(-100_000.0)?;
+            }
         }
         // SAFETY: Positioning our own visuals.
         unsafe {
@@ -282,99 +322,13 @@ impl Scene {
     pub fn invalidate_list(&mut self, content_h: f32) -> Result<()> {
         self.pane.valid = 0..0;
         self.pane.custom_size = (0, 0);
+        self.pane.active_anim = None;
+        self.pane.pending_anim = None;
         // SAFETY: Resizing our own virtual surface.
         unsafe {
             self.pane
                 .surface
                 .Resize(self.list_w(), (content_h.ceil() as u32).max(1))
         }
-    }
-
-    /// Paints newly needed rows, trims the rest and scrolls by offset. Returns rows painted.
-    pub fn sync_list(
-        &mut self,
-        fonts: &Fonts,
-        icons: &IconCache,
-        entries: &[FileEntry],
-        vp: &Viewport,
-        style: &RowStyle,
-    ) -> Result<usize> {
-        let need = vp.wanted_rows(4);
-        let margin = if style.view == crate::layout::View::Grid {
-            3
-        } else {
-            24
-        };
-        let mut painted = 0;
-        let covered = self.pane.valid.start <= need.start && self.pane.valid.end >= need.end;
-        if !covered {
-            let want = vp.wanted_rows(margin);
-            for range in missing_ranges(&self.pane.valid, &want) {
-                painted += range.len();
-                self.paint_row_range(fonts, icons, entries, range, style)?;
-            }
-            self.pane.valid = if self.pane.valid.is_empty()
-                || self.pane.valid.end < want.start
-                || self.pane.valid.start > want.end
-            {
-                want
-            } else {
-                self.pane.valid.start.min(want.start)..self.pane.valid.end.max(want.end)
-            };
-        }
-        let slack = if style.view == crate::layout::View::Grid {
-            8
-        } else {
-            margin * 2
-        };
-        if !self.pane.valid.is_empty()
-            && (need.start.saturating_sub(self.pane.valid.start) > slack
-                || self.pane.valid.end.saturating_sub(need.end) > slack)
-        {
-            let target = vp.wanted_rows(margin);
-            let trimmed = pane::trim_valid_range(&self.pane.valid, &target);
-            self.pane.valid = trimmed.clone();
-            if !trimmed.is_empty() {
-                let keep = self.rows_rect(vp.row_h, &trimmed);
-                // SAFETY: Trimming our own surface to the retained painted rows.
-                unsafe { self.pane.surface.Trim(Some(&[keep]))? };
-            }
-        }
-        // SAFETY: Integer offsets keep text crisp.
-        unsafe { self.pane.content.SetOffsetY2(-vp.offset.round())? };
-        Ok(painted)
-    }
-
-    pub fn repaint_rows(
-        &mut self,
-        fonts: &Fonts,
-        icons: &IconCache,
-        entries: &[FileEntry],
-        rows: &[usize],
-        style: &RowStyle,
-    ) -> Result<()> {
-        let mut grid_rows: Vec<usize> = rows.iter().filter_map(|&i| style.row_of(i)).collect();
-        grid_rows.dedup();
-        for row in grid_rows
-            .into_iter()
-            .filter(|r| self.pane.valid.contains(r))
-        {
-            self.paint_row_range(fonts, icons, entries, row..row + 1, style)?;
-        }
-        Ok(())
-    }
-
-    /// Repaints every materialized row in one update (bulk selection changes).
-    pub fn repaint_visible(
-        &mut self,
-        fonts: &Fonts,
-        icons: &IconCache,
-        entries: &[FileEntry],
-        style: &RowStyle,
-    ) -> Result<()> {
-        if self.pane.valid.is_empty() {
-            return Ok(());
-        }
-        self.paint_row_range(fonts, icons, entries, self.pane.valid.clone(), style)
     }
 }

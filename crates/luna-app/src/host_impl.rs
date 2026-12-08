@@ -5,7 +5,18 @@ use super::*;
 /// Longer gaps between frames mean the animation was idle, not that a frame took that long.
 impl HostApp for App {
     fn wants_frames(&self) -> bool {
-        self.vp.is_animating() || self.motion_active() || self.view2.miller.scroll_dirty
+        self.frame_dirty
+            || !self.dirty_rows.is_empty()
+            || self.dirty_list
+            || self.dirty_chrome
+            || self.dirty_toolbar
+            || self.dirty_header
+            || self.dirty_status
+            || self.dirty_preview
+            || self.dirty_tabs
+            || self.vp.is_animating()
+            || self.motion_active()
+            || self.view2.miller.scroll_dirty
     }
 
     fn initial_placement(&self) -> Option<(i32, i32, i32, i32, bool)> {
@@ -13,10 +24,15 @@ impl HostApp for App {
     }
 
     fn tick(&mut self) -> Result<()> {
+        let _perf = crate::perf::busy_span();
         self.tick_frame()
     }
 
     fn resize(&mut self, width: u32, height: u32, scale: f32) -> Result<()> {
+        let _perf = crate::perf::busy_span();
+        if !self.in_sizemove {
+            let _ = self.sync_monitor_gpu(false);
+        }
         let dpi_changed = (scale - self.scene.scale).abs() > f32::EPSILON;
         let first = self.vp.offset / self.vp.row_h.max(1.0);
         if dpi_changed {
@@ -43,6 +59,7 @@ impl HostApp for App {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<LRESULT> {
+        let _perf = crate::perf::busy_span();
         if msg == windows::Win32::UI::WindowsAndMessaging::WM_GETOBJECT {
             return self.uia_wm_getobject(hwnd, wparam, lparam);
         }
@@ -50,23 +67,38 @@ impl HostApp for App {
     }
 
     fn message(&mut self, _hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
+        let _perf = crate::perf::busy_span();
         let (x, y) = mouse_point(lparam);
         match msg {
             WM_SETTINGCHANGE => {
                 // Light/dark app mode or accent colour changed in Windows Settings.
                 palette::refresh();
                 self.apply_theme();
-                self.render()?;
+                self.request_frame();
                 self.refresh_other_pane()?;
                 return Ok(false);
             }
             WM_DEVICECHANGE => {
-                // Drive plugged/unplugged or media changed: refresh This PC & MTP devices.
                 self.drives = places::drives();
                 self.mtp_refresh_devices();
                 self.rebuild_sidebar();
                 self.paint_sidebar()?;
-                self.render()?;
+                self.request_frame();
+                return Ok(false);
+            }
+            windows::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE => {
+                let _ = self.sync_monitor_gpu(true);
+                return Ok(false);
+            }
+            windows::Win32::UI::WindowsAndMessaging::WM_WINDOWPOSCHANGED => {
+                if !self.in_sizemove {
+                    let _ = self.sync_monitor_gpu(false);
+                }
+                return Ok(false);
+            }
+            0x0231 => {
+                // WM_ENTERSIZEMOVE: defer GPU switches until drag completes (WM_EXITSIZEMOVE).
+                self.in_sizemove = true;
                 return Ok(false);
             }
             windows::Win32::UI::WindowsAndMessaging::WM_POWERBROADCAST
@@ -91,7 +123,7 @@ impl HostApp for App {
             WM_CONTEXTMENU => return self.on_context_menu(lparam),
             WM_OPDONE => {
                 self.on_ops_done();
-                self.render()?;
+                self.request_frame();
             }
             conflict_ctl::WM_CONFLICT => self.on_conflict_request()?,
             WM_LISTING => {
@@ -128,10 +160,7 @@ impl HostApp for App {
                     }
                     self.dirty_list = true;
                     self.dirty_chrome = true;
-                    {
-                        let _s = crate::bench_span("listing_render");
-                        self.render()?;
-                    }
+                    self.request_frame();
                     if finished {
                         crate::bench_mark("listing_ready");
                         self.edit_after_listing()?;
@@ -142,68 +171,14 @@ impl HostApp for App {
                     self.refresh_other_pane()?;
                 }
             }
-            WM_MOUSEWHEEL => {
-                // Wheel coordinates are on screen: scroll the pane under the pointer (it takes
-                // focus), and ignore the sidebar.
-                let mut pt = POINT {
-                    x: x as i32,
-                    y: y as i32,
-                };
-                // SAFETY: Converting a local point for our own window.
-                let _ = unsafe { ScreenToClient(self.hwnd, &raw mut pt) };
-                let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
-                if self.settings_open {
-                    self.settings_wheel(delta)?;
-                    return Ok(true);
-                }
-                if pt.x < self.scene.sidebar_w as i32 {
-                    let step = f32::from(delta) / 120.0 * WHEEL_ROWS * 32.0 * self.scene.scale;
-                    self.side_scroll -= step;
-                    self.rebuild_sidebar();
-                    self.side_hover = None;
-                    self.paint_sidebar()?;
-                    self.render()?;
-                    return Ok(true);
-                }
-                self.focus_pane_at(pt.x as f32, pt.y as f32)?;
-                // SAFETY: Reads synchronous modifier state on UI thread alongside the message key-state bit.
-                let ctrl = (wparam.0 & MK_CONTROL) != 0
-                    || unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0;
-                if ctrl
-                    && self.view == crate::layout::View::Grid
-                    && !self.is_home()
-                    && !self.is_recycle()
-                {
-                    let cur = crate::display::opts().thumb_size as i32;
-                    let step = i32::from(delta) / 120 * 16;
-                    let next = (cur + step).clamp(
-                        i32::from(crate::grid::MIN_THUMB_DIP),
-                        i32::from(crate::grid::MAX_THUMB_DIP),
-                    ) as u16;
-                    self.set_thumb_size(next, true)?;
-                    return Ok(true);
-                }
-                if self.miller_wheel(pt.x as f32 - self.scene.list_x() as f32, delta)? {
-                    return Ok(true);
-                }
-                self.start_animation();
-                self.vp
-                    .scroll_by(-f32::from(delta) / 120.0 * WHEEL_ROWS * self.vp.row_h);
-            }
+            WM_MOUSEWHEEL => return self.on_mouse_wheel(x, y, wparam),
             WM_KEYDOWN => {
                 let vk = VIRTUAL_KEY(wparam.0 as u16);
-                let is_ctrl = vk == VK_CONTROL
-                    || vk == windows::Win32::UI::Input::KeyboardAndMouse::VK_LCONTROL
-                    || vk == windows::Win32::UI::Input::KeyboardAndMouse::VK_RCONTROL;
-                if is_ctrl {
+                if is_ctrl_key(vk) {
                     let repeat = (lparam.0 & (1 << 30)) != 0;
                     // SAFETY: Reads synchronous modifier state to ensure Ctrl is pressed alone.
-                    let other_mod = unsafe {
-                        GetKeyState(i32::from(VK_SHIFT.0)) < 0
-                            || GetKeyState(i32::from(
-                                windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU.0,
-                            )) < 0
-                    };
+                    let other_mod =
+                        unsafe { GetKeyState(i32::from(VK_SHIFT.0)) < 0 || GetKeyState(0x12) < 0 };
                     if !repeat && !other_mod {
                         self.ctrl_alone = true;
                     } else if other_mod {
@@ -218,10 +193,7 @@ impl HostApp for App {
             }
             windows::Win32::UI::WindowsAndMessaging::WM_KEYUP => {
                 let vk = VIRTUAL_KEY(wparam.0 as u16);
-                let is_ctrl = vk == VK_CONTROL
-                    || vk == windows::Win32::UI::Input::KeyboardAndMouse::VK_LCONTROL
-                    || vk == windows::Win32::UI::Input::KeyboardAndMouse::VK_RCONTROL;
-                if is_ctrl && self.ctrl_alone {
+                if is_ctrl_key(vk) && self.ctrl_alone {
                     self.ctrl_alone = false;
                     let quick = self
                         .last_ctrl_tap
@@ -229,7 +201,7 @@ impl HostApp for App {
                         .is_some_and(|t| t.elapsed() < Duration::from_millis(400));
                     if quick && !self.overlay_open() && !self.edit.is_active() && !self.is_home() {
                         self.focus_search(true);
-                        self.render()?;
+                        self.request_frame();
                         return Ok(true);
                     }
                     if !quick {
@@ -272,6 +244,9 @@ impl HostApp for App {
                     self.set_thumb_size(px, false)?;
                     return Ok(true);
                 }
+                if self.preview_move(x, y) {
+                    return Ok(true);
+                }
                 self.suggest_hover(x, y)?;
                 if !self.rubber_to(x, y)?
                     && !self.drag_pin(x, y)?
@@ -290,14 +265,14 @@ impl HostApp for App {
             }
             WM_PREVIEW => {
                 self.on_preview_loaded();
-                self.render()?;
+                self.request_frame();
             }
             WM_RECENT => {
                 if let Some(items) = self.recent_rx.try_iter().last() {
                     self.recent = items;
                     self.rebuild_sidebar();
                     self.dirty_chrome = true;
-                    self.render()?;
+                    self.request_frame();
                 }
             }
             watch_ctl::WM_DIRCHANGED => self.on_dir_changed(),
@@ -309,11 +284,18 @@ impl HostApp for App {
                 return Ok(false);
             }
             windows::Win32::UI::WindowsAndMessaging::WM_EXITSIZEMOVE => {
+                self.in_sizemove = false;
+                let _ = self.sync_monitor_gpu(false);
                 self.save_session();
                 return Ok(false);
             }
             windows::Win32::UI::WindowsAndMessaging::WM_CLOSE => {
+                crate::perf::flush_if_due(true);
                 self.flush_session_sync();
+                return Ok(false);
+            }
+            WM_TIMER if wparam.0 == 99 => {
+                crate::perf::flush_if_due(false);
                 return Ok(false);
             }
             WM_TIMER if wparam.0 == session_ctl::SESSION_SAVE_TIMER => {
@@ -324,19 +306,28 @@ impl HostApp for App {
             dnd_ctl::WM_PINDROP => self.on_pin_drop()?,
             WM_TIMER if wparam.0 == dnd_ctl::DROP_REFRESH_TIMER => self.on_dropped(false)?,
             WM_TIMER if wparam.0 == nav_hold::NAV_HOLD_TIMER => self.on_nav_hold_timer()?,
+            WM_TIMER if wparam.0 == scroll_pace::THUMB_SETTLE_TIMER => {
+                self.on_thumb_settle_timer()?;
+            }
             WM_TIMER if wparam.0 == rubber::RUBBER_SCROLL_TIMER => self.on_rubber_timer()?,
             WM_TIMER if wparam.0 == quicklook_ctl::QUICKLOOK_TIMER => self.on_quicklook_timer(),
+            WM_TIMER if wparam.0 == crate::preview_media_ctl::MEDIA_TIMER_ID => {
+                self.on_media_timer();
+                return Ok(true);
+            }
             WM_CAPTURECHANGED | WM_CANCELMODE => {
                 if self.titlebar.pressed.take().is_some() {
                     self.titlebar.hot = None;
                     self.dirty_tabs = true;
-                    let _ = self.render();
+                    self.request_frame();
                 }
                 self.cancel_rubber()?;
                 self.drag.mtp_drag = None;
                 return Ok(false);
             }
             WM_LBUTTONUP => {
+                self.preview_ui.seeking = false;
+                self.preview_ui.vol_dragging = false;
                 if self.end_caption_press(x, y) {
                     return Ok(true);
                 }
@@ -360,7 +351,7 @@ impl HostApp for App {
                 if self.hot.pressed {
                     self.hot.pressed = false;
                     self.dirty_toolbar = true;
-                    self.render()?;
+                    self.request_frame();
                 }
                 if self.drag_grab.take().is_some() {
                     // SAFETY: Releasing the capture taken on mouse down.
@@ -375,10 +366,16 @@ impl HostApp for App {
                 } else {
                     Button::Forward
                 });
-                self.render()?;
+                self.request_frame();
             }
             _ => return Ok(false),
         }
         Ok(true)
     }
+}
+
+fn is_ctrl_key(vk: VIRTUAL_KEY) -> bool {
+    vk == VK_CONTROL
+        || vk == windows::Win32::UI::Input::KeyboardAndMouse::VK_LCONTROL
+        || vk == windows::Win32::UI::Input::KeyboardAndMouse::VK_RCONTROL
 }

@@ -325,7 +325,7 @@ impl App {
                 UpdateMsg::Failed(e) => self.say(crate::i18n::update_failed(&e)),
             }
         }
-        self.render()
+        self.request_frame_ok()
     }
 }
 

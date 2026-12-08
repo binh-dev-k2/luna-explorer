@@ -4,12 +4,14 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::settings;
 use crate::thumbs::{Image, Want};
+use crate::{qoi, settings};
 
-const MAGIC: &[u8; 4] = b"LTH1";
+const MAGIC_LTH1: &[u8; 4] = b"LTH1";
+const MAGIC_LTH2: &[u8; 4] = b"LTH2";
+const MTIME_REFRESH_SECS: u64 = 3600;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ThumbKey<'a> {
@@ -144,7 +146,11 @@ pub fn read_cached(dir: &Path, key: ThumbKey<'_>) -> Option<Image> {
     let mut f = File::open(&p).ok()?;
     let mut buf = Vec::new();
     f.read_to_end(&mut buf).ok()?;
-    if buf.len() < 37 || &buf[..4] != MAGIC {
+    if buf.len() < 37 {
+        return None;
+    }
+    let magic = &buf[..4];
+    if magic != MAGIC_LTH1 && magic != MAGIC_LTH2 {
         return None;
     }
     let stored_mod = u64::from_le_bytes(buf[4..12].try_into().ok()?);
@@ -159,12 +165,6 @@ pub fn read_cached(dir: &Path, key: ThumbKey<'_>) -> Option<Image> {
         return None;
     }
     let stored_path = std::str::from_utf8(&buf[37..p_end]).ok()?;
-    let expected_pixels = (width as usize)
-        .checked_mul(height as usize)?
-        .checked_mul(4)?;
-    if buf.len() != p_end + expected_pixels {
-        return None;
-    }
     if stored_mod != modified
         || stored_size != file_size
         || stored_px != px
@@ -173,15 +173,38 @@ pub fn read_cached(dir: &Path, key: ThumbKey<'_>) -> Option<Image> {
     {
         return None;
     }
-    // Touch modification time asynchronously isn't required; write a tiny mtime bump when needed.
-    let _ = fs::OpenOptions::new()
-        .write(true)
-        .open(&p)
-        .and_then(|file| file.set_modified(std::time::SystemTime::now()));
+    let pixels = if magic == MAGIC_LTH2 {
+        let (dw, dh, dec) = qoi::decode_4ch(&buf[p_end..])?;
+        if dw != width || dh != height {
+            return None;
+        }
+        dec
+    } else {
+        let expected_pixels = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)?;
+        if buf.len() != p_end + expected_pixels {
+            return None;
+        }
+        buf[p_end..].to_vec()
+    };
+    let stale_mtime = f
+        .metadata()
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| SystemTime::now().duration_since(t).ok())
+        .is_some_and(|age| age >= Duration::from_secs(MTIME_REFRESH_SECS));
+    drop(f);
+    if stale_mtime {
+        let _ = fs::OpenOptions::new()
+            .write(true)
+            .open(&p)
+            .and_then(|file| file.set_modified(SystemTime::now()));
+    }
     Some(Image {
         width,
         height,
-        pixels: buf[p_end..].to_vec(),
+        pixels,
     })
 }
 
@@ -194,21 +217,27 @@ pub fn write_cached(dir: &Path, key: ThumbKey<'_>, img: &Image, cfg: &ThumbDiskC
         want,
     } = key;
     let max_bytes = cfg.max_bytes.load(Ordering::Relaxed);
-    if max_bytes == 0 || img.pixels.len() > max_bytes as usize {
+    if max_bytes == 0 {
+        return;
+    }
+    let Some(encoded) = qoi::encode_4ch(img.width, img.height, &img.pixels) else {
+        return;
+    };
+    let path_lower = path.to_lowercase();
+    let new_len = (37 + path_lower.len() + encoded.len()) as u64;
+    if new_len > max_bytes {
         return;
     }
     let _ = fs::create_dir_all(dir);
     cfg.ensure_tracked(dir);
-    let path_lower = path.to_lowercase();
     let p = entry_path(dir, &path_lower, px, want);
     let prev_len = fs::metadata(&p).map_or(0, |m| m.len());
-    let new_len = (37 + path_lower.len() + img.pixels.len()) as u64;
     let tmp = p.with_extension("tmp");
     let Ok(mut f) = File::create(&tmp) else {
         return;
     };
     let ok = (|| -> std::io::Result<()> {
-        f.write_all(MAGIC)?;
+        f.write_all(MAGIC_LTH2)?;
         f.write_all(&modified.to_le_bytes())?;
         f.write_all(&file_size.to_le_bytes())?;
         f.write_all(&px.to_le_bytes())?;
@@ -217,7 +246,7 @@ pub fn write_cached(dir: &Path, key: ThumbKey<'_>, img: &Image, cfg: &ThumbDiskC
         f.write_all(&img.height.to_le_bytes())?;
         f.write_all(&(path_lower.len() as u32).to_le_bytes())?;
         f.write_all(path_lower.as_bytes())?;
-        f.write_all(&img.pixels)?;
+        f.write_all(&encoded)?;
         Ok(())
     })();
     drop(f);

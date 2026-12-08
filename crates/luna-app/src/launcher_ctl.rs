@@ -141,7 +141,7 @@ impl App {
     pub(super) fn close_launcher(&mut self) -> Result<()> {
         self.launcher = None;
         self.dirty_chrome = true;
-        self.render()
+        self.request_frame_ok()
     }
 
     /// `WM_HOTKEY`: bring this window forward and open the launcher.
@@ -193,7 +193,7 @@ impl App {
                 .view(avail, |t| luna_ui::measure(dwrite, font, t).unwrap_or(0.0));
         }
         self.dirty_chrome = true;
-        self.render()
+        self.request_frame_ok()
     }
 
     /// Keys while open (all swallowed). `None` when closed and the key isn't Ctrl+K.
@@ -221,7 +221,7 @@ impl App {
                     }
                 }
                 self.dirty_chrome = true;
-                self.render()
+                self.request_frame_ok()
             }
             VK_RETURN => self.run_launcher(None, ctrl),
             _ => {
@@ -284,7 +284,7 @@ impl App {
                     l.hot = Some(i);
                 }
                 self.dirty_chrome = true;
-                self.render()?;
+                self.request_frame();
             }
         }
         Ok(true)
@@ -310,7 +310,7 @@ impl App {
             .and_then(|&i| l.items.get(i))
             .cloned()
         else {
-            return self.render();
+            return self.request_frame_ok();
         };
         self.record_launcher_pick(&item.path);
         if reveal {
@@ -326,7 +326,7 @@ impl App {
                         reveal: true,
                     });
                 }
-                return self.render();
+                return self.request_frame_ok();
             }
         }
         match item.kind {
@@ -346,7 +346,7 @@ impl App {
                 };
             }
         }
-        self.render()
+        self.request_frame_ok()
     }
 
     /// Paints the launcher overlay. `false` when closed.

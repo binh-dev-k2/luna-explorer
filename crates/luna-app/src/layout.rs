@@ -257,6 +257,8 @@ pub enum Hit {
     PreviewToggle,
     /// Close button in the top-right corner of the preview pane.
     PreviewClose,
+    /// Interactive interior of the preview pane.
+    PreviewArea,
     /// Status bar toggle for split view.
     SplitToggle,
     Nothing,

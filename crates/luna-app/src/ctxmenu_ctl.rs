@@ -167,7 +167,7 @@ impl App {
             hot: None,
         });
         self.paint_menu()?;
-        self.render()
+        self.request_frame_ok()
     }
 
     fn close_menu(&mut self) -> Result<()> {
@@ -224,7 +224,7 @@ impl App {
             if m.hot != hot {
                 m.hot = hot;
                 self.paint_menu()?;
-                self.render()?;
+                self.request_frame();
             }
         }
         Ok(true)
@@ -246,7 +246,7 @@ impl App {
                 });
                 if !inside {
                     self.close_menu()?;
-                    self.render()?;
+                    self.request_frame();
                 }
             }
         }
@@ -257,14 +257,14 @@ impl App {
     pub(super) fn menu_key(&mut self, vk: VIRTUAL_KEY) -> Option<Result<bool>> {
         let m = self.menu.as_mut()?;
         let r = match vk {
-            VK_ESCAPE => self.close_menu().and_then(|()| self.render()),
+            VK_ESCAPE => self.close_menu().and_then(|()| self.request_frame_ok()),
             VK_UP | VK_DOWN => {
                 let down = vk == VK_DOWN;
                 m.hot = match &m.kind {
                     MenuKind::Files { items, .. } => ctxmenu::step(items, m.hot, down),
                     MenuKind::Custom { items, .. } => popup_menu::step(items, m.hot, down),
                 };
-                self.paint_menu().and_then(|()| self.render())
+                self.paint_menu().and_then(|()| self.request_frame_ok())
             }
             VK_RETURN | VK_SPACE => match m.hot {
                 Some(i) => self.run_menu_entry(i),
@@ -286,7 +286,7 @@ impl App {
         };
         // Hide it on screen now: some commands (the shell menu, Properties) run modal loops.
         self.paint_menu()?;
-        self.render()?;
+        self.request_frame();
         match m.kind {
             MenuKind::Files {
                 items,
@@ -295,13 +295,13 @@ impl App {
                 on_items,
             } => {
                 let Some(Some(act)) = items.get(i).copied() else {
-                    return self.render();
+                    return self.request_frame_ok();
                 };
                 self.run_file_act(act, &names, at, on_items)?;
             }
             MenuKind::Custom { items, action } => {
                 let Some(Some(item)) = items.get(i) else {
-                    return self.render();
+                    return self.request_frame_ok();
                 };
                 if !item.enabled {
                     return Ok(());
@@ -314,7 +314,7 @@ impl App {
             }
         }
         self.dirty_chrome = true;
-        self.render()
+        self.request_frame_ok()
     }
 
     fn run_file_act(

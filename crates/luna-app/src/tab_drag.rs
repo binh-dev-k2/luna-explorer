@@ -77,7 +77,7 @@ impl App {
             self.active_tab = active_after_move(self.active_tab, d.index, target);
             d.index = target;
             self.dirty_tabs = true;
-            self.render()?;
+            self.request_frame();
         }
         self.tab_drag = Some(d);
         Ok(true)
@@ -97,7 +97,7 @@ impl App {
             let at = unsafe { GetCursorPos(&raw mut at) }.ok().map(|()| at);
             self.open_window_at(&path, at);
             self.close_tab(d.index)?;
-            self.render()?;
+            self.request_frame();
         }
         Ok(true)
     }

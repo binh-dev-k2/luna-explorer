@@ -63,7 +63,7 @@ impl App {
                 reply: Some(req.reply),
             });
             self.dirty_chrome = true;
-            self.render()?;
+            self.request_frame();
         }
         Ok(())
     }
@@ -95,7 +95,7 @@ impl App {
             if d.hot != next {
                 d.hot = next;
                 self.dirty_chrome = true;
-                return self.render();
+                return self.request_frame_ok();
             }
         }
         Ok(())
@@ -119,7 +119,7 @@ impl App {
                     d.focus = ConflictHit::ApplyAll;
                 }
                 self.dirty_chrome = true;
-                self.render()
+                self.request_frame_ok()
             }
             Some(h_btn) => self.resolve_conflict_hit(h_btn),
             None => Ok(()),
@@ -151,19 +151,19 @@ impl App {
                 let step = if vk == VK_LEFT { order.len() - 1 } else { 1 };
                 d.focus = order[(cur + step) % order.len()];
                 self.dirty_chrome = true;
-                return Some(self.render().map(|()| true));
+                return Some(self.request_frame_ok().map(|()| true));
             }
             VK_SPACE if d.focus == ConflictHit::ApplyAll => {
                 d.apply_all = !d.apply_all;
                 self.dirty_chrome = true;
-                return Some(self.render().map(|()| true));
+                return Some(self.request_frame_ok().map(|()| true));
             }
             VK_RETURN | VK_SPACE => {
                 let f = d.focus;
                 if f == ConflictHit::ApplyAll {
                     d.apply_all = !d.apply_all;
                     self.dirty_chrome = true;
-                    return Some(self.render().map(|()| true));
+                    return Some(self.request_frame_ok().map(|()| true));
                 }
                 return Some(self.resolve_conflict_hit(f).map(|()| true));
             }
@@ -187,7 +187,7 @@ impl App {
             let _ = reply.send((choice, dlg.apply_all));
         }
         self.dirty_chrome = true;
-        self.render()?;
+        self.request_frame();
         self.on_conflict_request()
     }
 }

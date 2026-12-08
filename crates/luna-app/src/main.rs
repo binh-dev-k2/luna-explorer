@@ -18,8 +18,18 @@ mod model;
 mod nav;
 mod paint;
 mod paint_rows;
+mod perf;
 mod popup_menu;
+mod preview_font_view;
+mod preview_hex_view;
+mod preview_interact;
+mod preview_md_view;
+mod preview_media_ctl;
+mod preview_media_view;
 mod preview_pane;
+mod preview_sign_view;
+mod preview_ui_state;
+mod preview_zip_view;
 mod quicklook;
 mod recycle;
 mod scene;
@@ -126,6 +136,7 @@ pub(crate) fn bench_span(label: &'static str) -> BenchSpan {
 }
 
 fn main() {
+    perf::init();
     if let Some(p) = std::env::var_os("LUNA_BENCH").filter(|v| !v.is_empty()) {
         let _ = BENCH_START.set((Instant::now(), p.to_string_lossy().into_owned()));
     }
@@ -137,9 +148,23 @@ fn main() {
     if let Some(code) = setup::run(&args) {
         std::process::exit(code);
     }
-    // Start low-power DXGI/D3D11 and shell-icon prewarming in parallel with COM init,
-    // window creation and prefs loading.
-    let mut d3d_job = Some(luna_render::spawn_d3d());
+    let at = args.iter().find_map(|a| app::parse_at(a));
+    // Start DXGI/D3D11 (guessing monitor from `--at` or saved placement) and shell-icon
+    // prewarming in parallel with COM init, window creation and prefs loading.
+    let mut d3d_job = Some(luna_render::spawn_d3d_with_guess(move || {
+        if let Some((x, y)) = at {
+            return luna_render::monitor_from_point(x, y).0 as isize;
+        }
+        if let Some(rect) = luna_core::session::default_path()
+            .as_deref()
+            .map(luna_core::session::SessionState::load)
+            .and_then(|s| s.window)
+        {
+            return luna_render::monitor_from_rect(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h)
+                .0 as isize;
+        }
+        luna_render::monitor_from_point(0, 0).0 as isize
+    }));
     let mut icon_job = Some(icons::spawn_early());
     // SAFETY: Initializes OLE (COM STA plus drag and drop/clipboard) once on the UI thread.
     let _ = unsafe { OleInitialize(None) };
@@ -152,7 +177,6 @@ fn main() {
         luna_core::shell_windows::LaunchTarget::Folder(f) => (f, None, true),
         luna_core::shell_windows::LaunchTarget::SelectFile { dir, name } => (dir, Some(name), true),
     };
-    let at = args.iter().find_map(|a| app::parse_at(a));
     let open_launcher = args.iter().any(|a| a == "--launcher");
     let result = luna_ui::host::run(
         w!("LunaExplorerMain"),
@@ -175,9 +199,11 @@ fn main() {
         },
     );
     if let Err(e) = result {
+        perf::flush_if_due(true);
         eprintln!("luna failed: {e}");
         std::process::exit(1);
     }
+    perf::flush_if_due(true);
 }
 
 #[cfg(test)]

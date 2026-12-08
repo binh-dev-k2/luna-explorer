@@ -115,6 +115,6 @@ impl App {
     /// Timeout: show whatever state we have (usually "Loading…").
     pub(super) fn on_nav_hold_timer(&mut self) -> Result<()> {
         self.end_frame_hold();
-        self.render()
+        self.request_frame_ok()
     }
 }

@@ -74,7 +74,7 @@ impl App {
         if let Some(dir) = target {
             self.open_terminal(&dir);
         }
-        self.render()
+        self.request_frame_ok()
     }
 
     /// Windows Terminal when installed, otherwise PowerShell, started in `dir`.
@@ -103,7 +103,7 @@ impl App {
         use crate::ctxmenu::Act;
         use luna_core::shellx;
         if matches!(act, Act::Compress | Act::Extract) && self.guard_zip_writable() {
-            let _ = self.render();
+            self.request_frame();
             return;
         }
         let dir = self.model.path.clone();
@@ -218,7 +218,7 @@ impl App {
             self.flash = Some(e.to_string());
             self.dirty_status = true;
         }
-        self.render()
+        self.request_frame_ok()
     }
 
     /// Shows the native shell menu at screen point `at` for the selection, or the folder

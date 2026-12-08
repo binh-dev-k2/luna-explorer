@@ -316,7 +316,7 @@ impl App {
             }
             _ => return None,
         };
-        Some(result.and_then(|()| self.render()).map(|()| true))
+        Some(result.and_then(|()| self.request_frame_ok()).map(|()| true))
     }
 
     /// Middle click: close a tab, or open a folder row in a background tab.
@@ -337,6 +337,6 @@ impl App {
             }
             _ => return Ok(()),
         }
-        self.render()
+        self.request_frame_ok()
     }
 }

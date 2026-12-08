@@ -161,7 +161,7 @@ impl App {
         sources: Vec<String>,
     ) -> windows::core::Result<()> {
         self.mtp_upload_from_pc(sources, dest);
-        self.render()
+        self.request_frame_ok()
     }
 
     pub(in crate::app) fn mtp_create_folder(&mut self) {

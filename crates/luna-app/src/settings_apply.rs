@@ -60,41 +60,41 @@ impl App {
                 self.flash = Some("Folder size cache cleared".to_owned());
                 self.dirty_list = true;
                 self.dirty_chrome = true;
-                return self.render();
+                return self.request_frame_ok();
             }
             Choice::ClearThumbCache => {
                 self.clear_disk_thumb_cache();
                 self.flash = Some("Thumbnail disk cache cleared".to_owned());
                 self.dirty_list = true;
                 self.dirty_chrome = true;
-                return self.render();
+                return self.request_frame_ok();
             }
             Choice::SearchIndex(on) => {
                 self.set_search_index(on);
                 self.sync_settings_springs(false);
-                return self.render();
+                return self.request_frame_ok();
             }
             Choice::Autostart(on) => {
                 self.set_autostart(on);
                 self.refresh_system_display_opts();
                 self.sync_settings_springs(false);
-                return self.render();
+                return self.request_frame_ok();
             }
             Choice::DefaultFm(on) => {
                 self.set_default_fm(on);
-                return self.render();
+                return self.request_frame_ok();
             }
             Choice::RestoreExplorer => {
                 self.restore_explorer();
-                return self.render();
+                return self.request_frame_ok();
             }
             Choice::Install => {
                 self.install_app();
-                return self.render();
+                return self.request_frame_ok();
             }
             Choice::Updates => {
                 self.update_clicked();
-                return self.render();
+                return self.request_frame_ok();
             }
             Choice::ResetColumns => return self.reset_columns(),
             Choice::SidebarToggle(sec) => {
@@ -113,39 +113,39 @@ impl App {
             }
             Choice::IndexPaused(paused) => {
                 self.set_index_paused(paused);
-                return self.render();
+                return self.request_frame_ok();
             }
             Choice::ExcludeFolder => {
                 self.add_exclude_folder();
-                return self.render();
+                return self.request_frame_ok();
             }
             Choice::ReincludeFolder(idx) => {
                 self.reinclude_exclude_folder(idx);
-                return self.render();
+                return self.request_frame_ok();
             }
             Choice::ResetExcludesRebuild => {
                 self.reset_excludes_and_rebuild();
-                return self.render();
+                return self.request_frame_ok();
             }
             Choice::RebuildIndex => {
                 self.rebuild_index();
-                return self.render();
+                return self.request_frame_ok();
             }
             Choice::ClearIndexOff => {
                 self.clear_index_off();
-                return self.render();
+                return self.request_frame_ok();
             }
             Choice::ClearTypedHistory => {
                 self.clear_typed_history();
                 self.flash = Some(crate::i18n::ts("Typed history cleared").to_owned());
                 self.dirty_status = true;
-                return self.render();
+                return self.request_frame_ok();
             }
             Choice::ClearSearchHistory => {
                 self.clear_search_history();
                 self.flash = Some(crate::i18n::ts("Search history cleared").to_owned());
                 self.dirty_status = true;
-                return self.render();
+                return self.request_frame_ok();
             }
             Choice::RecordHotkey => {
                 self.recording_hotkey = !self.recording_hotkey;
@@ -153,13 +153,13 @@ impl App {
                     crate::i18n::ts("Press shortcut (Esc cancel, Backspace reset)").to_owned()
                 });
                 self.dirty_chrome = true;
-                return self.render();
+                return self.request_frame_ok();
             }
             Choice::ResetHotkey => {
                 self.apply_hotkey_spec(luna_core::hotkey::HotkeySpec::default());
                 self.flash = Some(crate::i18n::ts("Launcher shortcut reset").to_owned());
                 self.dirty_status = true;
-                return self.render();
+                return self.request_frame_ok();
             }
             Choice::Tab(_) | Choice::Close => return Ok(()),
         }
@@ -297,7 +297,7 @@ impl App {
         }
         self.dirty_list = true;
         self.dirty_chrome = true;
-        self.render()?;
+        self.request_frame();
         if d.hidden != old.hidden && self.scene.split {
             self.focus_other()?;
             self.reload(None);

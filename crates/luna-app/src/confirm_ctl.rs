@@ -55,7 +55,7 @@ impl App {
 
     fn render_confirm(&mut self) -> Result<()> {
         self.dirty_chrome = true;
-        self.render()
+        self.request_frame_ok()
     }
 
     fn open_confirm(

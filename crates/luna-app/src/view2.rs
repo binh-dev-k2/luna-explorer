@@ -135,7 +135,7 @@ impl App {
         self.vp.jump_to(0.0);
         self.dirty_list = true;
         self.dirty_chrome = true;
-        self.render()
+        self.request_frame_ok()
     }
 
     pub(super) fn toggle_group_header(&mut self, key: &str) -> Result<()> {
@@ -146,7 +146,7 @@ impl App {
         self.vp.count = self.virtual_rows();
         self.vp.reclamp();
         self.dirty_list = true;
-        self.render()
+        self.request_frame_ok()
     }
 
     pub(super) fn set_thumb_size(&mut self, px: u16, save: bool) -> Result<()> {
@@ -168,7 +168,7 @@ impl App {
                 self.dirty_status = true;
             }
         }
-        self.render()
+        self.request_frame_ok()
     }
 
     pub(super) fn slider_size_at(&self, lx: f32) -> u16 {
@@ -212,8 +212,7 @@ impl App {
             .map(|(i, _)| i)
             .collect();
         if !rows.is_empty() {
-            self.repaint_rows(&rows)?;
-            self.render()?;
+            self.queue_row_repaint(&rows);
         }
         Ok(())
     }
@@ -298,6 +297,6 @@ impl App {
                 return self.open_tag_picker(ax, ay);
             }
         }
-        self.render()
+        self.request_frame_ok()
     }
 }

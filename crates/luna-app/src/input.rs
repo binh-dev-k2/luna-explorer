@@ -44,7 +44,7 @@ impl App {
         }
         if vk == VK_ESCAPE && self.view2.tags.popup.is_some() {
             self.dismiss_tag_popup()?;
-            return self.render().map(|()| true);
+            return self.request_frame_ok().map(|()| true);
         }
         if let Some(action) =
             classify_alt_key(vk, ctrl, alt, self.overlay_open(), self.search_active)
@@ -54,18 +54,18 @@ impl App {
                 AltKeyAction::Properties => self.show_properties().map(|()| true),
                 AltKeyAction::Preview => self
                     .toggle_preview()
-                    .and_then(|()| self.render())
+                    .and_then(|()| self.request_frame_ok())
                     .map(|()| true),
                 AltKeyAction::Nav(button) => {
                     self.press(button);
-                    self.render().map(|()| true)
+                    self.request_frame_ok().map(|()| true)
                 }
                 AltKeyAction::PassToSystem => Ok(false),
             };
         }
         if vk == VK_F1 || (self.shortcuts_open && vk == VK_ESCAPE) {
             self.toggle_shortcuts();
-            return self.render().map(|()| true);
+            return self.request_frame_ok().map(|()| true);
         }
         if self.shortcuts_open {
             return Ok(true);
@@ -75,11 +75,14 @@ impl App {
             return self.search_key(vk, ctrl).unwrap_or(Ok(false));
         }
         if vk == VK_ESCAPE && self.mtp_cancel_transfer() {
-            return self.render().map(|()| true);
+            return self.request_frame_ok().map(|()| true);
         }
         if vk == VK_ESCAPE && self.model.searching.is_some() {
             // Esc in the result list also leaves the recursive search.
             return self.end_deep_search().map(|()| true);
+        }
+        if self.preview_key(vk) {
+            return Ok(true);
         }
         if vk == VK_SPACE && !ctrl && crate::display::opts().quick_preview_space {
             self.toggle_quicklook();
@@ -94,13 +97,13 @@ impl App {
         if ctrl && vk == VK_OEM_5 {
             return self
                 .toggle_split()
-                .and_then(|()| self.render())
+                .and_then(|()| self.request_frame_ok())
                 .map(|()| true);
         }
         if (vk == VK_F6 || (vk == VK_TAB && !ctrl)) && self.scene.split {
             return self
                 .focus_other()
-                .and_then(|()| self.render())
+                .and_then(|()| self.request_frame_ok())
                 .map(|()| true);
         }
         if let Some(r) = self.tab_key(vk, ctrl) {
@@ -111,7 +114,7 @@ impl App {
         }
         if ctrl && (vk.0 == u16::from(b'F') || vk.0 == u16::from(b'E')) {
             self.focus_search(true);
-            return self.render().map(|()| true);
+            return self.request_frame_ok().map(|()| true);
         }
         if vk == VK_ESCAPE && !self.model.filter().is_empty() {
             self.focus_search(true);
@@ -188,7 +191,7 @@ impl App {
 
     pub(super) fn act(&mut self, f: impl FnOnce(&mut Self)) -> Result<bool> {
         f(self);
-        self.render().map(|()| true)
+        self.request_frame_ok().map(|()| true)
     }
 
     pub(super) fn on_char(&mut self, ch: char) -> Result<bool> {
@@ -206,6 +209,9 @@ impl App {
         }
         if self.search_active {
             return self.search_char(ch);
+        }
+        if self.preview_char(ch) {
+            return Ok(true);
         }
         if self.is_home() && !ch.is_control() && ch != ' ' && !self.overlay_open() {
             return self.open_launcher_with(ch).map(|()| true);

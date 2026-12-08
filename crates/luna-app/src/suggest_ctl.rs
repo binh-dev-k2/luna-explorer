@@ -108,7 +108,7 @@ impl App {
         };
         self.end_edit()?;
         self.go_to_typed(&target);
-        self.render()
+        self.request_frame_ok()
     }
 
     /// Hover highlight in the list.
@@ -120,7 +120,7 @@ impl App {
         if hot.is_some() && hot != self.edit.pick {
             self.edit.pick = hot;
             self.paint_suggestions()?;
-            self.render()?;
+            self.request_frame();
         }
         Ok(())
     }

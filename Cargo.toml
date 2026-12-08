@@ -12,6 +12,10 @@ windows-core = "0.62"
 windows-numerics = "0.3"
 tempfile = "3"
 regex = "1"
+pulldown-cmark = { version = "0.13", default-features = false }
+sha2 = "0.10"
+flate2 = "1.1"
+ttf-parser = "0.25"
 
 [workspace.dependencies.windows]
 version = "0.62"
@@ -62,6 +66,11 @@ features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_System_Power",
+    "Win32_Media_MediaFoundation",
+    "Win32_Security_WinTrust",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Storage_EnhancedStorage",
 ]
 
 [profile.release]

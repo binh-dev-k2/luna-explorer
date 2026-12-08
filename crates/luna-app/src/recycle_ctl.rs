@@ -106,7 +106,7 @@ impl App {
         }
         self.dirty_list = true;
         self.dirty_chrome = true;
-        self.render()
+        self.request_frame_ok()
     }
 
     /// Filters and sorts cached `recycle.all` into `recycle.visible` and `model.entries`.
@@ -241,7 +241,7 @@ impl App {
             };
             self.flash = Some(msg);
             self.dirty_status = true;
-            let _ = self.render();
+            self.request_frame();
         }
     }
 }

@@ -293,7 +293,7 @@ impl App {
         if was_battery != active {
             self.dirty_status = true;
             self.dirty_chrome = true;
-            self.render()?;
+            self.request_frame();
         }
         Ok(())
     }
@@ -324,7 +324,7 @@ impl App {
         if self.launcher_open() {
             self.launcher_changed()?;
         }
-        self.render()
+        self.request_frame_ok()
     }
 }
 

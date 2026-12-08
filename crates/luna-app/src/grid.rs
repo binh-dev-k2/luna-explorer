@@ -113,7 +113,8 @@ pub fn paint_tile(
     crate::paint::row_band(p, tile, i, st);
     let (bw, bh) = (g.thumb_w, g.thumb_h);
     let (bx, by) = (x0 + (g.tile_w - bw) / 2.0, y0 + 10.0 * s);
-    match thumbnail(p, icons, e, st, bw) {
+    let thumb_key_px = luna_core::thumbs::pack_box(bw.round() as u32, bh.round() as u32);
+    match thumbnail(p, icons, e, st, thumb_key_px) {
         Some(bmp) => fit(p, &bmp, (bx, by, bx + bw, by + bh)),
         None => {
             let icon = g.icon_px;
@@ -191,7 +192,7 @@ fn thumbnail(
     icons: &IconCache,
     e: &FileEntry,
     st: &RowStyle,
-    px: f32,
+    packed_px: u32,
 ) -> Option<ID2D1Bitmap1> {
     if e.is_dir
         || st.dir == crate::home::HOME
@@ -203,7 +204,7 @@ fn thumbnail(
     let full = path::join(st.dir, &e.name);
     icons
         .thumbs
-        .get(p.dc, &full, e.modified, px.round() as u32, Want::Thumb)
+        .get(p.dc, &full, e.modified, packed_px, Want::Thumb)
 }
 
 /// Draws `bmp` scaled to fit the box (never enlarged), centred, with a hairline frame.

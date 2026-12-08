@@ -137,7 +137,7 @@ impl App {
             hover: None,
         });
         self.paint_tag_popup()?;
-        self.render()
+        self.request_frame_ok()
     }
 
     pub(super) fn dismiss_tag_popup(&mut self) -> Result<()> {
@@ -192,7 +192,7 @@ impl App {
         if hit != pop.hover {
             pop.hover = hit;
             self.paint_tag_popup()?;
-            self.render()?;
+            self.request_frame();
         }
         Ok(true)
     }
@@ -209,7 +209,7 @@ impl App {
         let (px, py, paths) = (pop.x, pop.y, pop.paths.clone());
         let Some(hit) = hit else {
             self.dismiss_tag_popup()?;
-            self.render()?;
+            self.request_frame();
             return Ok(true);
         };
         match hit {
@@ -246,7 +246,7 @@ impl App {
         }
         self.dismiss_tag_popup()?;
         self.refresh_after_tag_change();
-        self.render()?;
+        self.request_frame();
         Ok(true)
     }
 
@@ -267,14 +267,14 @@ impl App {
         {
             self.dismiss_tag_popup()?;
             self.navigate(HOME.to_owned(), true);
-            return self.render();
+            return self.request_frame_ok();
         }
         if let Some(pop) = &mut self.view2.tags.popup {
             pop.hover = None;
         }
         self.refresh_after_tag_change();
         self.paint_tag_popup()?;
-        self.render()
+        self.request_frame_ok()
     }
 
     pub(super) fn refresh_after_tag_change(&mut self) {

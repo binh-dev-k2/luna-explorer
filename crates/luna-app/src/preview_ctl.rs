@@ -1,5 +1,8 @@
 //! Preview pane control: open/close, follow the selection, load content off the UI thread.
 
+#[path = "preview_ctl_events.rs"]
+mod events;
+
 use super::*;
 use crate::preview_pane::{PaneInfo, DECODE_PX};
 use luna_core::preview::Preview;
@@ -31,6 +34,8 @@ impl App {
         self.preview_close_hot = false;
         self.preview_for = None;
         self.preview_open = false;
+        self.stop_media_player();
+        self.preview_ui.focused = false;
         if self.is_columns_view() {
             if self.view2.miller.show_preview {
                 self.view2.miller.show_preview = false;
@@ -96,17 +101,24 @@ impl App {
 
     /// Starts loading the target if it changed. Details show immediately; media arrives later.
     pub(super) fn update_preview(&mut self) {
+        self.update_preview_inner(false);
+    }
+
+    pub(super) fn update_preview_inner(&mut self, force_reload: bool) {
         let miller_preview = self.is_columns_view() && self.view2.miller.show_preview;
         if (!self.scene.preview_open && !miller_preview) || self.is_recycle() || self.is_home() {
+            self.stop_media_player();
             return;
         }
         let pair = self.preview_target_and_path();
         let path = pair.as_ref().map(|(_, p)| p.clone());
-        if path == self.preview_for {
+        if !force_reload && path == self.preview_for {
             return;
         }
         self.preview_for = path.clone();
         self.preview = Preview::None;
+        self.stop_media_player();
+        self.preview_ui.reset_for_new_file(force_reload);
         self.preview_gen += 1;
         self.dirty_preview = true;
         if self.is_columns_view() {
@@ -136,10 +148,14 @@ impl App {
             self.preview_gen,
             self.hwnd.0 as usize,
         );
-        let (pretty, markdown) = (opts.preview_pretty, opts.preview_markdown);
+        let (pretty, markdown, force_hex) = (
+            opts.preview_pretty,
+            opts.preview_markdown,
+            self.preview_ui.force_hex,
+        );
         std::thread::spawn(move || {
-            // SAFETY: The worker owns its COM apartment for WIC decoding.
-            let _ = unsafe {
+            // SAFETY: The worker owns its COM apartment for WIC/shell decoding.
+            let init = unsafe {
                 windows::Win32::System::Com::CoInitializeEx(
                     None,
                     windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
@@ -148,8 +164,12 @@ impl App {
             // A closed receiver only means the window is gone.
             let _ = tx.send((
                 gen,
-                luna_core::preview::load_with_options(&path, &ext, DECODE_PX, pretty, markdown),
+                luna_core::preview::load_rich(&path, &ext, DECODE_PX, pretty, markdown, force_hex),
             ));
+            if init.is_ok() {
+                // SAFETY: Balances CoInitializeEx above.
+                unsafe { windows::Win32::System::Com::CoUninitialize() };
+            }
             // SAFETY: Posting to our window from a worker thread.
             let _ = unsafe {
                 PostMessageW(
@@ -208,10 +228,80 @@ impl App {
         });
     }
 
-    /// Applies a finished load if it is still the current request.
+    pub(super) fn stop_media_player(&mut self) {
+        if self.media_player.take().is_some() {
+            // SAFETY: Stops media frame timer cleanly on our window.
+            let _ = unsafe { KillTimer(Some(self.hwnd), crate::preview_media_ctl::MEDIA_TIMER_ID) };
+            let _ = self.scene.hide_preview_video();
+        }
+    }
+
+    /// Applies a finished load or background SHA-256 / ZIP entry update.
     pub(super) fn on_preview_loaded(&mut self) {
+        if crate::preview_interact::poll_background(&mut self.preview_ui) {
+            self.dirty_preview = true;
+        }
+        if let Some(ref mut pl) = self.media_player {
+            if pl.tick() {
+                self.dirty_preview = true;
+            }
+        }
         while let Ok((gen, data)) = self.preview_rx.try_recv() {
             if gen == self.preview_gen {
+                self.stop_media_player();
+                let opts = crate::display::opts();
+                match &data {
+                    Preview::Video { path } => {
+                        let pw = (self.scene.preview_w.max(240) as f32 - 32.0 * self.scene.scale)
+                            .max(120.0) as u32;
+                        let ph = ((pw as f32 * 9.0 / 16.0).clamp(130.0, 300.0)) as u32;
+                        self.media_player = crate::preview_media_ctl::MediaPlayer::open(
+                            &self.gpu,
+                            Some(self.scene.preview_video_visual()),
+                            (pw, ph),
+                            path,
+                            true,
+                            opts.preview_mute_video,
+                            self.hwnd,
+                            WM_PREVIEW,
+                        );
+                        if self.media_player.is_some() {
+                            // SAFETY: 33ms frame poll for GPU swapchain blit without full-window redraw.
+                            unsafe {
+                                SetTimer(
+                                    Some(self.hwnd),
+                                    crate::preview_media_ctl::MEDIA_TIMER_ID,
+                                    33,
+                                    None,
+                                )
+                            };
+                        }
+                    }
+                    Preview::Audio(meta) => {
+                        self.media_player = crate::preview_media_ctl::MediaPlayer::open(
+                            &self.gpu,
+                            None,
+                            (2, 2),
+                            &meta.path,
+                            false,
+                            opts.preview_mute_video,
+                            self.hwnd,
+                            WM_PREVIEW,
+                        );
+                        if self.media_player.is_some() {
+                            // SAFETY: Polls MediaEngine events & time updates cleanly.
+                            unsafe {
+                                SetTimer(
+                                    Some(self.hwnd),
+                                    crate::preview_media_ctl::MEDIA_TIMER_ID,
+                                    33,
+                                    None,
+                                )
+                            };
+                        }
+                    }
+                    _ => {}
+                }
                 self.preview = data;
                 self.dirty_preview = true;
                 if self.is_columns_view() {
@@ -225,17 +315,30 @@ impl App {
         if !self.scene.preview_open {
             return Ok(());
         }
-        let entry = self.preview_target();
-        let info = PaneInfo {
-            entry,
-            preview: &self.preview,
-            is_network: self
-                .model
-                .path
-                .eq_ignore_ascii_case(crate::recycle::NETWORK_SHELL),
-            close_hot: self.preview_close_hot,
+        let entry = self.preview_target().cloned();
+        let is_net = self
+            .model
+            .path
+            .eq_ignore_ascii_case(crate::recycle::NETWORK_SHELL);
+        let mut ui = std::mem::take(&mut self.preview_ui);
+        let vr = {
+            let mut info = PaneInfo {
+                entry: entry.as_ref(),
+                preview: &self.preview,
+                is_network: is_net,
+                close_hot: self.preview_close_hot,
+                ui: &mut ui,
+                player: self.media_player.as_ref(),
+            };
+            self.scene
+                .paint_preview(&self.gpu, &self.fonts, &self.icons, &mut info)?
         };
-        self.scene
-            .paint_preview(&self.gpu, &self.fonts, &self.icons, &info)
+        self.preview_ui = ui;
+        if let (Some(ref mut pl), Some(r)) = (&mut self.media_player, vr) {
+            let pw = (r.right - r.left).max(2.0).round() as u32;
+            let ph = (r.bottom - r.top).max(2.0).round() as u32;
+            let _ = pl.ensure_swapchain(&self.gpu, self.scene.preview_video_visual(), pw, ph);
+        }
+        Ok(())
     }
 }

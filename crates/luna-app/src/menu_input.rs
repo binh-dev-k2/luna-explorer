@@ -84,7 +84,7 @@ impl App {
         };
         if extended && !self.is_recycle() && crate::display::opts().shell_extensions {
             self.context_menu(at, on_items, true);
-            return self.render().map(|()| true);
+            return self.request_frame_ok().map(|()| true);
         }
         self.open_menu(at, on_items).map(|()| true)
     }

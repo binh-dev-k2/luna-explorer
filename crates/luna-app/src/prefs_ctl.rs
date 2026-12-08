@@ -296,7 +296,7 @@ impl App {
             }
             self.rebuild_sidebar();
             self.paint_sidebar()?;
-            self.render()?;
+            self.request_frame();
         }
         Ok(())
     }
@@ -333,7 +333,7 @@ impl App {
         if added == 0 {
             self.flash = Some("Only folders can be pinned".to_owned());
             self.dirty_status = true;
-            return self.render();
+            return self.request_frame_ok();
         }
         self.save_pins(pins);
         self.flash = Some(if added == 1 {
@@ -341,7 +341,7 @@ impl App {
         } else {
             crate::i18n::pinned_n(added)
         });
-        self.render()
+        self.request_frame_ok()
     }
 
     /// Mouse down on a pinned sidebar folder: it may be dragged to a new position.
@@ -388,7 +388,7 @@ impl App {
             self.save_pins(pins);
             self.side_drag = Some(to);
             self.side_hover = Some(sidebar::SideHit::Item(to));
-            self.render()?;
+            self.request_frame();
         }
         Ok(true)
     }

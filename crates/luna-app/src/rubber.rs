@@ -270,7 +270,7 @@ impl App {
         if crate::quicklook::is_open() {
             self.quicklook_follow();
         }
-        self.render()
+        self.request_frame_ok()
     }
 
     /// Mouse up: finish the band. Returns `false` when none was active.

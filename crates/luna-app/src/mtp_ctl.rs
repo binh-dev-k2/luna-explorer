@@ -100,7 +100,7 @@ impl App {
         self.rebuild_sidebar();
         self.paint_sidebar()?;
         self.dirty_chrome = true;
-        self.render()
+        self.request_frame_ok()
     }
 
     pub(super) fn on_mtp_progress(&mut self) -> Result<()> {
@@ -143,7 +143,7 @@ impl App {
             }
         }
         if finished || self.dirty_status {
-            self.render()?;
+            self.request_frame();
         }
         Ok(())
     }
@@ -163,7 +163,7 @@ impl App {
         }
         self.dirty_status = true;
         self.dirty_chrome = true;
-        self.render()
+        self.request_frame_ok()
     }
 
     pub(super) fn mtp_transfer_status(&self) -> Option<String> {

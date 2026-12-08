@@ -12,9 +12,12 @@ impl App {
         if self.holding_frame() {
             return Ok(());
         }
+        self.frame_dirty = false;
+        let queued_rows = std::mem::take(&mut self.dirty_rows);
         if !self.first_frame_done && !self.initial_icons_waited {
             self.wait_initial_icons();
         }
+        crate::perf::record_render();
         let _rspan = crate::bench_span("render_total");
         let sync_watch = self.dirty_list || self.dirty_chrome;
         let sync_uia_now = sync_watch || !self.vp.is_animating();
@@ -32,9 +35,35 @@ impl App {
             self.view2.miller.scroll_dirty = false;
             self.view2.miller.dirty_col = None;
             self.paint_miller_list(only)?;
-            // SAFETY: Commits this thread's pending composition changes.
-            return unsafe { self.gpu.dcomp.Commit() };
+            return self.commit_frame(sync_uia_now, false);
         }
+        self.paint_active_pane(sync_watch, &queued_rows)?;
+        if std::mem::take(&mut self.split_refresh_other)
+            && self.scene.split
+            && self.split_other.is_some()
+        {
+            self.focus_other()?;
+            self.paint_active_pane(true, &[])?;
+            self.focus_other()?;
+        }
+        self.commit_frame(sync_uia_now, true)
+    }
+
+    fn commit_frame(&mut self, sync_uia_now: bool, notify_uia: bool) -> Result<()> {
+        // SAFETY: Commits this thread's pending composition changes once per frame.
+        let res = {
+            let _s = crate::bench_span("dcomp_commit");
+            crate::perf::record_commit();
+            unsafe { self.gpu.dcomp.Commit() }
+        };
+        crate::perf::flush_if_due(false);
+        if notify_uia {
+            self.after_dcomp_commit(sync_uia_now);
+        }
+        res
+    }
+
+    fn paint_active_pane(&mut self, sync_watch: bool, queued_rows: &[usize]) -> Result<()> {
         if sync_watch {
             self.sync_watchers();
         }
@@ -49,37 +78,16 @@ impl App {
             self.dirty_list = false;
         }
         if self.dirty_chrome {
-            {
-                let _s = crate::bench_span("paint_toolbar");
-                self.paint_toolbar()?;
-            }
-            {
-                let _s = crate::bench_span("paint_header");
-                self.paint_content_header()?;
-            }
+            self.paint_toolbar()?;
+            self.paint_content_header()?;
             self.scene.set_home_mode(self.is_home())?;
             self.scene
                 .set_notice(&self.gpu, &self.fonts, self.notice().as_deref())?;
-            {
-                let _s = crate::bench_span("paint_sidebar");
-                self.paint_sidebar()?;
-            }
-            {
-                let _s = crate::bench_span("paint_status");
-                self.paint_status()?;
-            }
-            {
-                let _s = crate::bench_span("paint_preview");
-                self.paint_preview()?;
-            }
-            {
-                let _s = crate::bench_span("paint_tabs");
-                self.paint_tabs()?;
-            }
-            {
-                let _s = crate::bench_span("paint_overlay");
-                self.paint_overlay()?;
-            }
+            self.paint_sidebar()?;
+            self.paint_status()?;
+            self.paint_preview()?;
+            self.paint_tabs()?;
+            self.paint_overlay()?;
         } else {
             if self.dirty_toolbar {
                 self.paint_toolbar()?;
@@ -108,16 +116,18 @@ impl App {
             self.view2.miller.dirty_col = None;
             self.paint_miller_list(None)?;
             let zero_vp = Viewport::new(self.vp.row_h, 0, self.vp.height);
-            self.scene.sync_thumb(&self.gpu, &self.fonts, &zero_vp)?;
-            // SAFETY: Commits this thread's pending composition changes.
-            let res = unsafe { self.gpu.dcomp.Commit() };
-            self.after_dcomp_commit(sync_uia_now);
-            return res;
+            return self.scene.sync_thumb(&self.gpu, &self.fonts, &zero_vp);
         }
-        let grid_view = self.view == crate::layout::View::Grid && !self.is_recycle();
-        let painted = if !sync_watch && self.scene.covers_scroll(&self.vp, grid_view) {
-            self.scene.scroll_offset_only(self.vp.offset)?;
-            0
+        let fill_buffer = self.scroll_pace.take_buffer_fill();
+        if !sync_watch && !fill_buffer && self.scene.covers_scroll(&self.vp) {
+            self.scene.apply_scroll_offset(&self.gpu, self.vp.offset)?;
+            if !queued_rows.is_empty() {
+                self.repaint_vrows_slice(queued_rows)?;
+            }
+            if !self.first_frame_done {
+                self.send_thumb_requests();
+                self.icons.flush_requests();
+            }
         } else {
             let recycle = (self.model.path == crate::recycle::RECYCLE_BIN)
                 .then_some(self.recycle.visible.as_slice());
@@ -139,29 +149,31 @@ impl App {
                 (!self.is_recycle()).then_some(&self.view2.tags.entry_tags),
             );
             let _s = crate::bench_span("sync_list");
-            self.scene.sync_list(
+            let painted = self.scene.sync_list(
+                &self.gpu,
                 &self.fonts,
                 &self.icons,
                 &self.model.entries,
                 &self.vp,
                 &style,
-            )?
-        };
-        {
-            let _s = crate::bench_span("sync_thumb");
-            self.scene.sync_thumb(&self.gpu, &self.fonts, &self.vp)?;
+                self.scroll_pace.fast,
+            )?;
+            if !queued_rows.is_empty() {
+                self.scene.repaint_rows(
+                    &self.fonts,
+                    &self.icons,
+                    &self.model.entries,
+                    queued_rows,
+                    &style,
+                )?;
+            }
+            if painted > 0 || !queued_rows.is_empty() {
+                self.send_thumb_requests();
+                self.icons.flush_requests();
+            }
         }
-        if self.first_frame_done && painted > 0 {
-            self.send_thumb_requests();
-            self.icons.flush_requests();
-        }
-        // SAFETY: Commits this thread's pending composition changes.
-        let res = {
-            let _s = crate::bench_span("dcomp_commit");
-            unsafe { self.gpu.dcomp.Commit() }
-        };
-        self.after_dcomp_commit(sync_uia_now);
-        res
+        let _s = crate::bench_span("sync_thumb");
+        self.scene.sync_thumb(&self.gpu, &self.fonts, &self.vp)
     }
 
     fn after_dcomp_commit(&mut self, sync_uia_now: bool) {
@@ -353,7 +365,7 @@ impl App {
             || self.dirty_tabs
             || self.dirty_preview
         {
-            self.render()?;
+            self.request_frame();
         }
         Ok(())
     }

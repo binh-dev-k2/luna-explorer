@@ -44,7 +44,7 @@ pub fn fetch_thumbnail_by_path(mtp_path: &str, px: u32) -> Option<Image> {
         segs.last().map_or("th", String::as_str).len()
     ));
     std::fs::write(&tmp, bytes).ok()?;
-    let decoded = crate::preview::load_image_data(&tmp.to_string_lossy(), px);
+    let decoded = crate::preview::load_image_box(&tmp.to_string_lossy(), px, px);
     let _ = std::fs::remove_file(&tmp);
     decoded.map(|(width, height, pixels)| Image {
         width,

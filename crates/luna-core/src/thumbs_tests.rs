@@ -26,6 +26,33 @@ fn newest_batches_first_and_bounded() {
 }
 
 #[test]
+fn retain_cancels_offscreen_thumbs_and_keeps_icons() {
+    use std::collections::HashSet;
+    let mut t1 = req("t1");
+    t1.want = Want::Thumb;
+    let mut t2 = req("t2");
+    t2.want = Want::Thumb;
+    let i1 = req("i1");
+    let mut q = VecDeque::from([t1, t2, i1]);
+    let keep: HashSet<String> = ["t2".into()].into_iter().collect();
+    let dropped = apply(&mut q, Cmd::Retain(keep));
+    assert_eq!(dropped.len(), 1);
+    assert_eq!(dropped[0].key, "t1");
+    let remaining: Vec<_> = q.iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(remaining, ["t2", "i1"]);
+}
+
+#[test]
+fn packs_and_unpacks_cell_box_preserving_square() {
+    use super::{pack_box, unpack_box};
+    assert_eq!(pack_box(96, 96), 96);
+    assert_eq!(unpack_box(96), (96, 96));
+    let packed = pack_box(120, 86);
+    assert_ne!(packed, 120);
+    assert_eq!(unpack_box(packed), (120, 86));
+}
+
+#[test]
 fn alpha_is_normalized() {
     let mut opaque = vec![10, 20, 30, 0, 40, 50, 60, 0];
     fix_alpha(&mut opaque);

@@ -116,7 +116,7 @@ pub fn paint(
     icons: &IconCache,
     cols: &[ColView],
     h_scroll: f32,
-    preview: Option<&PaneInfo>,
+    preview: Option<&mut PaneInfo>,
     only_col: Option<usize>,
     (width, height): (f32, f32),
 ) {
@@ -233,7 +233,7 @@ pub fn paint(
                 let pane_w = pw.min((width - px).max(0.0));
                 let orig = push_offset_x(p.dc, px);
                 p.push_clip(px_rect(0.0, 0.0, pane_w, height));
-                crate::preview_pane::paint(p, icons, info, pane_w, height);
+                let _ = crate::preview_pane::paint(p, Some(icons), info, pane_w, height);
                 p.pop_clip();
                 restore_transform(p.dc, orig);
             }

@@ -90,21 +90,28 @@ impl App {
         self.icons.thumbs.forget_pending();
     }
 
+    pub(super) fn worker_retain(&self, keep: HashSet<String>) {
+        self.thumbs.worker.retain_keys(keep);
+    }
+
     /// `WM_THUMBS`: store results and repaint the rows that can now show them.
     pub(super) fn on_thumbs(&mut self) -> Result<()> {
         if self.is_recycle() {
             return Ok(());
         }
         let mut names = HashSet::new();
+        let mut arrived = 0usize;
         let dir = self.model.path.clone();
         while let Ok((key, outcome)) = self.thumbs.rx.try_recv() {
             let path = key_path(&key).to_owned();
             if self.icons.thumbs.arrive(key, outcome) {
+                arrived += 1;
                 if let Some(name) = name_in(&dir, &path) {
                     names.insert(name.to_owned());
                 }
             }
         }
+        crate::perf::record_thumbs(arrived);
         if names.is_empty() {
             return Ok(());
         }
@@ -136,8 +143,8 @@ impl App {
         if rows.is_empty() {
             return Ok(());
         }
-        self.repaint_rows(&rows)?;
-        self.render()
+        self.queue_row_repaint(&rows);
+        Ok(())
     }
 }
 
